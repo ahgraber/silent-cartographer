@@ -3,23 +3,33 @@
 This file records the recommended order in which the active changes are fleshed out and implemented, and why.
 Remove an entry when its change is archived.
 
-`retained-utility` is fully proposed.
-The other eight active changes are placeholders: each has a proposal and no delta specs, `design.md`, or `tasks.md`.
+`spec-contract-cleanup` and `retained-utility` are fully proposed.
+The other ten active changes are placeholders: each has a proposal and no delta specs, `design.md`, or `tasks.md`.
 The order puts dependencies first, then severity.
 Severity ranks a wrong answer above a loud failure, and a loud failure above a missing feature.
 
 ## Sequence
 
-1. `retained-utility`
-2. `multi-language-builds`
-3. `unresolved-call-hints`
-4. `unresolved-call-filter` (conditional; see its section)
-5. `scip-range-encodings`
-6. `unreadable-sources`
-7. `c10r-settings`
-8. `ty-scip-default` (blocked; see Blocked)
+01. `spec-contract-cleanup`
+02. `retained-utility`
+03. `multi-language-builds`
+04. `unresolved-call-hints`
+05. `unresolved-call-filter` (conditional; see its section)
+06. `scip-range-encodings`
+07. `unreadable-sources`
+08. `c10r-settings`
+09. `ty-scip-default` (blocked; see Blocked)
+10. `search-accuracy`
+11. `blink-embedding-model`
 
-### 1. `retained-utility`
+### 1. `spec-contract-cleanup`
+
+It restates baseline requirements so that each states its contract once, without its rationale or its construction, and it adds byte positions to the MCP tools.
+`retained-utility` and `scip-range-encodings` modify fourteen of the requirements it edits, and their deltas are rebased onto its text before it is committed.
+It syncs first, so that the baseline holds the text those deltas assume.
+It is small and changes no answer except the MCP byte positions, so it delays the changes after it only a little.
+
+### 2. `retained-utility`
 
 It uses the unresolved-call group of the `references` answer for an index with no semantic analyzer, where every call is unresolved.
 Its deltas modify four requirements whose baseline text changed on 2026-10-20: "Relationship trace", "Unresolved calls are recorded", "References answers disclose unresolved calls that share the subject's name", and "Empty answers of reference-derived relations claim no proof".
@@ -30,25 +40,25 @@ Its structural-build prompt reuses the `confirm` parameter of `run_build`.
 Its delta of "Non-interactive operation" is rebased on the baseline text synced on 2026-10-21.
 Its delta of "Relationship trace" is also rebased on the baseline text synced on 2026-10-22, which adds the `implements` relation and extends `implementers` to method subjects.
 
-### 2. `multi-language-builds`
+### 3. `multi-language-builds`
 
 It indexes every supported language of a workspace into one store, such as Bash scripts inside a Rust workspace.
 It depends on `retained-utility`, which adds the Bash profile and records a language and tier for each file.
 It follows that change directly, because most shell scripts live inside workspaces of another language.
 
-### 3. `unresolved-call-hints`
+### 4. `unresolved-call-hints`
 
 It is small and depends on no active change; the unresolved calls it reads are recorded by every build.
 It could move up to first, because it is cheap.
 It stays third because it has the lowest severity: without it no answer is wrong, the index only resolves fewer calls.
 
-### 4. `unresolved-call-filter`
+### 5. `unresolved-call-filter`
 
 It narrows the unresolved-call group of a `references` answer by receiver.
 It is built only if dogfood use shows that the group is too noisy, or too large for an MCP tool result, for common names.
 A query that lists calls by name, which `multi-language-builds` asks about, may make it unnecessary.
 
-### 5. `scip-range-encodings`
+### 6. `scip-range-encodings`
 
 It makes c10r read the newer SCIP position encoding, `typed_range`, as well as the deprecated `range` that it reads today.
 No indexer c10r uses emits only the newer encoding yet, so no answer is wrong today.
@@ -58,7 +68,7 @@ It ranks below the earlier changes because their wrong answers happen today.
 It should land before `ty-scip-default` and before any change that adopts a SCIP indexer for a new language.
 ty-scip is at 0.1.0 and changing quickly, so it is the indexer most likely to switch encodings; this is a guess, not a measurement.
 
-### 6. `unreadable-sources`
+### 7. `unreadable-sources`
 
 It depends on no other change, and no other change depends on it.
 It fails loudly instead of giving a wrong answer, so it ranks below the changes that fix wrong answers.
@@ -71,7 +81,7 @@ Its size depends on its first open question.
 
 A persistent list of excluded paths, which this change leaves out of scope, belongs to `c10r-settings`.
 
-### 7. `c10r-settings`
+### 8. `c10r-settings`
 
 It depends on no other change, so its place depends on how urgent it is.
 The chunk parameters are the case that motivates it: a build that omits the chunk flags rebuilds the whole index at the defaults without a report.
@@ -81,11 +91,22 @@ Since `ty-scip-backend`, a build without `--python-indexer` uses the indexer rec
 The indexer reverts to the default only for a new store.
 That gap matters when `ty-scip-default` changes the default, so `c10r-settings` comes before `ty-scip-default`.
 
-### 8. `ty-scip-default`
+### 9. `ty-scip-default`
 
 It decides whether ty-scip becomes the indexer for a new Python store.
 It cannot be decided until the conditions in Blocked are met.
 It follows `c10r-settings`, so that a project can fix its indexer before any store exists.
+
+### 10. `search-accuracy`
+
+It measures `search` ranking directly, with issue text as the query and the fixed code as the expected answer, and no agent.
+No wrong answer depends on it, so it follows the changes that fix wrong answers.
+It goes before `blink-embedding-model`, which uses its measurement to compare embedding models.
+
+### 11. `blink-embedding-model`
+
+It replaces the embedding model if a candidate ranks better on the `search-accuracy` measurement.
+It depends on `search-accuracy`, and it fixes no wrong answer.
 
 ## Shared specs
 
@@ -96,13 +117,15 @@ These pairs are expected to modify the same requirement:
 - "A Python build selects its indexer": `c10r-settings` and `ty-scip-default`.
 - "Build selects exactly one language backend" and "Unavailable backend is a typed refusal, never a partial index": `retained-utility` and `multi-language-builds`.
 - The status report's changed-file classification in `code-navigation`: `unreadable-sources`, if it chooses exclusion.
+- Fourteen requirements in `code-graph`, `code-navigation`, `command-surface`, and `mcp-surface`: `spec-contract-cleanup` with `retained-utility` (four) and with `scip-range-encodings` (ten).
+  The list is in the `spec-contract-cleanup` design.
+  Both deltas are rebased onto `spec-contract-cleanup` before it is committed.
 
 ## Independent
 
 - `scip-range-encodings`
 - `unreadable-sources`
 - `c10r-settings`
-- `search-accuracy`
 
 ## Blocked
 
@@ -111,6 +134,10 @@ These pairs are expected to modify the same requirement:
 - ty-scip emits one definition per name ([ty-scip#19](https://github.com/brendan-m-murphy/ty-scip/issues/19)).
 - A comparison gate run passes after that fix.
   The 2026-10-16 run failed edge retention on Flask, httpx2, and Faker, and join acceptance on httpx2 and Faker.
+
+`eval-code-review` waits for semantic-tier support of more languages.
+Rust and Python cover 52 of the 219 ReviewBench pull requests; TypeScript and JavaScript would add 83.
+No active change adds a language, so no change in this file unblocks it.
 
 ## Satisfied prerequisites
 
