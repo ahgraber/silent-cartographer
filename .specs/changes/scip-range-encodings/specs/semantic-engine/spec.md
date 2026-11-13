@@ -62,6 +62,7 @@ Serves: any-conforming-indexer-is-read-in-full
 
 When a backend's index holds at least one occurrence and no occurrence has a readable position in either encoding, indexing SHALL fail with a typed, actionable error that names the analyzer and its version and states that the system cannot read the index's position encoding, and SHALL NOT produce or persist an index in its place.
 Indexing that fails this way SHALL leave any existing store unchanged.
+The refusal SHALL exit with the general failure code.
 
 Serves: an-unreadable-position-is-not-silent
 
@@ -70,6 +71,12 @@ Serves: an-unreadable-position-is-not-silent
 - **GIVEN** an index holding occurrences none of which carries a readable position in either encoding
 - **WHEN** a build is attempted
 - **THEN** the build fails with a typed error naming the analyzer and its version and stating that its position encoding cannot be read
+
+#### Scenario: The refusal exits with the general failure code
+
+- **GIVEN** an index holding occurrences none of which carries a readable position in either encoding
+- **WHEN** a build is attempted
+- **THEN** the process exits with the general failure code
 
 #### Scenario: A refused build leaves the existing store unchanged
 

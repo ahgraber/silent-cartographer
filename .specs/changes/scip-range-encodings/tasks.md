@@ -30,9 +30,9 @@
 - [ ] Add the `unreadable_position` refusal outcome to the join: record each unreadable occurrence as a discrepancy with the descriptor's terminal name, no location, and no found text, and link a refused reference to the persisted symbol it names.
 - [ ] Add the outcome to the join accounting so that the per-rule and refusal counts still sum to the occurrences processed.
 - [ ] Test (`An unreadable occurrence is counted` and `Counts conserve the occurrence total`): build from an index with one unreadable occurrence and assert the count is one and the sum holds.
-- [ ] Add `unreadable_position` to the human `status` report's list of refusal counts, and make the unconfirmed-use rendering state that a use's position is unknown when its refusal recorded no location.
+- [ ] Add `unreadable_position` to the human `status` report's list of refusal counts, and make the unconfirmed-use rendering of an unreadable-position use state that its position could not be read, without the word "here".
 - [ ] Test (`An unreadable reference is a discrepancy without a location`): assert the discrepancy row's outcome, document, expected name, absent offsets, line and column, and found text, and its linked symbol.
-- [ ] Test: assert that symbol's `references` answer lists the use in its unconfirmed-use group with typed-absent location and source text, and that the human rendering states its position is unknown.
+- [ ] Test (`A use whose position could not be read is disclosed`): assert that symbol's `references` answer lists the use in its unconfirmed-use group with its document, the unreadable-position refusal kind, and typed-absent location and source text, and that the human rendering states that its position could not be read.
 - [ ] Test (`The human status report names the unreadable count`).
 
 ## Declaration spans
@@ -131,6 +131,7 @@
 - [ ] Test (`A macro-generated function carries no key`).
 - [ ] Test (`Shared fragments are found across attributed copies`).
 - [ ] Test (`A macro-generated function contributes no evidence`).
+- [ ] Test (`A copy that differs only in an attribute or decorator is marked exact`): run `similar` on a Rust function and on a Python function, each with a copy that adds one attribute or decorator, and assert the exact-clone marker.
 - [ ] Test: for a function that contains a local struct with fields, assert that the fingerprints computed by the query-time comparison equal those persisted by the build.
 
 ## Symbol locations

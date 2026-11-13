@@ -122,7 +122,7 @@ Serves: a-declaration-reads-as-written, blast-radius-reaches-through-members
 For a persisted in-workspace function, method, or type whose definition location holds no declaration in the syntax tree, such as a function a macro generates, the system SHALL use the enclosing range the backend supplies for the definition occurrence as the definition span, when that range contains the occurrence's own range and no other persisted definition has the same range, with any comment at the range's start left out.
 Any other definition without a syntax declaration, such as a Python instance attribute assigned through `self`, SHALL keep its name as its definition span, whatever range the backend supplies.
 A definition for which the backend supplies no such range SHALL keep its name as its definition span.
-A definition whose span the backend supplied SHALL have signature, interface, and body tiers equal to the span's source text, because no declaration form is distinguishable within it.
+A definition whose span the backend supplied SHALL have signature, interface, and body tiers equal to the span's source text.
 Where the syntax tree holds a declaration at the definition's location, the declaration's span SHALL be the definition span, whatever enclosing range the backend supplies.
 A reference located within a definition span taken from the backend SHALL be enclosed by that definition for attribution.
 
@@ -305,12 +305,12 @@ Serves: blast-radius-reaches-through-members
 
 ### Requirement: Semantic corpus
 
-> Previously: a field, an enum variant, and a scope-level variable contributed no passage because their persisted content was only their name; no rule addressed them once they carried content.
+> Previously: the requirement explained why name-only symbols contribute nothing and why containment counts contributing symbols only; a field, an enum variant, and a scope-level variable contributed no passage because their persisted content was only their name, and no rule addressed them once they carried content.
 
 The system SHALL derive, at build time, a semantic corpus of passages over the in-workspace symbols whose tier content is persisted: a symbol that contains no other corpus-contributing symbol contributes one passage derived from its own source content together with its identity, and a symbol that contains other corpus-contributing symbols contributes one passage derived from its interface tier together with its identity.
-A symbol whose every persisted content tier is exactly its own name token SHALL contribute no passage: such content carries nothing beyond the symbol's identity, and name-only passages would displace content-bearing candidates in every answer.
+A symbol whose every persisted content tier is exactly its own name token SHALL contribute no passage.
 A Rust field, a Rust enum variant, and a Python variable declared at class scope SHALL contribute no passage, whatever their content; a Python variable declared at module scope contributes on the same terms as any other symbol.
-Containment counts contributing symbols only, so a symbol enclosing nothing but name-only or non-contributing symbols is a leaf: no nested passage exists whose content its body could double-count.
+Containment counts contributing symbols only, so a symbol enclosing nothing but name-only or non-contributing symbols is a leaf.
 No passage SHALL derive from the full body of a symbol that contains other corpus-contributing symbols, and every corpus-contributing symbol SHALL appear in the corpus exactly once.
 Corpus derivation SHALL be deterministic: identical build inputs yield identical passages.
 
@@ -378,14 +378,16 @@ Serves: module-values-are-findable
 
 ### Requirement: Clone-equivalence keys
 
-> Previously: the token sequences the keys read kept attributes and decorators, and no rule addressed definitions whose span the backend supplied.
+> Previously: the requirement carried its own copy of the supersession rule and a scenario that checks it, and defined when two symbols share each key; the token sequences the keys read kept attributes and decorators, and no rule addressed definitions whose span the backend supplied.
 
-For every corpus-contributing symbol that contains no other corpus-contributing symbol, the system SHALL persist two equivalence keys over the symbol's source: a formatting-insensitive key that two symbols share exactly when their token sequences are identical after comments, whitespace, documentation, attributes, and decorators are disregarded, and a substitution-insensitive key that two symbols share exactly when their token sequences are additionally identical under a consistent one-to-one substitution of identifiers and literal values.
-Documentation here is the text the system reads as a symbol's own documentation for its interface tier: a Rust doc comment, and a Python docstring, which is the leading string statement of a function, class, or module body that Python reads as its docstring.
-Attributes here are Rust attributes, and decorators are Python decorators, wherever they appear in the symbol's source.
+For every corpus-contributing symbol that contains no other corpus-contributing symbol, the system SHALL persist two equivalence keys over the symbol's source: a formatting-insensitive key that two symbols share exactly when they are exact clones, and a substitution-insensitive key that two symbols share exactly when they are exact or variant clones, as code-navigation's clone certainty requirement defines exact and variant clones.
+The documentation that the clone definitions disregard is the text the system reads as a symbol's own documentation for its interface tier: a Rust doc comment, and a Python docstring, which is the leading string statement of a function, class, or module body that Python reads as its docstring.
+The attributes and decorators that the clone definitions disregard are Rust attributes and Python decorators, wherever they appear in the symbol's source.
 A string statement that is not in a docstring position SHALL remain in the token sequence as a literal value.
 A symbol that contains other corpus-contributing symbols SHALL carry no equivalence key, and neither SHALL a definition whose span the backend supplied.
-Keys SHALL be persisted with the build and wholly superseded by each subsequent build.
+Keys SHALL be persisted with the build.
+
+<!-- modified-removes: Keys are superseded by each build -->
 
 Serves: a-declaration-reads-as-written
 
@@ -424,12 +426,6 @@ Serves: a-declaration-reads-as-written
 - **GIVEN** an indexed type containing several methods
 - **WHEN** the index is built
 - **THEN** the type carries no equivalence key
-
-#### Scenario: Keys are superseded by each build
-
-- **GIVEN** an indexed leaf whose source then changes
-- **WHEN** the store is rebuilt
-- **THEN** the leaf's persisted keys are those of the new source and the prior build's keys are gone
 
 #### Scenario: Python docstrings that differ share the formatting-insensitive key
 
@@ -481,16 +477,17 @@ Serves: a-declaration-reads-as-written
 
 ### Requirement: Shared-fragment evidence persisted per build
 
-> Previously: comparable content disregarded documentation but kept attributes and decorators, and no rule addressed definitions whose span the backend supplied.
+> Previously: the requirement carried its own copy of the supersession rule, and described comparable content as a token sequence with each contained symbol replaced by one boundary that no run of shared tokens can include; comparable content disregarded documentation but kept attributes and decorators, and no rule addressed definitions whose span the backend supplied.
 
 For every corpus-contributing symbol with comparable content, the system SHALL persist with the build the evidence that the shared-fragment answer reads, derived from that comparable content.
-A symbol that carries equivalence keys has as comparable content the token sequence the keys read, with documentation, attributes, and decorators disregarded.
-A function or method that contains other corpus-contributing symbols has as comparable content the same token sequence over its own span, with the tokens of each contained corpus-contributing symbol replaced by one boundary that no run of shared tokens can include.
+A symbol that carries equivalence keys has as comparable content its code with documentation, attributes, and decorators disregarded.
+A function or method that contains other corpus-contributing symbols has as comparable content the code of its own span with documentation, attributes, and decorators disregarded and without the code of each contained corpus-contributing symbol, and no shared fragment SHALL extend across the position of a contained symbol's code.
 Any other symbol, such as a type or module that contains other corpus-contributing symbols, or a definition whose span the backend supplied, has no comparable content and SHALL contribute no evidence.
-The evidence SHALL be wholly superseded by each subsequent build, a build that fails SHALL leave the prior build's evidence intact and authoritative, and a rebuild over unchanged sources SHALL yield identical evidence.
 The build SHALL record with the evidence the guaranteed fragment length and the data-stretch length it was derived under, and the shared-fragment answer SHALL apply that recorded data-stretch length and apply and report that recorded guaranteed length.
 
 Serves: a-declaration-reads-as-written
+
+<!-- modified-removes: Rebuild over unchanged sources is idempotent, Evidence of a changed leaf is replaced, A failed build leaves prior evidence authoritative -->
 
 #### Scenario: A leaf contributes evidence
 
@@ -509,24 +506,6 @@ Serves: a-declaration-reads-as-written
 - **GIVEN** an indexed function that defines a nested function, and whose own code outside the nested function is longer than the guaranteed fragment length
 - **WHEN** the index is built
 - **THEN** the store holds shared-fragment evidence for the function derived from its own code, and separate evidence for the nested function
-
-#### Scenario: Rebuild over unchanged sources is idempotent
-
-- **GIVEN** a store built from a set of sources
-- **WHEN** the same sources are built into the same store again
-- **THEN** the persisted shared-fragment evidence is identical to the first build's
-
-#### Scenario: Evidence of a changed leaf is replaced
-
-- **GIVEN** an indexed leaf whose source then changes
-- **WHEN** the store is rebuilt
-- **THEN** the leaf's evidence derives from the new source and no evidence from the prior source remains
-
-#### Scenario: A failed build leaves prior evidence authoritative
-
-- **GIVEN** a store holding a completed build's shared-fragment evidence
-- **WHEN** a subsequent build fails before completing
-- **THEN** the prior build's evidence remains retrievable, unchanged
 
 #### Scenario: The answer applies the length the store records
 
@@ -581,13 +560,15 @@ Serves: an-unreadable-position-is-not-silent
 
 ### Requirement: Join discrepancies are inspectable
 
-> Previously: no refusal outcome described an occurrence whose position could not be read.
+> Previously: the requirement carried its own copy of the supersession rule and a scenario that checks it; no refusal outcome described an occurrence whose position could not be read.
 
-For every semantic occurrence whose join outcome is not aligned, the system SHALL persist the discrepancy's location, outcome kind, expected symbol name, and the source text found at that location, wholly superseded by each subsequent build; SHALL make that detail retrievable through the CLI; the default listing SHALL be a bounded summary whose aggregation covers the full discrepancy set and SHALL state when entries are withheld by the bound; and an explicit request SHALL return the complete detail.
+For every semantic occurrence whose join outcome is not aligned, the system SHALL persist the discrepancy's location, outcome kind, expected symbol name, and the source text found at that location; SHALL make that detail retrievable through the CLI; the default listing SHALL be a bounded summary whose aggregation covers the full discrepancy set and SHALL state when entries are withheld by the bound; and an explicit request SHALL return the complete detail.
 A discrepancy for an occurrence whose position cannot be read SHALL carry its document but no byte offsets, no line and column, and no found source text.
 For a refused reference occurrence, the system SHALL also persist the persisted symbols it may denote: every duplicate of its descriptor when it was recorded duplicate-ambiguous, and otherwise the one persisted symbol the occurrence names, if there is one.
 
 Serves: an-unreadable-position-is-not-silent
+
+<!-- modified-removes: Discrepancies are superseded per build -->
 
 #### Scenario: Discrepancy detail persisted and retrievable
 
@@ -625,12 +606,6 @@ Serves: an-unreadable-position-is-not-silent
 - **WHEN** the complete detail is explicitly requested
 - **THEN** every persisted discrepancy is returned
 
-#### Scenario: Discrepancies are superseded per build
-
-- **GIVEN** discrepancies persisted by a prior build
-- **WHEN** a new build completes
-- **THEN** only the new build's discrepancies are retrievable
-
 #### Scenario: An unreadable reference is a discrepancy without a location
 
 - **GIVEN** a reference occurrence of a persisted symbol that carries no readable position in any encoding
@@ -639,14 +614,14 @@ Serves: an-unreadable-position-is-not-silent
 
 ### Requirement: Per-symbol tier content
 
-> Previously: a declaration that binds a value had no distinct body, so its signature tier was the whole declaration, value included.
+> Previously: the requirement carried its own copy of the supersession rule and explained the module signature tier; a declaration that binds a value had no distinct body, so its signature tier was the whole declaration, value included.
 
 The system SHALL persist, for every in-workspace symbol whose definition span is persisted, content at three fixed tiers over the symbol's own source: a signature tier — the declaration form without its body — an interface tier — the signature together with the symbol's own documentation — and a body tier — the definition span's source text.
 The signature and interface tiers are derived from the source; the body tier is the source, verbatim.
 A symbol carrying no documentation SHALL have an interface tier equal to its signature tier, and a declaration with no distinct body SHALL have a signature tier equal to its full declaration.
 The value a declaration binds SHALL count as its body: the signature tier of a Rust `const` or `static` item, and of a Python module-level or class-level variable, SHALL end before its value, and SHALL hold its name and, when one is written, its type or annotation.
-A module defined by a document rather than an in-document declaration carries no declaration form in source, so its signature tier SHALL be its qualified name.
-Tier content SHALL be taken from the sources as they were when the build ran, SHALL be persisted with the build, and SHALL be wholly superseded by each subsequent build.
+The signature tier of a module defined by a document rather than an in-document declaration SHALL be its qualified name.
+Tier content SHALL be taken from the sources as they were when the build ran, and SHALL be persisted with the build.
 
 Serves: a-declaration-reads-as-written
 

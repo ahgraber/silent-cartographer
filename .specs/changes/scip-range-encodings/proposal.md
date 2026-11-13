@@ -26,13 +26,13 @@ As a user who upgrades an indexer or builds a language whose SCIP indexer writes
 
 ### Story: an-unreadable-position-is-not-silent
 
-As an agent or developer, I want a build to report occurrences whose position it cannot read, and to fail when it can read none, so that a schema mismatch between c10r and an indexer is visible instead of producing an index that looks complete.
+As an agent or developer, I want to know when c10r could not read part of an indexer's output, so that a schema mismatch between c10r and an indexer is visible instead of producing an index that looks complete.
 
 > Ladders to north-star outcome 5 (**Calibrated trust**) and to the principle **Safety by structure, not by caveat**: absence is typed, never implied.
 
 ### Story: a-declaration-reads-as-written
 
-As an agent or developer, I want a declaration's source to be the whole declaration, including its attributes or decorators, for fields, enum variants, module-level and class-level variables, and macro-generated functions as well as for functions and types, so that I can read what a symbol is without opening the file.
+As an agent or developer, I want a symbol's source to be the whole declaration, with its attributes or decorators, whatever kind of declaration it is, so that I can read what a symbol is without opening the file.
 
 > Ladders to north-star outcome 1 (**Precise locate**) and outcome 3 (**Structural understanding**).
 
@@ -44,7 +44,7 @@ As an agent or developer, I want `impact` to tell me which other code to check a
 
 ### Story: module-values-are-findable
 
-As an agent or developer, I want a Python module-level variable's value to be searchable on par with a Rust `const` item, so that configuration tables and constants are found by what they hold.
+As an agent or developer, I want search to find constants and configuration values by what they hold, in every supported language, so that I can locate configuration without knowing its name.
 
 > Ladders to north-star outcome 6 (**Find by intent**).
 

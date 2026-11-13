@@ -299,3 +299,7 @@ extracted index ──► join ◄── syntax tree: declaration kinds (+ field
   The MCP package does not enumerate kinds; the surface manifest snapshot decides whether `SURFACE_VERSION` moves.
 - **Search passages change for members and constants**: a passage carries the symbol's kind and signature, so module-level variables and Rust constants embed differently after the rebuild.
 - **Fixture regeneration**: a ty-scip release that changes how it writes both encodings fails the conformance agreement check when its fixture is regenerated.
+
+## Rationale Moved From Specs
+
+- code-graph, "A declaration the syntax tree cannot see takes its extent from the indexer": a definition whose span the backend supplied has signature, interface, and body tiers equal to the span's source text because no declaration form is distinguishable within it.

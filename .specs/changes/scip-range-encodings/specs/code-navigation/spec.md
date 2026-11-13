@@ -4,7 +4,7 @@
 
 ### Requirement: Answers report locations as line and column
 
-> Previously: a symbol's location carried only its definition span, and the human rendering named the span's start.
+> Previously: a symbol's location carried only its definition span, and the human rendering named the span's start; a scenario was set up through an internal join discrepancy.
 
 Every location in every answer — a result's location in `get`, `trace`, `find`, `search`, `similar`, and `impact`, a region `impact` could not map, and a discrepancy row in the index status report — SHALL carry its start and end line and column beside its byte offsets in the machine answer, and both forms SHALL denote the same positions.
 A symbol's location SHALL cover the symbol's definition span, and SHALL also carry the position of the symbol's name, as byte offsets and as line and column, when the index records the name's position.
@@ -71,17 +71,17 @@ Serves: a-declaration-reads-as-written
 
 #### Scenario: A status discrepancy row carries line and column
 
-- **GIVEN** an index with a persisted join discrepancy whose coordinates normalized
+- **GIVEN** an index whose status report lists a discrepancy at a readable location
 - **WHEN** the index status is reported with `--discrepancies --all --json`
 - **THEN** the discrepancy row carries a line and column beside its byte offsets
 
 ### Requirement: Similar-code lookup
 
-> Previously: a subject with no corpus passage yielded a typed-empty answer, the same answer as a subject whose neighbors were not found.
+> Previously: similarity was stated through chunks, with a reason; a subject with no corpus passage yielded a typed-empty answer, the same answer as a subject whose neighbors were not found.
 
 The system SHALL provide a CLI command `similar` that, given a subject symbol supplied as a symbol reference or a source position — resolved under the symbol-reference resolution contract, a position resolving to the symbol enclosing it — returns other corpus-contributing symbols ordered by estimated similarity of their content to the subject's, most similar first.
-Where either the subject's passage or a candidate's is represented by several chunks, similarity SHALL be their best-matching pair of chunks, so that two symbols sharing one region of content rank as similar.
-Among the candidates each ranking method considers, neither SHALL rank higher because more chunks represent it.
+Similarity between the subject and a candidate SHALL be judged by the regions of their content that match best, and two symbols that share one region of content SHALL rank as similar.
+Among the candidates each ranking method considers, no candidate SHALL rank higher because its content is longer.
 An answer MAY be drawn from a bounded set of candidates; like a `search` answer, it states that its rows are candidates and not a complete list.
 The subject SHALL NOT appear in its own answer.
 Each result row SHALL identify its symbol and location and carry content at the same per-query detail axis as `search`, with signature as the default, and the chosen detail SHALL NOT alter which symbols are returned or their order.
@@ -98,13 +98,13 @@ Serves: a-declaration-reads-as-written
 
 #### Scenario: A multi-chunk subject excludes only itself
 
-- **GIVEN** an indexed subject whose passage is represented by several chunks
+- **GIVEN** an indexed subject with long content
 - **WHEN** `similar` is invoked for that subject
 - **THEN** no returned row is the subject
 
 #### Scenario: Symbols sharing one region rank as similar
 
-- **GIVEN** two indexed symbols whose passages exceed the chunk size and whose content coincides in one region only
+- **GIVEN** two indexed symbols with long content that coincides in one region only
 - **WHEN** `similar` is invoked for one of them
 - **THEN** the other is among the returned rows
 
@@ -146,11 +146,11 @@ Serves: a-declaration-reads-as-written
 
 ### Requirement: Change seed selection
 
-> Previously: no rule addressed a change inside a field, an enum variant, or a module-level or class-level variable, because their spans held only their names.
+> Previously: the requirement gave the reason a range answer discloses its snapshot; no rule addressed a change inside a field, an enum variant, or a module-level or class-level variable, because their spans held only their names.
 
 The system SHALL seed the impact assessment from a git diff selected by a seed mode — the working-tree change (default), the staged change, or a revision range — optionally narrowed to a set of paths, and SHALL recognize a renamed file as the same file across the change, so that path narrowing reaches it by either its pre-change or post-change path.
 The seed SHALL be taken from the change's pre-change side — content and path alike — so that a symbol removed or renamed by the change is still resolved to its prior identity and its dependents are still reported.
-Because a revision range's dependents are drawn from the single current index rather than from either endpoint, an answer seeded from a range SHALL disclose which snapshot its dependents reflect.
+An answer seeded from a revision range SHALL disclose which snapshot its dependents reflect: the current index, not either endpoint of the range.
 A continuation token presented after the seeding change has moved SHALL be rejected rather than resumed against a different change's results.
 A change inside a field, an enum variant, or a module-level or class-level variable SHALL seed that member.
 A change inside the attributes of a Rust field or enum variant SHALL also seed each enclosing declaration up to and including the first one that is not a field or variant.
@@ -241,3 +241,136 @@ Serves: blast-radius-reaches-through-members
 - **GIVEN** an index of a Python module whose module-level variable's value spans several lines, and a change on a line after the variable's first
 - **WHEN** `impact` is invoked, once for each Python backend
 - **THEN** the variable is the only seed
+
+### Requirement: References answers disclose unconfirmed uses of the subject
+
+> Previously: a scenario was set up through the internal join, and no use was refused because its position could not be read.
+
+Every `references` answer whose subject resolves to one symbol SHALL carry, separate from its results, an unconfirmed-use group: the refused reference occurrences whose recorded symbols include the subject.
+The group SHALL carry the total number of such uses and the uses, each with its document, its location as line and column when the refusal recorded one, its refusal kind, and the detail of that refusal: for a duplicate-ambiguous use, the symbols it may denote and their number; for any other refusal, the source text found at its position when there was any.
+A use whose refusal recorded no location, or no source text, SHALL carry typed absence for it, never a fabricated value.
+A use SHALL list at most a documented number of the symbols it may denote, and at most a documented length of found source text, and SHALL disclose when either is shortened.
+A group with no such uses SHALL carry a total of zero and no uses.
+The group SHALL list at most the answer's result limit of uses, in the same order for identical inputs, SHALL disclose when it lists fewer uses than its total, and SHALL list every use when the caller requests an unbounded answer.
+The group is not a paged result set: it SHALL carry no continuation token, and every page of a paged `references` answer SHALL carry the same group.
+The group's uses SHALL NOT be counted among the answer's results or in its paging disclosure.
+An ambiguous-reference or unresolved-subject answer SHALL NOT carry the group.
+The human rendering SHALL present the group after the unresolved-call group, and SHALL label its uses as uses that may refer to the subject but are not counted, each with its reason.
+
+Serves: an-unreadable-position-is-not-silent
+
+#### Scenario: A use ambiguous between duplicates is disclosed on each duplicate
+
+- **GIVEN** a reference recorded duplicate-ambiguous between three definitions that share one descriptor
+- **WHEN** `trace` is invoked over the `references` relation for each of the three definitions
+- **THEN** each answer's unconfirmed-use group lists that use with all three definitions as the symbols it may denote
+
+#### Scenario: A use refused for mismatched text is disclosed with the text found
+
+- **GIVEN** a reference occurrence of an indexed symbol, refused because the source text at its position is not the symbol's name
+- **WHEN** `trace` is invoked for that symbol over the `references` relation
+- **THEN** the unconfirmed-use group lists that use with the source text found at its position
+
+#### Scenario: A refused use with no location is listed with typed absence
+
+- **GIVEN** a reference occurrence of an indexed symbol whose range lies beyond the end of its document, so the refusal recorded no location and no source text
+- **WHEN** `trace` is invoked for that symbol over the `references` relation and the answer is returned as JSON and rendered for a human
+- **THEN** the unconfirmed-use group lists that use with its document and refusal kind, its location and source text are typed absence, and the rendering states that its position is unknown
+
+#### Scenario: A use ambiguous among many duplicates lists a bounded candidate set
+
+- **GIVEN** a reference recorded duplicate-ambiguous among more definitions than the documented candidate bound
+- **WHEN** `trace` is invoked for one of them over the `references` relation
+- **THEN** the use lists exactly the bound's number of candidates, carries the full number, and discloses that the list is shortened
+
+#### Scenario: A subject with no refused use carries an empty group
+
+- **GIVEN** an indexed symbol that no refused reference occurrence may denote
+- **WHEN** `trace` is invoked for it over the `references` relation
+- **THEN** the answer carries an unconfirmed-use group with a total of zero and no uses
+
+#### Scenario: The unconfirmed-use group is capped at the result limit
+
+- **GIVEN** an indexed symbol that more refused reference occurrences may denote than the requested result limit
+- **WHEN** `trace` is invoked for it over the `references` relation at that limit
+- **THEN** the group lists exactly the limit's number of uses, carries the full total, discloses that it lists fewer uses than its total, and carries no continuation token
+
+#### Scenario: The unconfirmed-use group renders with its reasons
+
+- **GIVEN** a `references` answer whose unconfirmed-use group lists a duplicate-ambiguous use and a use refused for mismatched text
+- **WHEN** the answer is rendered for a human
+- **THEN** the group appears after the unresolved-call group, the first use names the definitions it could mean, and the second names the source text found at its position
+
+#### Scenario: A use whose position could not be read is disclosed
+
+- **GIVEN** a reference occurrence of an indexed symbol whose position cannot be read in any position encoding
+- **WHEN** `trace` is invoked for that symbol over the `references` relation and the answer is returned as JSON and rendered for a human
+- **THEN** the unconfirmed-use group lists that use with its document and the unreadable-position refusal kind, its location and source text are typed absence, and the rendering states that its position could not be read
+
+### Requirement: Clone certainty in similar answers
+
+> Previously: the markers were defined by shared equivalence keys, and the clone definitions kept attributes and decorators.
+
+Within a `similar` answer, a returned symbol that is an exact clone of the subject SHALL carry a typed exact-clone marker, and a returned symbol that is a variant clone of the subject SHALL carry a typed variant-clone marker — asserting an identical token structure with only names and literal values substituted and documentation, attributes, and decorators disregarded, never behavioral equivalence.
+Two symbols that each contain no other corpus-contributing symbol are exact clones when their token sequences are identical with comments, whitespace, documentation, attributes, and decorators disregarded (documentation, attributes, and decorators as code-graph's clone-equivalence keys requirement defines them).
+They are variant clones when they are not exact clones but their token sequences, with comments, whitespace, documentation, attributes, and decorators disregarded, are identical under a consistent one-to-one substitution of identifiers and literal values.
+Rows carrying a clone marker SHALL precede rows carrying none, exact-clone rows SHALL precede variant-clone rows, and within each certainty class the estimated-similarity order SHALL apply.
+The markers derive from deterministic equivalence and SHALL never be assigned from estimated similarity; when the subject contains another corpus-contributing symbol, no row SHALL carry a clone marker.
+
+Serves: a-declaration-reads-as-written
+
+<!-- modified-removes: A keyless subject yields no markers -->
+
+#### Scenario: A verbatim copy is marked exact and ranks first
+
+- **GIVEN** an indexed function and a copy of it differing only in whitespace and comments
+- **WHEN** `similar` is invoked for the function
+- **THEN** the copy carries the exact-clone marker and precedes every unmarked row
+
+#### Scenario: A copy that differs only in an attribute or decorator is marked exact
+
+- **GIVEN** a Rust function and a copy of it that carries an extra attribute, and a Python function and a copy of it that carries an extra decorator
+- **WHEN** `similar` is invoked for each original
+- **THEN** its copy carries the exact-clone marker
+
+#### Scenario: A renamed copy is marked and ordered between
+
+- **GIVEN** an indexed function, a whitespace-variant copy, and a consistently identifier-renamed copy
+- **WHEN** `similar` is invoked for the function
+- **THEN** the renamed copy carries the variant-clone marker, follows the exact-clone row, and precedes every unmarked row
+
+#### Scenario: A literal-substituted copy is marked as a variant
+
+- **GIVEN** an indexed function and a copy of it differing only in its literal values
+- **WHEN** `similar` is invoked for the function
+- **THEN** the copy carries the variant-clone marker, not the exact-clone marker
+
+#### Scenario: An edited copy carries no marker
+
+- **GIVEN** an indexed function and a copy of it with statements added
+- **WHEN** `similar` is invoked for the function
+- **THEN** the edited copy carries no clone marker and is ordered by estimated similarity alone
+
+#### Scenario: A subject that contains other symbols yields no markers
+
+- **GIVEN** an indexed type that contains other corpus-contributing symbols
+- **WHEN** `similar` is invoked for the type
+- **THEN** no returned row carries a clone marker
+
+#### Scenario: The estimated order applies within a certainty class
+
+- **GIVEN** a subject with two variant clones, one nearer the subject's content than the other
+- **WHEN** `similar` is invoked for the subject
+- **THEN** the nearer variant precedes the farther within the variant class
+
+#### Scenario: A copy with a different docstring is marked exact
+
+- **GIVEN** an indexed Python function and a copy of it differing only in its docstring
+- **WHEN** `similar` is invoked for the function
+- **THEN** the copy carries the exact-clone marker
+
+#### Scenario: A renamed test with a docstring is marked as a variant
+
+- **GIVEN** two indexed Python test functions identical except for consistently renamed identifiers and a docstring present in only one
+- **WHEN** `similar` is invoked for either test
+- **THEN** the other test carries the variant-clone marker
