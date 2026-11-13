@@ -43,8 +43,7 @@ As a developer whose agent runs `build` for me, I want the agent unable to chang
 
 As a developer returning to a project, I want one file that lists the settings in effect, so I can read the project's configuration instead of reconstructing it from shell history.
 
-> Ladders indirectly.
-> This story follows from the first two: a persistent setting must be stored somewhere, and a file in the project can be read.
+> Ladders to outcome 5, **Calibrated trust**: a developer can read which settings produced the index without running a build.
 
 ## Scope
 

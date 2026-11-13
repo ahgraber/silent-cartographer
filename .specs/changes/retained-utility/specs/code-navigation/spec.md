@@ -47,6 +47,7 @@ Serves: calibrated-capability-disclosure, structural-navigation-without-semantic
 On a structural index, `get`, `find`, `search`, `similar`, `clones`, and `trace` over `containers` and `contains` SHALL answer under the same requirements as on a semantic index.
 A reference equal to a declaration's whole name SHALL resolve to that declaration, also when the name contains `::`.
 A `similar` row on a structural index SHALL carry no relation label that derives from references, dependency edges, type-hierarchy edges, or test classification.
+On a Bash index, an unquoted argument of a command SHALL count as a literal value for the clone relation, so two functions that differ only in such arguments are consistent-substitution clones.
 
 Serves: structural-navigation-without-semantic-indexer
 
@@ -74,6 +75,12 @@ Serves: structural-navigation-without-semantic-indexer
 - **WHEN** `get` is invoked for `lib::log`
 - **THEN** the answer is the typed candidate set holding the top-level `lib::log` and the nested `log`
 
+#### Scenario: Bash functions that differ in an unquoted argument are substitution clones
+
+- **GIVEN** a structural Bash index holding `f() { echo one; }` and `g() { echo two; }`
+- **WHEN** `clones` is invoked
+- **THEN** `f` and `g` are reported as consistent-substitution clones
+
 #### Scenario: Similar rows carry no relation labels
 
 - **GIVEN** a structural Python index holding two near-identical functions, one of which calls the other
@@ -84,7 +91,7 @@ Serves: structural-navigation-without-semantic-indexer
 
 On a structural index, an `impact` answer whose change touches an indexed declaration SHALL list as its seeds the declarations the change touches, under the same seed selection as on a semantic index, SHALL carry no dependents, and SHALL state that the dependents are unavailable because they need a semantic index.
 Its human rendering SHALL list the seeds and state that the dependents are unavailable, and SHALL NOT state a reach, a horizon, or that no dependent was recorded.
-A change that touches no indexed declaration SHALL remain a typed-empty answer, because the syntax tree establishes it.
+A change that touches no indexed declaration SHALL remain a typed-empty answer.
 An approximate structural answer's recovery procedure SHALL build its index with the language and tier of the index the answer came from.
 
 Serves: calibrated-capability-disclosure, structural-navigation-without-semantic-indexer
@@ -187,6 +194,7 @@ Serves: calibrated-capability-disclosure
 
 The system SHALL return every query result with its provenance, its freshness, and the tier of the index that produced it, structural or semantic, SHALL identify each returned symbol by both its stable canonical identity and a human-readable name, SHALL represent an empty result as typed absence distinct from an unavailable or failed answer, SHALL order results deterministically for identical inputs, and SHALL offer the result as structured JSON.
 The human rendering of an answer from a structural index SHALL state that the index is structural.
+A structural index's freshness SHALL be judged against the grammar in effect and the files on disk, and SHALL NOT depend on whether a semantic indexer is installed.
 
 > Previously: an answer did not carry a tier, because every index was semantic.
 
@@ -464,12 +472,12 @@ Serves: structural-navigation-without-semantic-indexer
 ### Requirement: Empty answers of reference-derived relations claim no proof
 
 > Previously: the requirement did not distinguish the tier of the index.
-> This block is based on the text that `unresolved-calls` syncs into the baseline; rebase it on the synced baseline before this change syncs.
+> This block is based on the text that `spec-contract-cleanup` syncs into the baseline; rebase it on the synced baseline before this change syncs.
 
-An empty answer of `references`, `dependents`, or `importers`, and an `impact` answer from a semantic index whose seeds have no resolved dependent, assert only that the index recorded no resolved instance of the relation.
+An empty answer of `references`, `dependents`, `importers`, or `tests`, and an `impact` answer from a semantic index whose seeds have no resolved dependent, assert only that the index recorded no resolved instance of the relation.
 Such an answer SHALL keep its typed outcome, distinct from an unavailable or failed answer, and SHALL NOT be described, in its human rendering, in the command's self-description, or in the MCP tool description, as a definite or complete empty set.
-Its human rendering SHALL state that no resolved instance was recorded; for a `references` answer, SHALL state the totals of its unresolved-call and unconfirmed-use groups; and SHALL state that calls made by frameworks, implicit calls such as constructors and operators, and lookups by string are not seen.
-The empty answers of `containers`, `contains`, and `implementers`, and an `impact` answer whose change touches no indexed symbol, are outside this requirement: each states a fact the syntax tree establishes.
+Its human rendering SHALL state that no resolved instance was recorded, or for a `tests` answer that no convention-classified test reference was found; for a `references` answer, SHALL state the totals of its unresolved-call and unconfirmed-use groups; and SHALL state that calls made by frameworks, implicit calls such as constructors and operators, and lookups by string are not seen.
+The empty answers of `containers`, `contains`, and `implementers`, and an `impact` answer whose change touches no indexed symbol, are outside this requirement.
 On a structural index, these relations and the dependents of an `impact` answer are unavailable rather than empty, as `Relations a structural index cannot answer are unavailable` and `Impact on a structural index reports its dependents as unavailable` require.
 
 Serves: calibrated-capability-disclosure
@@ -497,6 +505,12 @@ Serves: calibrated-capability-disclosure
 - **GIVEN** an indexed module that no indexed module imports
 - **WHEN** `trace` is invoked for it over the `importers` relation and the answer is rendered for a human
 - **THEN** the rendering states that no resolved importer was recorded and does not call the result definite
+
+#### Scenario: An empty tests answer states what it cannot see
+
+- **GIVEN** an indexed function referenced only from production code
+- **WHEN** `trace` is invoked for it over the `tests` relation and the answer is rendered for a human
+- **THEN** the rendering states that no convention-classified test reference was found and that calls by frameworks, implicit calls, and lookups by string are not seen, and does not call the result definite
 
 #### Scenario: An impact answer with no dependents states what it cannot see
 
@@ -582,7 +596,7 @@ The disclosure SHALL NOT be counted among the answer's results or in its paging 
 An answer whose subject is not a method, and an ambiguous-reference or unresolved-subject answer, SHALL NOT carry the disclosure.
 The human rendering SHALL present each part whose number of methods is not zero on its own line, stating the number of methods, that the number includes overrides of overrides, the total of their resolved references, and the part's command, described as listing the direct relations only.
 The scoped line of an empty `references` answer SHALL also state each part whose number of methods is not zero.
-A `references` answer from a structural index SHALL NOT carry the disclosure, because override relations are unavailable on it, and a zero count would claim that the method is not overridden.
+A `references` answer from a structural index SHALL NOT carry the disclosure.
 
 Serves: calibrated-capability-disclosure
 

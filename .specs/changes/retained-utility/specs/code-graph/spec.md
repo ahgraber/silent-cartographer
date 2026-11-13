@@ -158,6 +158,7 @@ Serves: structural-navigation-without-semantic-indexer
 
 A Rust or Python build SHALL produce a structural index only when the caller requests one with the build's structural flag, confirms one at the build's prompt, or builds over a store that holds a structural index of the same workspace root and language.
 With the structural flag, the build SHALL produce a structural index without running the semantic indexer.
+The structural flag together with `--python-indexer` or `--rust-analyzer` SHALL be a usage error and SHALL leave the store unchanged.
 Without the flag, a build whose store is current for the selected indexer SHALL do no work, as `A build over unchanged inputs does no work` requires.
 Otherwise the build SHALL index with the selected semantic indexer, and when that succeeds SHALL produce a semantic index, replacing a structural one.
 When the indexer is unavailable or fails, the build SHALL:
@@ -166,6 +167,7 @@ When the indexer is unavailable or fails, the build SHALL:
 - otherwise, when the build is not run by a refresh hook and standard input and standard error are attached to a terminal, ask whether to build a structural index instead, stating that a structural index does not answer references or dependents and that its impact answer lists the touched declarations without their dependents, and produce one only on a yes;
 - otherwise, fail as `Unavailable backend is a typed refusal, never a partial index` requires, naming the structural flag, and leave any existing store unchanged.
 
+The prompt's default answer SHALL be no, and end of input at the prompt SHALL be read as a no answer.
 Every build that produces a structural index for a Rust or Python workspace SHALL state in its answer that the index is structural, and why: that the flag requested it, or the indexer failure the build observed.
 
 Serves: consent-before-structural-index, calibrated-capability-disclosure
@@ -175,6 +177,12 @@ Serves: consent-before-structural-index, calibrated-capability-disclosure
 - **GIVEN** a Python workspace with no store
 - **WHEN** a headless build runs with the structural flag
 - **THEN** a structural index is produced without running the indexer, and the build answer states that it is structural because the flag requested it
+
+#### Scenario: The flag with an indexer choice is a usage error
+
+- **GIVEN** a Python workspace with a semantic index
+- **WHEN** a build runs with `--structural` and `--python-indexer`
+- **THEN** the process exits with the usage-error code and the store is unchanged
 
 #### Scenario: A headless build without the flag fails and names it
 
@@ -204,6 +212,12 @@ Serves: consent-before-structural-index, calibrated-capability-disclosure
 
 - **GIVEN** a Python workspace with a semantic index, on a host without the selected indexer
 - **WHEN** a build runs at a terminal without the structural flag and the user answers no
+- **THEN** the build fails with the indexer setup error and the semantic index is unchanged
+
+#### Scenario: An empty answer or end of input at the prompt counts as no
+
+- **GIVEN** a Python workspace with a semantic index, on a host without the selected indexer
+- **WHEN** a build runs at a terminal without the structural flag and the prompt receives an empty answer, or end of input, in turn
 - **THEN** the build fails with the indexer setup error and the semantic index is unchanged
 
 #### Scenario: A hook build never asks
@@ -355,15 +369,15 @@ Serves: structural-navigation-without-semantic-indexer
 
 ### Requirement: Per-symbol test classification
 
-The system SHALL classify, at build time, every persisted in-workspace symbol of a semantic index as test code or not, from statically observable language-convention signals, and SHALL persist the classification with the build, wholly superseded by each subsequent build.
+The system SHALL classify, at build time, every persisted in-workspace symbol of a semantic index as test code or not, from statically observable language-convention signals, and SHALL persist the classification with the build.
 A symbol SHALL be classified test code exactly when a convention rule for the workspace's language accepts it, and a symbol no rule accepts SHALL be classified non-test.
-For Rust, three rules: a test-attribute rule accepting a declaration bearing an attribute whose path's terminal segment is `test`; a test-configuration rule accepting a module gated to the test configuration and every symbol it transitively contains; and a test-directory rule accepting every symbol whose document lies under a directory named `tests` — the static reading of the integration-test layout, symmetric with the Python directory rule.
-For Python, two rules following the test runners' file-collection conventions: a test-file rule accepting every symbol in a document whose file name is test-prefixed or test-suffixed (`test_*.py`, `*_test.py`), the conventional single-file test module `tests.py`, or the reserved fixture file `conftest.py`; and a test-directory rule accepting every symbol in a document lying under a directory named `tests`.
-A declaration-name convention alone — a test-prefixed function in a document no rule accepts — SHALL NOT classify a symbol as test code, because the runner's own collection would not reach it and a confident false positive is worse than a disclosed miss.
-Every test classification SHALL carry the convention rule that stamped it as provenance; rule families are per-language and are extended as calibration evidence justifies each one, so a stronger future rule can join the set without redefining the classification.
+For Rust: a test-attribute rule accepting a declaration bearing an attribute whose path's terminal segment is `test`; a test-configuration rule accepting a module gated to the test configuration and every symbol it transitively contains; and a test-directory rule accepting every symbol whose document lies under a directory named `tests`.
+For Python, rules following the test runners' file-collection conventions: a test-file rule accepting every symbol in a document whose file name is test-prefixed or test-suffixed (`test_*.py`, `*_test.py`), the conventional single-file test module `tests.py`, or the reserved fixture file `conftest.py`; and a test-directory rule accepting every symbol in a document lying under a directory named `tests`.
+A declaration-name convention alone — a test-prefixed function in a document no rule accepts — SHALL NOT classify a symbol as test code.
+Every test classification SHALL carry the convention rule that stamped it as provenance.
 A consumer MUST treat the rule vocabulary as open, reading an unrecognized rule name as a valid classification rather than an error.
 The classification SHALL NOT alter join alignment, reference attribution, or dependency-edge derivation.
-A structural index SHALL classify no symbol, because the `tests` relation and the test relation labels of `similar` are unavailable on it.
+A structural index SHALL classify no symbol.
 
 > Previously: the rule applied to every persisted symbol, because every index was semantic.
 
@@ -450,7 +464,7 @@ Serves: calibrated-capability-disclosure
 ### Requirement: Declared subtype edges (type_hierarchy)
 
 In a semantic index, the system SHALL persist a `type_hierarchy` edge from a subtype to the supertype it explicitly declares — a Rust type's declared trait implementation, or a Python class's declared base class — for every such declaration in the indexed sources whose subtype and supertype are both persisted symbols, including declarations whose supertype name carries generic or parameterized forms, and one edge per declared supertype when a declaration names several.
-A structural index SHALL persist no `type_hierarchy` edge, because deciding which declaration a base or trait name denotes needs a semantic index.
+A structural index SHALL persist no `type_hierarchy` edge.
 
 > Previously: the rule applied to every index, because every index was semantic.
 
@@ -506,7 +520,7 @@ When a method's definition, or the trait or base name a declaration uses, resolv
 A method SHALL NOT be said to override a declaration that is not a method, a method of a base or trait that is not a persisted symbol, or a same-named method reached through a route other than its declared bases or implemented trait.
 Methods that a macro generates, and impls that a macro generates, are outside this requirement: no edge is persisted from or to them by virtue of the macro.
 For methods that each supported indexer reports with one definition, the edges SHALL be the same whichever supported indexer built the index, for the same sources and the same resolved bases.
-A structural index SHALL persist no `overrides` edge, because the rule follows `type_hierarchy` edges and resolved trait names, which a structural index does not have.
+A structural index SHALL persist no `overrides` edge.
 
 Serves: calibrated-capability-disclosure
 

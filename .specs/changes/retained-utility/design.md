@@ -332,3 +332,16 @@ The conformance test already checks each enum value against the manifest, so it 
 - **The grammar loses some valid Bash.**
   A function whose name contains `#` parses as a syntax error, and constructs near an error region can be lost.
   Mitigation: the per-file syntax-error flag and the disclosure on negative answers.
+
+## Rationale Moved From Specs
+
+- code-graph, `Per-symbol test classification`: a structural index classifies no symbol because the `tests` relation and the test relation labels of `similar` are unavailable on it.
+- code-graph, `Per-symbol test classification`: a declaration-name convention alone does not classify a symbol as test code because the runner's own collection would not reach it, and a confident false positive is worse than a disclosed miss.
+- code-graph, `Per-symbol test classification`: the Rust test-directory rule is the static reading of the integration-test layout, symmetric with the Python directory rule.
+- code-graph, `Per-symbol test classification`: rule families are per-language and are extended as calibration evidence justifies each one, so a stronger future rule can join the set without redefining the classification.
+- code-graph, `Declared subtype edges (type_hierarchy)`: a structural index persists no `type_hierarchy` edge because deciding which declaration a base or trait name denotes needs a semantic index.
+- code-graph, `Override edges (overrides)`: a structural index persists no `overrides` edge because the rule follows `type_hierarchy` edges and resolved trait names, which a structural index does not have.
+- code-navigation, `Impact on a structural index reports its dependents as unavailable`: a change that touches no indexed declaration stays a typed-empty answer because the syntax tree establishes it.
+- code-navigation, `References answers disclose override relations`: a `references` answer from a structural index carries no disclosure because override relations are unavailable on it, and a zero count would claim that the method is not overridden.
+- code-navigation, `Empty answers of reference-derived relations claim no proof`: the empty answers of `containers`, `contains`, and `implementers`, and an `impact` answer whose change touches no indexed symbol, are outside the requirement because each states a fact the syntax tree establishes.
+- mcp-surface, `Command failures surface as typed tool errors`: a non-success outcome preserves the command's diagnostic text so that a caller recovers from the error alone.

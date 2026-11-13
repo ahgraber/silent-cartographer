@@ -4,7 +4,7 @@
 
 ### Requirement: Command failures surface as typed tool errors
 
-Every non-success outcome of a mirrored command SHALL surface as a tool error that distinguishes the command's exit category and preserves the command's own diagnostic text, so a caller recovers from the error alone.
+Every non-success outcome of a mirrored command SHALL surface as a tool error that distinguishes the command's exit category and preserves the command's own diagnostic text.
 A successful outcome SHALL NOT surface as an error, a typed-empty answer included.
 An answer the index's tier cannot give, one whose outcome is `unavailable` or an `impact` answer whose dependents are unavailable, SHALL surface as a tool result carrying the command's answer unmodified, not as an error, so the caller receives the answer's reason, its seeds, and its unresolved-call group.
 
@@ -53,3 +53,17 @@ Serves: calibrated-capability-disclosure
 - **GIVEN** a structural index holding a function that other commands call
 - **WHEN** the `trace` tool is invoked for it over the `references` relation
 - **THEN** the tool returns the command's `unavailable` answer as a result, with its unresolved-call group, rather than raising an error
+
+## ADDED Requirements
+
+### Requirement: The build tool accepts the build command's language and tier choices
+
+The `build` tool SHALL accept every language and every index-tier choice that the `build` command accepts.
+
+Serves: structural-navigation-without-semantic-indexer, consent-before-structural-index
+
+#### Scenario: The build tool reaches every language and tier the command accepts
+
+- **GIVEN** a workspace and an acknowledged `build` invocation
+- **WHEN** the `build` tool is invoked with a language or an index-tier choice that the `build` command accepts (such as `bash` as the language, or the structural option)
+- **THEN** the tool runs the `build` command with that choice, and the result is the command's answer for it

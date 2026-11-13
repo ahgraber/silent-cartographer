@@ -4,10 +4,10 @@
 
 ### Requirement: Exit-code taxonomy
 
-The system SHALL signal each invocation's outcome through a closed exit-code taxonomy, using a distinct code per category, that distinguishes success — including a typed-empty result — from a usage error, an absent index, a store unusable because its recorded schema version differs, a target refused because the system cannot confirm it is a store the system created, an indexer or setup failure, and an answer the index's tier cannot give: one whose outcome is `unavailable`, or an `impact` answer whose dependents are unavailable.
-Such an answer SHALL still be written to standard output in full.
+The system SHALL signal each invocation's outcome through a closed exit-code taxonomy, using a distinct code per category, that distinguishes success — including a typed-empty result — from a usage error, an absent index, a store unusable because its recorded schema version differs, a target refused because the system cannot confirm it is a store the system created, an indexer or setup failure, and an answer the index's tier cannot give: one whose outcome is `unavailable`, or an `impact` answer whose dependents are unavailable; and SHALL signal every other failure through a general failure code distinct from all of these.
+An answer the index's tier cannot give SHALL still be written to standard output in full.
 
-> Previously: the taxonomy had no category for an answer the index's tier cannot give.
+> Previously: the taxonomy had no category for an answer the index's tier cannot give, and named no category for a failure outside the listed ones (the general-failure category comes from `spec-contract-cleanup`).
 
 Serves: calibrated-capability-disclosure
 
@@ -70,6 +70,12 @@ Serves: calibrated-capability-disclosure
 - **GIVEN** a structural Bash index, and a diff that changes only a comment outside every function
 - **WHEN** `impact` is invoked
 - **THEN** the process exits with the success code
+
+#### Scenario: A failure outside every other category uses the general failure code
+
+- **GIVEN** a stored index that the system recognizes as its own but cannot remove because of an operating-system error
+- **WHEN** the reset command runs
+- **THEN** the process exits with the general failure code, distinct from the other categories
 
 ### Requirement: Non-interactive operation
 

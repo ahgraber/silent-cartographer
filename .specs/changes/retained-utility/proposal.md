@@ -17,7 +17,7 @@ The first language that has only the structural tier is Bash.
 
 ### Story: structural-navigation-without-semantic-indexer
 
-As an agent or developer in a codebase whose language has no semantic indexer, such as Bash, or whose Rust or Python indexer cannot run, I want c10r to index declarations, their nesting, their source text, and the calls that name them, so that I can orient and find code without falling back to unranked text search.
+As an agent or developer in a codebase whose language has no semantic indexer, such as Bash, or whose Rust or Python indexer cannot run, I want c10r to still answer what it can from the structure of the code, so that I can orient and find code without falling back to unranked text search.
 
 > Ladders to north-star outcome 3 (**Structural understanding**) and outcome 1 (**Precise locate**) for definitions.
 
@@ -29,7 +29,7 @@ As an agent or developer, I want each answer to state whether a structural or a 
 
 ### Story: consent-before-structural-index
 
-As a developer whose Rust or Python indexer cannot run, I want c10r to ask before it builds a structural index, and an agent to opt in with a flag, so that a semantic index is never replaced by a structural one without a request, and the request names what the structural index cannot answer.
+As a developer whose Rust or Python indexer cannot run, I want my semantic index replaced by a structural one only when someone asks for that and knows what the structural index cannot answer, so that a failing indexer does not take answers away from me without my noticing.
 
 > Ladders to north-star outcome 4 (**Honest under edit**): a failing indexer during an edit leaves the stale semantic index in place.
 
