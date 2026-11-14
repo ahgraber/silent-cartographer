@@ -114,6 +114,21 @@ def test_every_accepted_value_is_in_the_reported_set(
 
 
 @pytest.mark.parametrize("tool", sorted(MIRRORED_COMMAND))
+def test_every_closed_option_is_typed_as_an_enumeration(
+    tool: str, advertised_tools: dict[str, Any], installed_surface: dict[str, Any]
+) -> None:
+    """A parameter whose option takes a closed set of values advertises that set rather than a free string."""
+    command = MIRRORED_COMMAND[tool]
+    reported = options_of(installed_surface[command])
+
+    for parameter, schema in parameters_of(advertised_tools[tool]).items():
+        if reported[mirrored_option(parameter)].get("values") and not enum_values(schema):
+            pytest.fail(
+                f"tool `{tool}` takes `{parameter}` as a free value, but `c10r {command}` accepts a closed set"
+            )
+
+
+@pytest.mark.parametrize("tool", sorted(MIRRORED_COMMAND))
 def test_every_stated_default_matches_the_reported_default(
     tool: str, advertised_tools: dict[str, Any], installed_surface: dict[str, Any]
 ) -> None:
@@ -133,27 +148,39 @@ def test_every_stated_default_matches_the_reported_default(
 
 
 REQUIRED_CONTROLS: dict[str, set[str]] = {
-    "get": {"reference", "at", "detail", "max_lines", "from_line", "limit", "cursor"},
+    "get": {"reference", "at", "position", "detail", "max_lines", "from_line", "limit", "cursor"},
     "trace": {"reference", "relation", "depth", "detail", "order", "max_lines", "limit", "cursor"},
     "find": {"fragment", "limit", "cursor"},
     "search": {"query", "detail", "max_lines", "limit", "cursor"},
-    "similar": {"reference", "at", "subjects", "mutual", "exclude", "detail", "max_lines", "limit", "cursor"},
-    "clones": {"reference", "at", "limit", "cursor"},
+    "similar": {
+        "reference",
+        "at",
+        "position",
+        "subjects",
+        "mutual",
+        "exclude",
+        "detail",
+        "max_lines",
+        "limit",
+        "cursor",
+    },
+    "clones": {"reference", "at", "position", "limit", "cursor"},
     "impact": {"revspec", "staged", "depth", "order", "paths", "limit", "cursor"},
 }
-"""The bounding and projection controls each query tool must keep advertising.
+"""The subject, bounding, and projection controls each query tool must keep advertising.
 
 The other direction of the conformance check. Comparing advertised parameters
 against the surface index proves nothing about a parameter that has been
-*deleted*: it simply stops being iterated over. A caller governs result size
-through these, so dropping one silently moves that job back onto post-processing
-the answer — which is the thing exposing them exists to avoid.
+*deleted*: it simply stops being iterated over. A caller chooses the subject and
+governs result size through these, so dropping one silently moves that job back
+onto a shell call or onto post-processing the answer, which is the thing exposing
+them exists to avoid.
 """
 
 
 @pytest.mark.parametrize("tool", sorted(REQUIRED_CONTROLS))
 def test_every_required_control_is_still_advertised(tool: str, advertised_tools: dict[str, Any]) -> None:
-    """No bounding or projection control has quietly stopped being exposed."""
+    """No subject, bounding, or projection control has quietly stopped being exposed."""
     advertised = set(parameters_of(advertised_tools[tool]))
     missing = REQUIRED_CONTROLS[tool] - advertised
 

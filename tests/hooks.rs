@@ -491,6 +491,15 @@ fn prek_install(hooks_dir: &Path, event: &str, stub: &Path) {
     make_executable(&e);
 }
 
+/// Mimics `prek install -f`'s observed behavior for one event: delete `E.legacy` outright, then write
+/// the shim at `E`, whatever was at `E` before.
+fn prek_install_forced(hooks_dir: &Path, event: &str, stub: &Path) {
+    let e = hooks_dir.join(event);
+    let _ = std::fs::remove_file(hooks_dir.join(format!("{event}.legacy")));
+    std::fs::write(&e, prek_shim_text(event, stub)).unwrap();
+    make_executable(&e);
+}
+
 /// Mimics `prek uninstall`'s observed behavior for one event: remove the shim at `E`, then move
 /// `E.legacy`, if present, back to `E`.
 fn prek_uninstall(hooks_dir: &Path, event: &str) {
@@ -1976,6 +1985,112 @@ fn a_pre_existing_hook_survives_the_tools_installed_around_it() {
             assert!(!hooks_dir.join(format!("{event}.legacy")).exists());
             assert!(!hooks_dir.join(format!("{event}.c10r-prior")).exists());
         }
+    }
+}
+
+// _(Existing hooks keep running)_ — "A forced reinstall of the hook manager that deletes the refresh
+// hook is the exception": after `prek install -f`, neither the refresh nor the kept hook runs, the kept
+// hook stays in the hooks directory, and `doctor` reports the event as not installed, until
+// `hooks install` runs again.
+#[test]
+fn a_forced_hook_manager_reinstall_stops_the_refresh_and_the_kept_hook_until_install_runs_again() {
+    for install_prek_first in [true, false] {
+        let repo = TestRepo::new();
+        let event = "post-commit";
+        let event_path = repo.resolved_event_path(repo.path(), event);
+        let hooks_dir = event_path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&hooks_dir).unwrap();
+        let h_content = "#!/bin/sh\necho H-ran\nexit 0\n";
+        std::fs::write(&event_path, h_content).unwrap();
+        make_executable(&event_path);
+
+        let stub_dir = tempfile::tempdir().unwrap();
+        let log = repo.path().join("manager-log");
+        let stub = write_prek_manager_stub(stub_dir.path(), &log);
+        let toolchain = Toolchain::new();
+        let path = toolchain.path_for_hooks();
+
+        let install = |repo: &TestRepo| {
+            let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        if install_prek_first {
+            prek_install(&hooks_dir, event, &stub);
+            install(&repo);
+        } else {
+            install(&repo);
+            prek_install(&hooks_dir, event, &stub);
+        }
+        prek_install_forced(&hooks_dir, event, &stub);
+
+        let mut marker = 1u32;
+        let mut fire = |repo: &TestRepo| -> Output {
+            repo.write_source_change(marker);
+            marker += 1;
+            repo.git(&["add", "-A"]);
+            repo.commit_with_path(&path, "change")
+        };
+        let event_entry = |repo: &TestRepo| -> serde_json::Value {
+            let out = repo
+                .c10r()
+                .env("PATH", &path)
+                .args(["--json", "doctor"])
+                .output()
+                .unwrap();
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("the doctor report parses");
+            let events = report["hooks"]["events"].as_array().expect("hooks events").clone();
+            let entry = events
+                .iter()
+                .find(|e| e["event"] == event)
+                .expect("the event is reported");
+            entry.clone()
+        };
+        let event_state = |repo: &TestRepo| -> String { event_entry(repo)["state"].as_str().unwrap().to_string() };
+
+        let output = fire(&repo);
+        assert!(output.status.success(), "{}", combined_output(&output));
+        assert_eq!(
+            refresh_count(&output),
+            0,
+            "no refresh runs (install_prek_first={install_prek_first})"
+        );
+        assert!(
+            !combined_output(&output).contains("H-ran"),
+            "the kept hook does not run (install_prek_first={install_prek_first}): {}",
+            combined_output(&output)
+        );
+        let kept_in_hooks_dir = std::fs::read_dir(&hooks_dir)
+            .unwrap()
+            .any(|entry| std::fs::read_to_string(entry.unwrap().path()).is_ok_and(|text| text == h_content));
+        assert!(
+            kept_in_hooks_dir,
+            "the kept hook is still in the hooks directory, byte-for-byte"
+        );
+        let entry = event_entry(&repo);
+        assert_eq!(
+            entry["state"], "not_installed",
+            "install_prek_first={install_prek_first}"
+        );
+        let fix = entry["fix"].as_str().expect("a not-installed event carries a fix");
+        assert!(
+            fix.contains("c10r hooks install"),
+            "the fix is the hooks-install command (install_prek_first={install_prek_first}): {fix}"
+        );
+        assert!(
+            !fix.contains("post-commit.c10r-prior") && !(fix.contains("remove") || fix.contains("rename")),
+            "the fix does not ask to remove or rename the hook (install_prek_first={install_prek_first}): {fix}"
+        );
+
+        install(&repo);
+        let output = fire(&repo);
+        assert!(output.status.success(), "{}", combined_output(&output));
+        assert_eq!(refresh_count(&output), 1, "install restores the refresh");
+        assert!(
+            combined_output(&output).contains("H-ran"),
+            "install restores the kept hook: {}",
+            combined_output(&output)
+        );
+        assert_eq!(event_state(&repo), "installed");
     }
 }
 

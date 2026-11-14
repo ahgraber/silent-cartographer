@@ -1177,3 +1177,215 @@ fn help_scopes_an_empty_answer_to_resolved_instances() {
         assert!(!impact.contains(word), "impact help makes no {word} claim: {impact}");
     }
 }
+
+/// A Rust workspace at `dir` whose `long_body` function has a body far larger than a small chunk
+/// size, built through the built binary with the real `rust-analyzer` and `build_args`. `None` (after
+/// a `SKIP` line) when `rust-analyzer` is not installed.
+fn build_long_body_workspace(dir: &Path, db: &Path, build_args: &[&str]) -> Option<std::process::Output> {
+    if silent_cartographer::semantic::rust_adapter::RustAdapter::new("rust-analyzer").is_err() {
+        eprintln!("SKIP: rust-analyzer not installed");
+        return None;
+    }
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"chunkcrate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let statements: String = (0..60)
+        .map(|i| format!("    total += {i} * 7 + compute_step_{i}(total);\n"))
+        .collect();
+    let helpers: String = (0..60)
+        .map(|i| format!("fn compute_step_{i}(x: u64) -> u64 {{ x + {i} }}\n"))
+        .collect();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("pub fn long_body() -> u64 {{\n    let mut total = 0u64;\n{statements}    total\n}}\n{helpers}"),
+    )
+    .unwrap();
+    let root = std::fs::canonicalize(dir).unwrap();
+    Some(
+        c10r()
+            .current_dir(dir)
+            .arg("--db")
+            .arg(db)
+            .arg("build")
+            .arg(&root)
+            .args(build_args)
+            .output()
+            .unwrap(),
+    )
+}
+
+// _(Scenario: Supplied values take effect)_ — a build run with an explicit chunk size and overlap
+// completes, and the store reports those values, not the defaults, as the parameters in effect.
+#[test]
+fn supplied_chunk_parameters_are_recorded_by_the_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    let Some(build) = build_long_body_workspace(dir.path(), &db, &["--chunk-size", "96", "--chunk-overlap", "12"])
+    else {
+        return;
+    };
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "the build completes: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let status = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["--json", "status"])
+        .output()
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap_or_else(|e| {
+        panic!(
+            "status emits JSON ({e}): {}{}",
+            String::from_utf8_lossy(&status.stdout),
+            String::from_utf8_lossy(&status.stderr)
+        )
+    });
+    let semantic = &parsed["semantic_index"];
+    assert_eq!(semantic["chunk_size"].as_u64(), Some(96), "recorded size: {parsed}");
+    assert_eq!(
+        semantic["chunk_overlap"].as_u64(),
+        Some(12),
+        "recorded overlap: {parsed}"
+    );
+}
+
+// _(Scenario: No chunk exceeds the supplied size)_ — a symbol whose content far exceeds the supplied
+// chunk size is embedded as several chunks, none over the size, header included. The store keeps the
+// vectors but not the chunk texts, so the chunks are re-derived from the persisted tiers under the
+// supplied parameters, as `persisted_chunk_vectors_match_the_header_carrying_chunks` does below the
+// CLI; each re-derived chunk's token count is measured with the embedding tokenizer, and each must
+// embed to the vector the build persisted, which ties the measured text to what the build embedded.
+#[test]
+fn no_chunk_the_build_embeds_exceeds_the_supplied_size() {
+    use silent_cartographer::graph::chunk::{ChunkParams, PassageHeader, split_passage};
+    use silent_cartographer::graph::corpus::{CorpusSource, assemble};
+    use silent_cartographer::graph::embed::{count_tokens, embed, vector_bytes};
+    use silent_cartographer::graph::range::ByteSpan;
+    use silent_cartographer::graph::store::{GraphStore, PersistedClass};
+    use silent_cartographer::graph::syntax::{Language, SyntaxTree};
+
+    const SIZE: usize = 64;
+    const OVERLAP: usize = 8;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    let (size_arg, overlap_arg) = (SIZE.to_string(), OVERLAP.to_string());
+    let Some(build) = build_long_body_workspace(
+        dir.path(),
+        &db,
+        &["--chunk-size", &size_arg, "--chunk-overlap", &overlap_arg],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "the build completes: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let store = GraphStore::open(&db).unwrap();
+    let row = store
+        .symbols_by_shortname("long_body")
+        .unwrap()
+        .into_iter()
+        .find(|row| row.class == PersistedClass::InWorkspace)
+        .expect("the long function is persisted");
+    let id = row.canonical_id.clone();
+    let source = CorpusSource {
+        canonical_id: &row.canonical_id,
+        display_name: &row.display_name,
+        kind: &row.kind,
+        document_path: row.document_path.as_deref(),
+        span: row.span.map(|(start, end)| ByteSpan { start, end }),
+        signature_text: row.signature_text.as_deref(),
+        interface_text: row.interface_text.as_deref(),
+        span_text: row.span_text.as_deref(),
+        contains_persisted: false,
+    };
+    let passages = assemble(&[source]);
+    let passage = &passages[0];
+    let text = std::fs::read_to_string(dir.path().join("src/lib.rs")).unwrap();
+    let tree = SyntaxTree::parse(&text, Language::Rust).unwrap();
+    let (_, span) = passage
+        .content_location
+        .clone()
+        .expect("a leaf's content has a location");
+    let header = PassageHeader {
+        identity: &passage.header_identity,
+        documentation: passage.documentation.as_deref(),
+    };
+    let params = ChunkParams {
+        chunk_size: SIZE,
+        overlap: OVERLAP,
+    };
+    let chunks = split_passage(&header, &passage.content, Some((&tree, span)), &params);
+
+    let stored = store.chunk_vectors_of(&id).unwrap();
+    assert!(chunks.len() > 1, "the long body splits into several chunks");
+    assert_eq!(stored.len(), chunks.len(), "one persisted vector per chunk");
+    for (chunk, stored_bytes) in chunks.iter().zip(&stored) {
+        let tokens = count_tokens(&chunk.text);
+        assert!(
+            tokens <= SIZE,
+            "a chunk of {tokens} tokens exceeds the supplied size {SIZE}: {}",
+            chunk.text
+        );
+        assert_eq!(
+            *stored_bytes,
+            vector_bytes(&embed(&chunk.text)),
+            "the persisted vector is the embedding of the measured chunk"
+        );
+    }
+}
+
+// _(Exit-code taxonomy: ownership refusal is distinct)_ — a `build` aimed at a `--db` path holding a
+// SQLite file c10r did not create is refused with the unrecognized-store code, and the foreign file
+// is left byte-for-byte unchanged.
+#[test]
+fn build_refuses_a_foreign_store_and_leaves_it_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1)")
+        .unwrap();
+    drop(conn);
+    let before = std::fs::read(&db).unwrap();
+    // The build resolves the analyzer before it opens the store; a stub keeps the test independent of a real one.
+    let stub_dir = tempfile::tempdir().unwrap();
+    let stub = support::write_indexing_stub(stub_dir.path(), "rust-analyzer", "1.85.0");
+
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"foreigncrate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+
+    let out = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .arg("build")
+        .arg(dir.path())
+        .arg("--rust-analyzer")
+        .arg(&stub)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "build over a file c10r did not create is the unrecognized-store code: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read(&db).unwrap(), before, "the foreign file is unchanged");
+}

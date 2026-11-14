@@ -4,6 +4,7 @@ import json
 import re
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 COMPLETED = "completed"
 AGENT_FAILURE = "agent-failure"
@@ -20,6 +21,11 @@ AGENT_FAILURE_EXCEPTIONS = {"AgentTimeoutError"}
 # leaves the episode with no tokens; one that fails mid-episode leaves tokens behind, and
 # is told apart by the error kind of the agent's last model call.
 AMBIGUOUS_EXIT_EXCEPTIONS = {"NonZeroAgentExitCodeError"}
+
+# Result subtypes the agent CLI records when it stops at its turn cap or its spend cap. The
+# documentation names these subtypes but not the exit status at the spend cap, so the result
+# record, not the exit, identifies a reached cap.
+AGENT_CAP_SUBTYPES = {"error_max_turns", "error_max_budget_usd"}
 
 # Error kinds the agent CLI records when the endpoint, not the agent, ended the call:
 # connection refused and request timed out both arrive as `server_error`.
@@ -65,31 +71,58 @@ def episode_consumed_tokens(trial_dir: Path) -> bool:
     return (final.get("total_prompt_tokens", 0) + final.get("total_completion_tokens", 0)) > 0
 
 
-def episode_ended_on_endpoint_error(trial_dir: Path) -> bool:
-    """Whether the agent's last model call failed at the endpoint rather than on a limit of its own.
+class AgentLogEnding(NamedTuple):
+    """How the agent's raw log says the episode ended."""
 
-    Only the agent's raw log records the error kind; the trajectory keeps the message text alone.
+    endpoint_error: bool
+    """The agent's last model call failed at the endpoint rather than on a limit of its own."""
+
+    reached_cap: bool
+    """The agent's result record says it stopped at its turn cap or its spend cap."""
+
+
+def agent_log_ending(trial_dir: Path) -> AgentLogEnding:
+    """Read the agent's raw log once for its last assistant event and its last result record.
+
+    Only the raw log records the error kind and the result subtype; the trajectory keeps the
+    message text alone. A line that is not valid UTF-8 or not valid JSON is skipped, so a log
+    cut off mid-character, as a killed episode's can be, does not stop the import.
     """
     path = trial_dir / "agent" / "claude-code.txt"
     if not path.is_file():
-        return False
-    last = None
-    with path.open() as log:
+        return AgentLogEnding(endpoint_error=False, reached_cap=False)
+    last_assistant = last_result = None
+    with path.open("rb") as log:
         for line in log:
             try:
                 event = json.loads(line)
-            except json.JSONDecodeError:
+            except ValueError:  # JSONDecodeError and UnicodeDecodeError both
                 continue
-            if isinstance(event, dict) and event.get("type") == "assistant":
-                last = event
-    return bool(last and last.get("is_api_error_message") and last.get("error") in ENDPOINT_ERRORS)
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "assistant":
+                last_assistant = event
+            elif event.get("type") == "result":
+                last_result = event
+    return AgentLogEnding(
+        endpoint_error=bool(
+            last_assistant
+            and last_assistant.get("is_api_error_message")
+            and last_assistant.get("error") in ENDPOINT_ERRORS
+        ),
+        reached_cap=bool(last_result and last_result.get("subtype") in AGENT_CAP_SUBTYPES),
+    )
 
 
 def classify_terminal_state(trial_dir: Path) -> str:
     """Map a trial's recorded outcome to its terminal state.
 
+    - A result record naming the agent's turn or spend cap, whatever the exit: the agent
+      reached a limit before finishing, so it is an outcome, unless the agent's last model
+      call failed at the endpoint, in which case the endpoint ended the episode and it is an
+      infrastructure failure.
+    - The agent's own execution timeout: also an outcome.
     - No exception and a written reward: the episode finished and was graded.
-    - The agent's own execution timeout: the agent caused the failure, so it is an outcome.
     - A non-zero agent exit that consumed tokens: the agent exhausted a limit of its
       own, which is also an outcome. The same exit with no tokens spent means nothing
       ran, and the same exit after an endpoint error means the endpoint ended the
@@ -97,14 +130,16 @@ def classify_terminal_state(trial_dir: Path) -> str:
     - Anything else, including an ungraded trial: infrastructure failure.
 
     Classifying a limit the agent reached as infrastructure would drop that episode from
-    the analysis instead of scoring it, which favours whichever arm exhausts limits more
-    often. An agent that exhausts its spend cap instead exits zero, arrives here
-    as `completed`, and is graded on whatever answer it left behind.
+    the analysis instead of scoring it, and classifying it as completed would hide it from
+    the failure counts; either favours whichever arm exhausts limits more often.
     """
     result_path = trial_dir / "result.json"
     if not result_path.is_file():
         return INFRA_FAILURE
     exception_info = json.loads(result_path.read_text()).get("exception_info")
+    ending = agent_log_ending(trial_dir)
+    if ending.reached_cap:
+        return INFRA_FAILURE if ending.endpoint_error else AGENT_FAILURE
     if exception_info:
         exception_type = exception_info.get("exception_type")
         if exception_type in AGENT_FAILURE_EXCEPTIONS:
@@ -112,7 +147,7 @@ def classify_terminal_state(trial_dir: Path) -> str:
         if (
             exception_type in AMBIGUOUS_EXIT_EXCEPTIONS
             and episode_consumed_tokens(trial_dir)
-            and not episode_ended_on_endpoint_error(trial_dir)
+            and not ending.endpoint_error
         ):
             return AGENT_FAILURE
         return INFRA_FAILURE

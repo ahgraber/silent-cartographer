@@ -9,8 +9,9 @@ import yaml
 from c10r_evals.probe import ProbeFailed, probe_endpoint
 
 
-def _serve(respond):
-    """Serve every POST with `respond(handler)` on a free local port; return the server and its requests."""
+def _serve(respond, answer_get=None):
+    """Serve every POST with `respond(handler)`, and every GET with `answer_get(handler)` when given, on a free
+    local port; return the server and its POST requests."""
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -18,6 +19,12 @@ def _serve(respond):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             received.append({"path": self.path, "headers": dict(self.headers), "body": json.loads(body)})
             respond(self)
+
+        def do_GET(self):
+            if answer_get is None:
+                self.send_error(501)
+            else:
+                answer_get(self)
 
         def log_message(self, *args):
             pass
@@ -80,6 +87,15 @@ def test_an_error_status_fails_the_probe(tmp_path):
     server, _ = _serve(lambda handler: handler.send_error(500))
     try:
         with pytest.raises(ProbeFailed, match="500"):
+            probe_endpoint(_config(tmp_path, server), token="t")
+    finally:
+        server.shutdown()
+
+
+def test_an_endpoint_answering_only_health_and_model_listing_fails_the_probe(tmp_path):
+    server, _ = _serve(lambda handler: handler.send_error(404), answer_get=_ok)
+    try:
+        with pytest.raises(ProbeFailed, match="404"):
             probe_endpoint(_config(tmp_path, server), token="t")
     finally:
         server.shutdown()

@@ -984,46 +984,73 @@ fn dense_graph(n: usize) -> GraphStore {
     store
 }
 
-// _(Dependents traversal — closed set does not pay for the bound)_ — over a dense graph whose reach
-// closes at distance 1, the answer arrives within a generous wall-clock bound; work is bounded by
-// the reachable set, not by re-expansion across the remaining depth bound.
+/// Runs `f` 5 times and returns the fastest run's duration with the last run's result. The fastest
+/// run discards most scheduling noise.
+fn fastest_of_5<T>(mut f: impl FnMut() -> T) -> (std::time::Duration, T) {
+    let mut fastest = std::time::Duration::MAX;
+    let mut result = None;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let value = f();
+        fastest = fastest.min(start.elapsed());
+        result = Some(value);
+    }
+    (fastest, result.expect("five runs"))
+}
+
+/// Fails when `compared` exceeds 3 times `baseline` plus 5 ms: the "not materially slower"
+/// threshold. The 5 ms term keeps a sub-millisecond baseline from failing on noise alone.
+fn assert_not_materially_slower(baseline: std::time::Duration, compared: std::time::Duration, what: &str) {
+    let limit = baseline * 3 + std::time::Duration::from_millis(5);
+    assert!(
+        compared <= limit,
+        "{what}: {compared:?} exceeds {limit:?} (baseline {baseline:?})"
+    );
+}
+
+// _(Scenario: A closed reachable set does not pay for the remaining depth bound)_ — over a dense
+// graph whose reach closes at distance 1, computing at the horizon is not materially slower than
+// computing at distance 2. A bound of 2 is the first that expands the closed set once to find
+// nothing new, so both runs do that expansion and differ only in the remaining bound.
 #[test]
 fn closed_reachable_set_does_not_pay_for_the_remaining_bound() {
     let n = 120;
     let store = dense_graph(n);
-    let start = std::time::Instant::now();
-    let deps = store.dependents(&sid("seed"), DEPENDENTS_HORIZON).unwrap();
-    let elapsed = start.elapsed();
+    let (at_closure, _) = fastest_of_5(|| store.dependents(&sid("seed"), 2).unwrap());
+    let (at_horizon, deps) = fastest_of_5(|| store.dependents(&sid("seed"), DEPENDENTS_HORIZON).unwrap());
     assert_eq!(deps.len(), n, "every node reaches the seed");
     assert!(
         deps.iter().all(|d| d.depth == 1 && d.kind == DependencyKind::Uses),
         "all reach the seed directly via uses: {deps:?}"
     );
-    assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "a closed reachable set must not pay for the remaining depth bound: {elapsed:?}"
+    assert_not_materially_slower(
+        at_closure,
+        at_horizon,
+        "the horizon run paid for the remaining depth bound",
     );
 }
 
-// _(Dependents traversal — several seeds, combined reach)_ — heavily overlapping seeds produce each
-// dependent once at its shortest distance, in time bounded by the combined reach rather than
-// growing with the seed count.
+// _(Scenario: Several seeds cost no more than their combined reach)_ — ten heavily overlapping seeds
+// reach the same dependents as one seed, each once at its shortest distance, and are not
+// materially slower to compute than the one seed.
 #[test]
 fn overlapping_seeds_cost_no_more_than_their_combined_reach() {
     let n = 120;
-    let seed_count = 10;
     let store = dense_graph(n);
-    let seeds: Vec<_> = (0..seed_count).map(|i| sid(&format!("node_{i}"))).collect();
-    let start = std::time::Instant::now();
-    let deps = store.dependents_of_seeds(&seeds, DEPENDENTS_HORIZON).unwrap();
-    let elapsed = start.elapsed();
+    let seeds: Vec<_> = (0..10).map(|i| sid(&format!("node_{i}"))).collect();
+    let (one_seed, single) = fastest_of_5(|| store.dependents(&sid("seed"), DEPENDENTS_HORIZON).unwrap());
+    let (several_seeds, deps) = fastest_of_5(|| store.dependents_of_seeds(&seeds, DEPENDENTS_HORIZON).unwrap());
     // Every clique node uses every seed: the non-seeds are dependents at distance 1, and each seed
     // itself depends on the other seeds, so it is reported too — as their dependent, not its own.
     assert_eq!(deps.len(), n, "each dependent exactly once: {}", deps.len());
+    let single_ids: std::collections::BTreeSet<&CanonicalId> = single.iter().map(|d| &d.id).collect();
+    let several_ids: std::collections::BTreeSet<&CanonicalId> = deps.iter().map(|d| &d.id).collect();
+    assert_eq!(single_ids, several_ids, "both answers hold the same symbols");
     assert!(deps.iter().all(|d| d.depth == 1), "all at their shortest distance");
-    assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "combined reach, not per-seed cost: {elapsed:?}"
+    assert_not_materially_slower(
+        one_seed,
+        several_seeds,
+        "several seeds cost more than their combined reach",
     );
 }
 

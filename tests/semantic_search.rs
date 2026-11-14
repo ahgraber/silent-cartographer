@@ -17,7 +17,7 @@ use silent_cartographer::query::search::{CloneCertainty, SimilarItem};
 use silent_cartographer::query::{Detail, QueryEngine};
 use silent_cartographer::semantic::model::{OccurrenceRole, SourceRange, SymbolClass, SymbolKind};
 
-use crate::support::{id_of_pkg, line_col, one_doc_index, one_occ_symbol, provenance, sources, ws};
+use crate::support::{id_of_pkg, line_col, one_doc_index, one_occ_symbol, provenance, ws};
 
 const WS_ROOT: &str = "/test-ws";
 
@@ -383,18 +383,92 @@ fn an_edited_copy_carries_no_marker() {
     assert_eq!(epsilon.1, None);
 }
 
-// _(A keyless subject yields no markers)_ — a container carries no equivalence keys, so no row in
-// its answer carries a clone marker, whatever keys the rows themselves hold.
+/// Two types identical but for their names, each containing an identical method, in each language.
+const CONTAINER_COPIES: [(silent_cartographer::graph::syntax::Language, &str, &str); 2] = [
+    (
+        silent_cartographer::graph::syntax::Language::Rust,
+        "src/copies.rs",
+        "pub struct Alpha;\nimpl Alpha {\n    pub fn total(&self, x: u32) -> u32 { let doubled = x * 2; doubled + 7 }\n}\n\
+         pub struct Beta;\nimpl Beta {\n    pub fn total(&self, x: u32) -> u32 { let doubled = x * 2; doubled + 7 }\n}\n",
+    ),
+    (
+        silent_cartographer::graph::syntax::Language::Python,
+        "pkg/copies.py",
+        "class Alpha:\n    def total(self, x):\n        doubled = x * 2\n        return doubled + 7\n\n\n\
+         class Beta:\n    def total(self, x):\n        doubled = x * 2\n        return doubled + 7\n",
+    ),
+];
+
+// _(Scenario: A subject that contains other symbols yields no markers)_ — `Beta` copies `Alpha` but
+// for its name, yet no row of `Alpha`'s answer carries a clone marker; the contained methods, which
+// are copies of each other, do mark each other.
 #[test]
-fn a_keyless_subject_yields_no_markers() {
-    let mut store = GraphStore::open_in_memory().unwrap();
-    ingest(&mut store, &ws(), Some(WS_ROOT), &support::fixture_index(), &sources()).unwrap();
-    let engine = engine_over(&store, &sources());
-    let answer = engine.similar("Client", Detail::Signature, None).unwrap();
-    let Outcome::Found { results } = answer.outcome else {
-        panic!("the fixture type has corpus neighbors");
-    };
-    assert!(results.iter().all(|row| row.clone_certainty.is_none()));
+fn a_subject_that_contains_other_symbols_yields_no_markers() {
+    use crate::support::{Decl, declared_store};
+    const ALPHA: &[(&str, SegmentKind)] = &[("Alpha", SegmentKind::Type)];
+    const BETA: &[(&str, SegmentKind)] = &[("Beta", SegmentKind::Type)];
+    const ALPHA_TOTAL: &[(&str, SegmentKind)] = &[("Alpha", SegmentKind::Type), ("total", SegmentKind::Method)];
+    const BETA_TOTAL: &[(&str, SegmentKind)] = &[("Beta", SegmentKind::Type), ("total", SegmentKind::Method)];
+
+    for (language, doc, source) in CONTAINER_COPIES {
+        let (alpha_at, beta_at) = match language {
+            silent_cartographer::graph::syntax::Language::Rust => ("pub struct Alpha;", "pub struct Beta;"),
+            silent_cartographer::graph::syntax::Language::Python => ("class Alpha:", "class Beta:"),
+        };
+        let decls = [
+            Decl {
+                segments: ALPHA,
+                kind: SymbolKind::Type,
+                within: alpha_at,
+            },
+            Decl {
+                segments: BETA,
+                kind: SymbolKind::Type,
+                within: beta_at,
+            },
+            Decl {
+                segments: ALPHA_TOTAL,
+                kind: SymbolKind::Method,
+                within: &source[source.find(alpha_at).unwrap()..source.find(beta_at).unwrap()],
+            },
+            Decl {
+                segments: BETA_TOTAL,
+                kind: SymbolKind::Method,
+                within: &source[source.find(beta_at).unwrap()..],
+            },
+        ];
+        let store = declared_store(language, doc, source, &decls);
+        let srcs = vec![(doc.to_string(), source.to_string())];
+        let engine = engine_over(&store, &srcs);
+        let rows_for = |subject: &[(&str, SegmentKind)]| {
+            let answer = engine
+                .similar(support::decl_id(subject).as_str(), Detail::Signature, None)
+                .unwrap();
+            let Outcome::Found { results } = answer.outcome else {
+                panic!("{language:?}: the subject has corpus neighbors");
+            };
+            results
+        };
+        let marker_in = |results: &[SimilarItem], row: &[(&str, SegmentKind)]| {
+            results
+                .iter()
+                .find(|item| item.symbol.canonical_id == support::decl_id(row))
+                .unwrap_or_else(|| panic!("{language:?}: the copy is a row of the answer"))
+                .clone_certainty
+        };
+
+        assert_eq!(
+            marker_in(&rows_for(ALPHA_TOTAL), BETA_TOTAL),
+            Some(CloneCertainty::ExactClone),
+            "{language:?}"
+        );
+        let alpha_rows = rows_for(ALPHA);
+        assert_eq!(marker_in(&alpha_rows, BETA), None, "{language:?}");
+        assert!(
+            alpha_rows.iter().all(|row| row.clone_certainty.is_none()),
+            "{language:?}: no row of the subject's answer carries a marker"
+        );
+    }
 }
 
 // _(A position resolves the enclosing symbol as subject)_ — a byte offset inside `alpha`'s body

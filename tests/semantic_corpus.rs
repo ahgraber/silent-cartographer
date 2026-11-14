@@ -105,7 +105,7 @@ fn corpus_content_splits_leaf_and_container() {
     assert!(!module.contains("connect(&c)"));
 }
 
-// _(Rebuild over unchanged sources is idempotent)_ — a second build over identical sources yields
+// _(Scenario: Rebuilt representations are identical)_ — a second build over identical sources yields
 // byte-identical representations. The second build necessarily runs through the carry-forward path:
 // every render is unchanged, so every vector is carried rather than re-embedded, and the contract
 // makes that unobservable.
@@ -469,7 +469,7 @@ fn a_changed_chunk_size_rederives_every_vector() {
     );
 }
 
-// _(Rebuild over unchanged sources is idempotent — explicit-parameter arm)_ — a second build under
+// _(Scenario: Rebuilt representations are identical — explicit-parameter arm)_ — a second build under
 // the same explicit parameters yields byte-identical representations through carry-forward.
 #[test]
 fn rebuild_under_unchanged_explicit_parameters_is_identical() {
@@ -654,9 +654,9 @@ fn only_long_leaves_hold_fragment_fingerprints() {
     assert_eq!(store.clone_token_count_of(&holder_id()).unwrap(), None);
 }
 
-// _(Rebuild is idempotent; a changed leaf's evidence is replaced)_ — a second build over the same
-// source yields identical rows; after the source changes, the rows equal a fresh build of the new
-// source and differ from the old ones.
+// _(Scenarios: Rebuilt shared-fragment evidence is identical; Evidence of a changed leaf is
+// replaced)_ — a second build over the same source yields identical rows; after the source changes,
+// the rows equal a fresh build of the new source and differ from the old ones.
 #[test]
 fn fragment_fingerprints_follow_the_build() {
     let mut store = fragment_store("+");
@@ -678,8 +678,9 @@ fn fragment_fingerprints_follow_the_build() {
     );
 }
 
-// _(Rebuild is idempotent; a changed leaf's evidence is replaced)_ — on Python, and on a function
-// that contains a nested function, whose evidence is that of its own code.
+// _(Scenarios: Rebuilt shared-fragment evidence is identical; Evidence of a changed leaf is
+// replaced)_ — on Python, and on a function that contains a nested function, whose evidence is that
+// of its own code.
 #[test]
 fn fragment_fingerprints_follow_the_build_for_python_and_nested_functions() {
     use silent_cartographer::graph::syntax::Language;

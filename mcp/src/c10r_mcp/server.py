@@ -32,7 +32,7 @@ from c10r_mcp import binary, confirm, errors, workspace
 # Imported for real, never deferred: these enumerations appear inside the tool
 # signatures' annotations, which pydantic resolves at runtime to build each tool's
 # input schema. Behind `TYPE_CHECKING` the schemas would lose their valid values.
-from c10r_mcp.params import Detail, Exclusion, Language, Order, Relation  # noqa: TC001
+from c10r_mcp.params import Detail, Exclusion, Language, Order, Position, Relation  # noqa: TC001
 
 INSTRUCTIONS = """\
 Precise, type-aware navigation over a persisted graph of this codebase.
@@ -168,6 +168,16 @@ def _bounds(limit: int | None, cursor: str | None) -> list[str]:
     return [*_option("limit", limit), *_option("cursor", cursor)]
 
 
+def _positional(value: str | None) -> list[str]:
+    """Return the argv fragment for a caller-supplied positional value, after `--`, empty when unset.
+
+    The separator keeps a value that starts with a dash from being read as an option, such as
+    `--db`, that the tool does not expose. It must come last, since `c10r` reads every argument
+    after it as positional.
+    """
+    return ["--", value] if value is not None else []
+
+
 def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
     """Register the read-only tools, one per query command."""
 
@@ -189,9 +199,20 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
             Field(
                 description=(
                     "Retrieve whichever symbol encloses a source position, written "
-                    "`path:line:column` or `path:line` (1-based). A line resolves to the "
+                    "`path:line:column` or `path:line` (1-based), or `path:byte_offset` under "
+                    '`position: "byte"`. A line resolves to the '
                     "declaration whose header is on that line, else the innermost enclosing "
                     "symbol. Use instead of `reference`, not alongside it."
+                )
+            ),
+        ] = None,
+        position: Annotated[
+            Position | None,
+            Field(
+                description=_defaulting(
+                    "Sets how `at` is read. `line`: `path:line:column` or `path:line`, "
+                    "1-based. `byte`: `path:byte_offset`.",
+                    "line",
                 )
             ),
         ] = None,
@@ -237,12 +258,13 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
         """
         args = [
             "get",
-            *([reference] if reference is not None else []),
             *_option("at", at),
+            *_option("position", position),
             *_option("detail", detail),
             *_option("max-lines", max_lines),
             *_option("from", from_line),
             *_bounds(limit, cursor),
+            *_positional(reference),
         ]
         return await runner.invoke(args, root)
 
@@ -318,13 +340,13 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
         """
         args = [
             "trace",
-            reference,
             *_option("relation", relation),
             *_option("depth", depth),
             *_option("detail", detail),
             *_option("order", order),
             *_option("max-lines", max_lines),
             *_bounds(limit, cursor),
+            *_positional(reference),
         ]
         return await runner.invoke(args, root)
 
@@ -356,7 +378,7 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
         symbol in the index carries that fragment. Use `search` instead when you
         know what the code does but not what it is called.
         """
-        args = ["find", fragment, *_bounds(limit, cursor)]
+        args = ["find", *_bounds(limit, cursor), *_positional(fragment)]
         return await runner.invoke(args, root)
 
     @mcp.tool
@@ -404,10 +426,10 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
         """
         args = [
             "search",
-            query,
             *_option("detail", detail),
             *_option("max-lines", max_lines),
             *_bounds(limit, cursor),
+            *_positional(query),
         ]
         return await runner.invoke(args, root)
 
@@ -425,9 +447,20 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
             Field(
                 description=(
                     "Take whichever symbol encloses a source position as the subject, "
-                    "written `path:line:column` or `path:line` (1-based). A line resolves to "
+                    "written `path:line:column` or `path:line` (1-based), or `path:byte_offset` "
+                    'under `position: "byte"`. A line resolves to '
                     "the declaration whose header is on that line, else the innermost "
                     "enclosing symbol. Use instead of `reference`."
+                )
+            ),
+        ] = None,
+        position: Annotated[
+            Position | None,
+            Field(
+                description=_defaulting(
+                    "Sets how `at` is read. `line`: `path:line:column` or `path:line`, "
+                    "1-based. `byte`: `path:byte_offset`.",
+                    "line",
                 )
             ),
         ] = None,
@@ -502,14 +535,15 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
             return errors.usage("each entry of `subjects` must be a non-blank, single-line reference")
         args = [
             "similar",
-            *([reference] if reference is not None else []),
             *_option("at", at),
+            *_option("position", position),
             *(["--subjects-from", "-"] if subjects is not None else []),
             *_option("mutual", mutual),
             *[arg for label in exclude or [] for arg in _option("exclude", label)],
             *_option("detail", detail),
             *_option("max-lines", max_lines),
             *_bounds(limit, cursor),
+            *_positional(reference),
         ]
         stdin = "".join(f"{subject}\n" for subject in subjects).encode() if subjects is not None else None
         return await runner.invoke(args, root, stdin)
@@ -531,8 +565,19 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
             Field(
                 description=(
                     "Take whichever symbol encloses a source position as the subject, "
-                    "written `path:line:column` or `path:line` (1-based). Use instead "
+                    "written `path:line:column` or `path:line` (1-based), or `path:byte_offset` "
+                    'under `position: "byte"`. Use instead '
                     "of `reference`, not alongside it."
+                )
+            ),
+        ] = None,
+        position: Annotated[
+            Position | None,
+            Field(
+                description=_defaulting(
+                    "Sets how `at` is read. `line`: `path:line:column` or `path:line`, "
+                    "1-based. `byte`: `path:byte_offset`.",
+                    "line",
                 )
             ),
         ] = None,
@@ -557,9 +602,10 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
         """
         args = [
             "clones",
-            *([reference] if reference is not None else []),
             *_option("at", at),
+            *_option("position", position),
             *_bounds(limit, cursor),
+            *_positional(reference),
         ]
         return await runner.invoke(args, root)
 
@@ -573,8 +619,11 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
                     "The revision or range to seed from — `A..B`, `A...B`, or a single "
                     "revision meaning that revision against the working tree. Omit to "
                     "seed from the working-tree change against `HEAD`. Not combinable "
-                    "with `staged`."
-                )
+                    "with `staged`. A value starting with `-` is refused."
+                ),
+                # A revision never starts with `-`, and `paths` already occupy the argv after `--`,
+                # so the refusal is what keeps a value from being read as an option.
+                pattern=r"^[^-]",
             ),
         ] = None,
         staged: Annotated[

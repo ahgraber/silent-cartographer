@@ -14,35 +14,6 @@ use silent_cartographer::semantic::model::{
 };
 use silent_cartographer::semantic::{Capabilities, SemanticEngine};
 
-// _(Mandatory extraction contract)_ — a declaration yields the symbol with a definition-role
-// occurrence whose range maps to the declaration.
-#[test]
-fn definition_occurrence_extracted() {
-    let index = support::fixture_index();
-    let client = index
-        .symbols
-        .iter()
-        .find(|s| s.terminal_name() == Some("Client"))
-        .expect("Client symbol present");
-    let def = client.definition().expect("Client has a definition occurrence");
-    assert_eq!(def.role, OccurrenceRole::Definition);
-    // Range maps to a declared-encoding document.
-    assert!(index.encoding_for(&def.document_path).is_some());
-}
-
-// _(Mandatory extraction contract)_ — a use site yields a reference-role occurrence with a range.
-#[test]
-fn reference_occurrence_extracted() {
-    let index = support::fixture_index();
-    let client = index
-        .symbols
-        .iter()
-        .find(|s| s.terminal_name() == Some("Client"))
-        .unwrap();
-    let has_reference = client.occurrences.iter().any(|o| o.role == OccurrenceRole::Reference);
-    assert!(has_reference, "Client has at least one reference occurrence");
-}
-
 // _(Mandatory extraction contract)_ — the conformance suite passes a conformant backend.
 #[test]
 fn conformant_backend_passes_the_suite() {
@@ -313,7 +284,7 @@ fn rust_translation_kinds_are_not_reclassified() {
     assert_eq!(kinds(&translated), kinds(&classified));
 }
 
-// _(Mandatory extraction contract — exemplar write-site)_ — a checked-in SCIP index fixture run
+// _(Scenario: The Rust adapter passes the conformance suite)_ — a checked-in SCIP index fixture run
 // through the Rust adapter's translation passes the backend conformance suite.
 #[test]
 fn exemplar_scip_fixture_translates_and_passes_conformance() {
@@ -369,7 +340,8 @@ fn generate_python_conformance_scip_fixture() {
     let venv = root.join(".venv");
     if !venv.is_dir() {
         let status = std::process::Command::new("python3")
-            .args(["-m", "venv"])
+            // Without pip: installing pip writes a `.pem` temp file, which the agent sandbox denies.
+            .args(["-m", "venv", "--without-pip"])
             .arg(&venv)
             .status()
             .expect("python3 is required to create the fixture venv");
@@ -502,6 +474,71 @@ fn generate_unresolved_calls_rust_fixture() {
 
 /// The committed Python fixture indexes, one per Python indexer.
 const PYTHON_FIXTURE_INDEXES: [&str; 2] = ["index.scip", "ty-scip.scip"];
+
+/// The source text covered by `range` in the Rust fixture file `path`, for a single-line range.
+/// The slice treats columns as byte offsets, which holds only when the index declares UTF-8 for `path`.
+fn rust_fixture_text(
+    index: &silent_cartographer::semantic::model::ExtractedIndex,
+    path: &str,
+    range: &silent_cartographer::semantic::model::SourceRange,
+) -> String {
+    assert_eq!(
+        index.encoding_for(path),
+        Some(silent_cartographer::semantic::model::PositionEncoding::Utf8),
+        "the slice below reads columns as byte offsets"
+    );
+    let source = std::fs::read_to_string(support::rust_fixture_root().join(path)).expect("fixture source");
+    let line = source
+        .lines()
+        .nth(range.start_line as usize)
+        .expect("range line in source");
+    assert_eq!(range.start_line, range.end_line, "a name token spans one line");
+    line[range.start_char as usize..range.end_char as usize].to_string()
+}
+
+/// The library's `util::load` in the committed Rust fixture index.
+fn rust_fixture_library_load(
+    index: &silent_cartographer::semantic::model::ExtractedIndex,
+) -> &silent_cartographer::semantic::model::ExtractedSymbol {
+    index
+        .symbols
+        .iter()
+        .find(|s| s.terminal_name() == Some("load") && s.definition().is_some_and(|d| d.document_path == "src/lib.rs"))
+        .expect("the library's load symbol is in the committed index")
+}
+
+// _(Scenario: Definition occurrence extracted)_ — from the committed rust-analyzer index of the Rust
+// fixture, taken through the Rust adapter's translation, a function declared in the library arrives
+// with its resolved descriptor and a definition-role occurrence whose range covers its name.
+#[test]
+fn rust_definition_occurrence_extracted() {
+    let index = support::rust_fixture_index();
+    let load = rust_fixture_library_load(&index);
+    assert!(load.descriptor.is_some(), "resolved descriptor present");
+    let def = load.definition().expect("load has a definition occurrence");
+    assert_eq!(rust_fixture_text(&index, &def.document_path, &def.range), "load");
+}
+
+// _(Scenario: Reference occurrence extracted)_ — a test helper declared in `tests/common/mod.rs` and
+// called from `tests/a.rs` arrives with a reference-role occurrence whose range covers the call's name.
+#[test]
+fn rust_reference_occurrence_extracted() {
+    let index = support::rust_fixture_index();
+    let fixture = index
+        .symbols
+        .iter()
+        .find(|s| s.terminal_name() == Some("fixture"))
+        .expect("the shared test helper is in the committed index");
+    let reference = fixture
+        .occurrences
+        .iter()
+        .find(|o| o.role == OccurrenceRole::Reference && o.document_path == "tests/a.rs")
+        .unwrap_or_else(|| panic!("fixture is referenced from a test file: {:?}", fixture.occurrences));
+    assert_eq!(
+        rust_fixture_text(&index, &reference.document_path, &reference.range),
+        "fixture"
+    );
+}
 
 // _(Scenario: Python definition occurrence extracted)_ — from each committed fixture index, a class
 // defined in the fixture arrives with its resolved descriptor and a definition-role occurrence
@@ -654,7 +691,8 @@ fn python_live_tool_matches_committed_fixture_shape() {
     }
     let venv = root.join(".venv");
     let status = std::process::Command::new("python3")
-        .args(["-m", "venv"])
+        // Without pip: installing pip writes a `.pem` temp file, which the agent sandbox denies.
+        .args(["-m", "venv", "--without-pip"])
         .arg(&venv)
         .status()
         .unwrap();

@@ -78,7 +78,9 @@ The lists stay because each aligned attribution and each test classification nam
 
 **Chosen:** each timing test computes the same answer twice under two conditions and compares the times.
 
-- Closed reachable set: over `dense_graph(120)`, compute the seed's dependents at depth 1, where the reachable set closes, and at `DEPENDENTS_HORIZON`.
+- Closed reachable set: over `dense_graph(120)`, compute the seed's dependents at depth 2 and at `DEPENDENTS_HORIZON`.
+  The reachable set closes at distance 1, and depth 2 is the first bound that expands the closed set once and finds nothing new.
+  Any traversal must do that expansion to learn that the set is closed, so the two runs differ only in the remaining bound.
 - Several seeds: over `dense_graph(120)`, compute the dependents of `seed` and the combined dependents of `node_0` through `node_9`.
   Both answers hold the 120 clique nodes.
 - Each condition runs 5 times, and the test takes the fastest run of each.
@@ -89,6 +91,15 @@ A fixed wall-clock limit depends on the host and passes a slow implementation on
 The fastest of several runs removes most scheduling noise.
 The 5 ms term keeps a sub-millisecond baseline from failing on noise alone.
 The pathological traversal re-expands every level up to the horizon, which is far more than 3 times the closed-set time on this graph.
+
+**Measurement (2026-11-13, `cargo test`, debug build, three runs):**
+
+- Depth 2 against `DEPENDENTS_HORIZON`: about 52 to 62 ms each, a ratio of 0.95 to 1.03.
+- One seed against the ten seeds `node_0` through `node_9`: about 49 to 63 ms each, a ratio of 0.94 to 0.96.
+- Depth 1 against `DEPENDENTS_HORIZON`: about 4 ms against 60 ms, a ratio of 14.
+  A depth-1 run never expands the closed set, so this comparison measures that one expansion and not the remaining bound.
+
+The measured ratios support the threshold of 3 times plus 5 ms.
 
 **Alternatives considered:**
 
@@ -126,6 +137,37 @@ A scenario keeps `0.025` and `0.10` as the example.
 
 **Rationale:** the code already reads both values from `evals/criteria.json` (`accuracy_reference_boundary`, `token_use_reference_boundary`).
 The criteria file declares the token-use boundary as a proportion, so the spec states the ratio as `1.00` plus that value.
+
+### Decision: A trial's terminal state follows why it ended
+
+**Chosen:** a trial that one of the agent's limits ended (execution timeout, turn cap, spend cap, output ceiling) carries the agent-failure state.
+A trial whose agent finished on its own carries the completed state, and an unusable answer carries the unparsed marker.
+The importer reads the agent CLI's final result record: the subtypes `error_max_turns` and `error_max_budget_usd` mark an agent failure, whatever exit status the agent reported.
+When the agent's last model call failed at the endpoint, the endpoint error takes precedence over a cap: the trial is an infrastructure failure and is run again (user decision 2026-11-13).
+The importer reads the agent log once per trial as bytes, and skips a line that is not valid UTF-8 or not valid JSON, so a log cut off mid-character does not stop the import.
+
+**Rationale:** the failure counts per arm exist to show an arm that runs out of limits more often (user decision 2026-11-13).
+All four limits stop the agent before it finishes, so they are one state.
+Before this change, the importer graded a spend-capped trial as completed, because it assumed the CLI exits with status 0 at that cap.
+The CLI documentation names a result subtype for each cap (`error_max_turns`, `error_max_budget_usd`) and does not state the exit status at the spend cap.
+The result record is the documented signal, so the importer reads it.
+
+**Evidence (2026-11-13):** over the 974 recorded trials under `evals/`, the 18 trials that reached the turn cap all carry `error_max_turns` and a non-zero exit, and the importer already classified them as agent failures.
+No recorded trial reached the spend cap, so no stored record changes on re-import.
+
+**Alternatives considered:**
+
+- Keep the completed state for a spend-capped trial: an arm that exhausts its spend more often would show a lower accuracy but no higher failure count.
+- A separate state for a limit the agent reached: no analysis treats it differently from other agent failures.
+  A later split can recover the cause: the retained trial directory keeps the agent log that names the cap, and the stored record keeps the turn and spend limits and the step and cost totals.
+
+### Decision: MCP positional values follow `--`
+
+**Chosen:** each MCP tool passes a caller-supplied positional value (`reference`, `fragment`, `query`) to the CLI after `--`, as the last argument.
+`impact` refuses a `revspec` that starts with `-`, because its `paths` already follow `--`.
+
+**Rationale:** without the separator, a value such as `--db=<path>` was read as a CLI option that the tool does not expose (user decision 2026-11-13: fix it in this change).
+A git revision never starts with `-`, so the refusal loses no valid input.
 
 ### Decision: Kept as stated
 
@@ -240,3 +282,12 @@ It creates the section where it does not exist.
 | scip-range-encodings | code-navigation | Similar-code lookup                                         |
 | scip-range-encodings | code-navigation | Answers report locations as line and column                 |
 | scip-range-encodings | code-navigation | References answers disclose unconfirmed uses of the subject |
+
+## Spec Changes
+
+- eval-telemetry, "Complete Trial Capture": the agent-failure sentence now names the four limits, and a new sentence states that an unusable answer from an agent that finished on its own is completed with the unparsed marker.
+  Source: user decision 2026-11-13.
+  Approved by user: 2026-11-13.
+- eval-telemetry, scenario "Turn or spend cap captured as agent failure": added.
+  Source: the same user decision.
+  Approved by user: 2026-11-13.

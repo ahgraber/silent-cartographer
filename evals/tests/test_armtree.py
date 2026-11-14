@@ -145,14 +145,18 @@ def test_merge_tolerates_a_missing_or_empty_manifest(tmp_path):
     assert merge_build_manifest(empty, [entry("dev-1")]) == [entry("dev-1")]
 
 
-def test_merge_rejects_an_incomplete_record_without_touching_the_manifest(tmp_path):
+@pytest.mark.parametrize("missing", ["instance_id", "wall_clock_s", "index_bytes"])
+def test_merge_rejects_an_incomplete_record_without_touching_the_manifest(tmp_path, missing):
     path = tmp_path / "build-manifest.json"
     write_build_manifest(path, [entry("dev-1")])
+    before = path.read_bytes()
+    record = entry("dev-2")
+    del record[missing]
 
-    with pytest.raises(ValueError, match="missing 'index_bytes'"):
-        merge_build_manifest(path, [{"instance_id": "dev-2", "wall_clock_s": 1}])
+    with pytest.raises(ValueError, match=f"missing '{missing}'"):
+        merge_build_manifest(path, [entry("dev-3"), record])
 
-    assert read_build_manifest(path) == [entry("dev-1")]
+    assert path.read_bytes() == before
 
 
 def test_build_records_read_one_object_per_line(tmp_path):

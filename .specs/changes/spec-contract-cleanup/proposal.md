@@ -52,11 +52,13 @@ MCP byte positions serve the existing story `tools-not-shell` (`archive/2026-08-
 - mcp-surface:
   - "Tools mirror query commands" states that each tool accepts every input its command uses to choose the subject, relation, scope, and rows of its answer.
   - Tools that accept a source position accept it as a byte offset, as the CLI does under `--position byte`.
+  - Tools pass a caller-supplied positional value to the CLI after `--`, so a value that starts with a dash is not read as an option.
   - A `## Technical Notes` section is added.
 - eval-episodes, eval-arms, eval-telemetry, eval-analysis:
   - A `## Technical Notes` section is added to each, and rationale moves into it.
   - eval-arms: the endpoint probe states that the runner stops without starting an invocation when the endpoint does not answer a generation request; the request count and timeout move to Technical Notes.
   - eval-telemetry: "Complete Trial Capture" states which failures carry the agent-failure state and empty-answer reward scores, and which carry the infrastructure-failure state and no reward scores.
+    The importer classifies a trial that reached its spend cap as an agent failure.
   - eval-analysis: claims and plots use the boundaries that the criteria input declares, with `0.025` and `1.10` kept as the example in a scenario.
     Technical Notes state that these values are reference points, not optimized or validated, and that a later criteria version may change them before its frozen run.
     The scenario "Boundaries drawn when the interval crosses them" moves from "Summary Report" to "Registered Plots".
@@ -85,3 +87,7 @@ MCP byte positions serve the existing story `tools-not-shell` (`archive/2026-08-
 - 2026-11-12: "default unit" in code-navigation's symbol reference resolution needs no change; symbol-identity's glossary defines it.
 - 2026-11-12: prek support is stated by the prek version whose hook-file forms are recognized.
 - 2026-11-12: the alignment rule catalogue stays in code-graph, because each aligned attribution names its rule; the counts are dropped.
+- 2026-11-13: a trial ended by one of the agent's limits (execution timeout, turn cap, spend cap, output ceiling) is an agent failure; a trial whose agent finished on its own with an unusable answer is completed and carries the unparsed marker.
+  The importer recognizes both caps from the agent's result record, so a spend cap is an agent failure whatever exit status the agent reports.
+- 2026-11-13: when the agent's last model call failed at the endpoint and its result record names a cap, the endpoint error wins and the trial is an infrastructure failure.
+- 2026-11-13: the MCP tools' missing `--` before positional values is fixed in this change.

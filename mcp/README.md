@@ -22,6 +22,11 @@ It takes `reference` or `at` for the copies of one symbol, or neither for the cl
 `subjects` cannot be combined with `reference`, `at`, `cursor`, or `mutual`, and `mutual` cannot be combined with `reference`, `at`, or `subjects`.
 `c10r` rejects these combinations and the server reports its usage error.
 
+## Source positions
+
+`get`, `similar`, and `clones` take a source position as `at`, and `position` sets the unit `at` is read in: `line`, the default, or `byte`.
+The forms each unit accepts are those of `c10r --at`; see [Positions](../docs/commands/common.md#positions).
+
 ## Layout
 
 | Module         | Responsibility                                                             |

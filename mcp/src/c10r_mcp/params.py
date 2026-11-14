@@ -87,3 +87,13 @@ class Order(StrEnum):
 
     UNRANKED = "unranked"
     """Distance, then dependency kind, then identity; free of any ranking model."""
+
+
+class Position(StrEnum):
+    """The unit a source position is written in."""
+
+    LINE = "line"
+    """`path:line:column` or `path:line`, 1-based."""
+
+    BYTE = "byte"
+    """`path:byte_offset`."""

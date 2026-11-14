@@ -371,10 +371,10 @@ fn a_long_function_group_precedes_a_short_one() {
     }
 }
 
-// _(No shared key is typed absence)_ — a corpus without a shared key is typed-empty and keeps the
-// grade.
+// _(Scenario: A corpus without clones is typed absence)_ — a corpus without clones is typed-empty and
+// keeps the grade.
 #[test]
-fn a_corpus_with_no_shared_key_is_typed_empty_and_keeps_the_marker() {
+fn a_corpus_without_clones_is_typed_absence() {
     let fixture = rust_fixture();
     let source = "pub fn omega(text: &str) -> usize { text.len() }\npub fn sigma(n: u32) -> u32 { n + 1 }\n";
     let doc = fixture.doc;

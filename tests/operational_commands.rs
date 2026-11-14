@@ -1619,8 +1619,9 @@ fn cache_is_success_when_there_is_nothing_to_remove() {
     assert_eq!(report["removed"], false, "nothing was removed: {report}");
 }
 
-// _(Index reset: removal error names the path)_ — an OS error removing the index is reported as a
-// failure naming the affected path, exiting with a failure code.
+// _(Index reset: removal error names the path)_ and _(Scenario: A failure outside every other category
+// uses the general failure code)_ — an OS error removing the index is reported as a failure naming the
+// affected path, exiting with the general failure code.
 //
 // The store here is genuinely c10r's own and clears the ownership guard; what fails is the unlink
 // itself, because the directory holding it is not writable. That ordering is the point: a target the

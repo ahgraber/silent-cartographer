@@ -14,6 +14,7 @@ from c10r_evals.resume import (
     planned_instances,
     scored_attempts,
     scored_instances,
+    ungraded_instances,
 )
 
 
@@ -49,6 +50,19 @@ def test_agent_failures_are_not_pending(tmp_path):
     fx.make_trial(sweep, "inst-a", arm="baseline", exception_type="AgentTimeoutError")
 
     assert pending_instances(config) == []
+
+
+def test_a_trial_that_reached_its_spend_cap_is_done_and_listed_to_retry_once_the_cap_is_raised(tmp_path):
+    """The spend cap ends the episode even when the agent exits zero and the verifier grades what it left."""
+    config, sweep = write_arm(tmp_path, ["inst-capped", "inst-done"])
+    fx.write_sweep_meta(sweep, arm="baseline")
+    capped = fx.make_trial(sweep, "inst-capped", arm="baseline")
+    cap = {"type": "result", "subtype": "error_max_budget_usd", "is_error": True}
+    (capped / "agent" / "claude-code.txt").write_text(json.dumps(cap) + "\n")
+    fx.make_trial(sweep, "inst-done", arm="baseline")
+
+    assert pending_instances(config) == []
+    assert ungraded_instances(sweep) == {"inst-capped"}
 
 
 def test_infra_failures_are_pending(tmp_path):

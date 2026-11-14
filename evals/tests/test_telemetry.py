@@ -165,17 +165,72 @@ def test_capture_agent_failure(tmp_path, tracking_uri):
     assert record["metrics"]["total_tokens"] == 95_000  # consumed cost still counts
 
 
-def test_capture_exhausted_caps_as_graded_outcome(tmp_path, tracking_uri):
-    """An agent that exhausts its turn or spend cap exits zero, so the trial is graded, not excluded."""
+def _write_agent_log(trial, *events) -> None:
+    (trial / "agent" / "claude-code.txt").write_text("".join(json.dumps(event) + "\n" for event in events))
+
+
+@pytest.mark.parametrize("subtype", ["error_max_turns", "error_max_budget_usd"])
+@pytest.mark.parametrize(
+    ("exception_type", "reward"),
+    [(None, fx.GRADED_REWARD), ("NonZeroAgentExitCodeError", None)],
+    ids=["exit-zero-graded", "non-zero-exit"],
+)
+def test_reached_cap_is_agent_failure_whatever_the_exit(tmp_path, tracking_uri, subtype, exception_type, reward):
+    """The agent's result record names the cap it reached; that ends the trial as an agent failure whether the
+    agent exits zero with a graded answer left behind or exits non-zero with nothing spent on record."""
     sweep = tmp_path / "sweep"
     fx.write_sweep_meta(sweep)
-    fx.make_trial(sweep, "inst-exhausted", reward=fx.UNPARSED_REWARD)
+    trial = fx.make_trial(sweep, "inst-capped", exception_type=exception_type, reward=reward)
+    (trial / "agent" / "trajectory.json").unlink(missing_ok=True)
+    _write_agent_log(trial, {"type": "result", "subtype": subtype, "is_error": True})
 
     import_sweep(sweep, tracking_uri)
-    record = _single(query_trials(tracking_uri), "inst-exhausted")
-    assert record["terminal_state"] == COMPLETED
-    assert record["metrics"]["unparsed"] == 1.0
+    record = _single(query_trials(tracking_uri), "inst-capped")
+    assert record["terminal_state"] == AGENT_FAILURE
     assert record["metrics"]["reward"] == 0.0
+
+
+def test_a_successful_result_record_leaves_the_trial_completed(tmp_path, tracking_uri):
+    sweep = tmp_path / "sweep"
+    fx.write_sweep_meta(sweep)
+    trial = fx.make_trial(sweep, "inst-done", reward=fx.GRADED_REWARD)
+    _write_agent_log(trial, {"type": "result", "subtype": "success", "is_error": False})
+
+    import_sweep(sweep, tracking_uri)
+    record = _single(query_trials(tracking_uri), "inst-done")
+    assert record["terminal_state"] == COMPLETED
+    assert record["metrics"]["reward"] == fx.GRADED_REWARD["reward"]
+
+
+def test_an_endpoint_error_outranks_a_reached_cap(tmp_path, tracking_uri):
+    """When the last model call failed at the endpoint, the endpoint ended the episode even if the result record
+    names a cap, so the trial is an infrastructure failure to run again."""
+    sweep = tmp_path / "sweep"
+    fx.write_sweep_meta(sweep)
+    trial = fx.make_trial(sweep, "inst-endpoint", exception_type="NonZeroAgentExitCodeError", reward=None)
+    _write_agent_log(
+        trial,
+        {"type": "assistant", "error": "server_error", "is_api_error_message": True, "message": {"content": []}},
+        {"type": "result", "subtype": "error_max_turns", "is_error": True},
+    )
+
+    import_sweep(sweep, tracking_uri)
+    record = _single(query_trials(tracking_uri), "inst-endpoint")
+    assert record["terminal_state"] == INFRA_FAILURE
+    assert "reward" not in record["metrics"]
+
+
+def test_an_undecodable_log_line_is_skipped_not_fatal(tmp_path, tracking_uri):
+    """A killed episode's log can end mid-character; that line is skipped and the rest of the log still decides."""
+    sweep = tmp_path / "sweep"
+    fx.write_sweep_meta(sweep)
+    trial = fx.make_trial(sweep, "inst-cut", reward=fx.GRADED_REWARD)
+    cap = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True}).encode()
+    (trial / "agent" / "claude-code.txt").write_bytes(cap + b"\n" + b'{"type": "assistant", "text": "\xe2\x82')
+
+    import_sweep(sweep, tracking_uri)
+    record = _single(query_trials(tracking_uri), "inst-cut")
+    assert record["terminal_state"] == AGENT_FAILURE
 
 
 @pytest.mark.parametrize(

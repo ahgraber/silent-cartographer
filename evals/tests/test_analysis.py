@@ -202,6 +202,35 @@ def test_claim_outcome_directions():
     assert not dear_claims.superior
 
 
+def test_claims_use_the_boundaries_the_criteria_declare():
+    """The non-inferiority claims read both boundaries from the criteria; the ratio boundary is 1.00 plus the
+    declared token-use boundary."""
+    trials = []
+    for i in range(40):
+        instance = f"inst-{i:02d}"
+        trials.append(trial(instance, "baseline", tokens=30_000 + i * 10))
+        trials.append(trial(instance, "treatment", hit=0 if i < 3 else 1, tokens=36_000 + i * 10))
+    default = replace(CRITERIA, accuracy_reference_boundary=0.025, token_use_reference_boundary=0.10)
+    # The accuracy boundary is too small to admit the token-use bound, so a swap of the two flips a claim.
+    declared = replace(CRITERIA, accuracy_reference_boundary=0.19, token_use_reference_boundary=0.3)
+    swapped = replace(CRITERIA, accuracy_reference_boundary=0.3, token_use_reference_boundary=0.19)
+
+    under_default = analyze(trials, default)
+    under_declared = analyze(trials, declared)
+    under_swapped = analyze(trials, swapped)
+
+    # The bounds fall between the default and the declared boundaries, so the boundary in force decides each claim.
+    assert under_default.accuracy.bound_lower == under_declared.accuracy.bound_lower
+    assert -0.19 < under_declared.accuracy.bound_lower < -0.025
+    assert under_default.token_use.ratio_bound_upper == under_declared.token_use.ratio_bound_upper
+    assert 1.00 + 0.19 < under_declared.token_use.ratio_bound_upper < 1.00 + 0.3
+    assert not under_default.accuracy_claims.non_inferior
+    assert under_declared.accuracy_claims.non_inferior
+    assert not under_default.token_use_claims.non_inferior
+    assert under_declared.token_use_claims.non_inferior
+    assert not under_swapped.token_use_claims.non_inferior
+
+
 def test_equivalence_requires_interval_inside_boundaries():
     """Equivalence is the two-one-sided-tests formulation: both 90% endpoints inside [-boundary, +boundary]."""
     tight = accuracy_estimate(b=5, c=5, n=2000)  # lambda = 0, tight discordance rate
