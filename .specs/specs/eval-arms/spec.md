@@ -41,7 +41,7 @@ In every treatment-arm task environment, c10r SHALL be executable and SHALL answ
 
 ### Requirement: Index Build Cost Recording
 
-The build manifest SHALL carry, for each treatment-arm task whose image was built, that task's index build wall-clock time and resulting index size, so the one-time cost of adopting c10r stays measurable outside the paired comparison.
+The build manifest SHALL carry, for each treatment-arm task whose image was built, that task's index build wall-clock time and resulting index size.
 Merging further build records into a manifest SHALL preserve the entries earlier builds recorded, and SHALL replace an entry only for a task the current records measure again.
 
 The manifest is a captured artifact rather than report content; no requirement obliges the report to render it.
@@ -98,7 +98,7 @@ Every treatment trial SHALL be attributable to exactly one recorded instruction-
 
 ### Requirement: Recorded Settings Immutability
 
-Rendering a run configuration into a directory that already holds trials SHALL be refused when a previously recorded setting has changed, so that a rerun cannot relabel trials produced under different settings; a refusal SHALL leave every arm's recorded settings unaltered.
+Rendering a run configuration into a directory that already holds trials SHALL be refused when a previously recorded setting has changed; a refusal SHALL leave every arm's recorded settings unaltered.
 
 #### Scenario: Changed setting refuses the render
 
@@ -120,7 +120,7 @@ Rendering a run configuration into a directory that already holds trials SHALL b
 
 ### Requirement: Blocked Arm Interleaving
 
-The runner SHALL divide the stable issue order into fixed-size blocks and run both arms within each block, and SHALL reverse which arm leads from one block to the next, so that no arm is confined to one window of the run.
+The runner SHALL divide the stable issue order into fixed-size blocks and run both arms within each block, and SHALL reverse which arm leads from one block to the next.
 
 #### Scenario: Both arms run within each block
 
@@ -136,8 +136,8 @@ The runner SHALL divide the stable issue order into fixed-size blocks and run bo
 
 ### Requirement: Endpoint Probe
 
-Before each runner invocation, the runner SHALL send the arm's model endpoint one generation request and SHALL stop without starting that invocation when no successful answer arrives within a fixed timeout.
-A health or model-listing response SHALL NOT count as an answer, because those stay available while generation hangs.
+Before each runner invocation, the runner SHALL stop without starting that invocation when the arm's model endpoint does not answer a generation request.
+A health or model-listing response SHALL NOT count as an answer.
 
 #### Scenario: Unresponsive endpoint stops the run
 
@@ -147,7 +147,7 @@ A health or model-listing response SHALL NOT count as an answer, because those s
 
 #### Scenario: Responsive endpoint lets the invocation start
 
-- **GIVEN** a planned run whose endpoint answers a generation request within the timeout
+- **GIVEN** a planned run whose endpoint answers a generation request
 - **WHEN** the runner reaches the invocation
 - **THEN** the invocation starts
 
@@ -166,3 +166,12 @@ The partition of instances into a development subset and a frozen subset SHALL b
 - **GIVEN** the frozen subset and a frozen instruction-set version
 - **WHEN** the reported run executes
 - **THEN** every reported treatment trial carries the frozen instruction-set version
+
+## Technical Notes
+
+- **Rationale**:
+  - The manifest records index build cost, so the one-time cost of adopting c10r stays measurable outside the paired comparison.
+  - Recorded settings cannot change, so a rerun cannot relabel trials produced under different settings.
+  - Blocks reverse which arm leads, so no arm is confined to one window of the run.
+  - The endpoint probe sends one generation request and waits a fixed timeout.
+    A health or model-listing response does not count, because those stay available while generation hangs.

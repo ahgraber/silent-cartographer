@@ -26,7 +26,7 @@ The system SHALL expose a fixed, closed set of canonical option flags shared acr
 
 ### Requirement: Exit-code taxonomy
 
-The system SHALL signal each invocation's outcome through a closed exit-code taxonomy, using a distinct code per category, that distinguishes success — including a typed-empty result — from a usage error, an absent index, a store unusable because its recorded schema version differs, a target refused because the system cannot confirm it is a store the system created, and an indexer or setup failure.
+The system SHALL signal each invocation's outcome through a closed exit-code taxonomy, using a distinct code per category, that distinguishes success — including a typed-empty result — from a usage error, an absent index, a store unusable because its recorded schema version differs, a target refused because the system cannot confirm it is a store the system created, and an indexer or setup failure, and SHALL signal every other failure through a general failure code distinct from all of these.
 
 #### Scenario: Success on a non-empty answer
 
@@ -69,6 +69,12 @@ The system SHALL signal each invocation's outcome through a closed exit-code tax
 - **GIVEN** a workspace whose required language indexer is not installed
 - **WHEN** a command that needs it runs
 - **THEN** the process exits with the indexer/setup-failure code, distinct from the other categories
+
+#### Scenario: A failure outside every other category uses the general failure code
+
+- **GIVEN** a stored index that the system recognizes as its own but cannot remove because of an operating-system error
+- **WHEN** the reset command runs
+- **THEN** the process exits with the general failure code, distinct from the other categories
 
 ### Requirement: Rejections name valid alternatives
 
@@ -428,13 +434,13 @@ The system SHALL provide a command that emits, on standard output, a completion 
 
 ### Requirement: Refresh-hook installation
 
-The system SHALL provide a command that installs, for a workspace, repository hooks that refresh that workspace's index when a git operation changes the checked-out commit, so a caller keeps the index tracking the checked-out state without wiring that by hand.
+The system SHALL provide a command that installs, for a workspace, repository hooks that refresh that workspace's index when a git operation changes the checked-out commit.
 Installation SHALL write the hooks to the paths the worktree resolves its hooks to, SHALL make each written hook executable, and SHALL report each path written.
 One set of hooks SHALL refresh every workspace installed into it: installing a second workspace SHALL keep the first workspace refreshed, and installing a workspace that is already installed SHALL leave every hook file unchanged.
 When a refresh hook for one event is missing and the remaining refresh hooks agree on the installed workspaces, installation SHALL restore the missing hook for all of those workspaces.
-When the present refresh hooks disagree on the installed workspaces, installation SHALL refuse before changing any file and SHALL name the hook files that disagree, unless they differ only by the workspace being installed; then installation SHALL complete, so a retry finishes an installation that failed partway.
+When the present refresh hooks disagree on the installed workspaces, installation SHALL refuse before changing any file and SHALL name the hook files that disagree, unless they differ only by the workspace being installed; then installation SHALL complete.
 Installation SHALL NOT write git configuration.
-Installation SHALL refuse, before changing any file, a workspace root, index path, or workspace identity that contains a line break, because the hook file cannot carry it.
+Installation SHALL refuse, before changing any file, a workspace root, index path, or workspace identity that contains a line break.
 Installation outside a git worktree SHALL fail with the environment/setup-failure exit code and state that the directory is not a git worktree.
 
 #### Scenario: Hooks installed where none exist
@@ -580,7 +586,8 @@ A refresh SHALL NOT change the outcome or the exit status of the git operation t
 
 ### Requirement: Refresh-hook event action
 
-The hooks command SHALL provide an action that applies one event's refresh rules to one workspace and refreshes its index when the rules call for it; the installed hooks call this action once per installed workspace.
+The hooks command SHALL provide an action that applies one event's refresh rules to one workspace and refreshes its index when the rules call for it.
+The installed hooks SHALL cause this refresh to run once per installed workspace on each event.
 The action SHALL exit with the success code whether or not the refresh runs or fails, SHALL write a failed refresh to standard error naming the event and the workspace, and SHALL write nothing to standard output when the rules call for no refresh.
 An event, a workspace root, or trailing git arguments given to any other action of the hooks command, and the overwrite flag given to any action other than installation, SHALL be rejected as a usage error, before any file changes, naming the action the argument belongs to.
 
@@ -605,7 +612,7 @@ A kept symbolic link SHALL be preserved as a link to the same target.
 For any order of installing and removing the refresh hooks and a supported hook manager, each hook that existed before either SHALL run on its event while it remains installed, and SHALL be back at the path it was found at once both are removed.
 A forced reinstall of the hook manager that deletes the refresh hook is the exception: until the hook-installation command runs again, neither the refresh nor the kept hook runs on that event, the kept hook stays in the hooks directory, and the readiness command reports the event as not installed.
 While a supported hook manager and the refresh hooks are both installed, each of the hook manager's hooks SHALL run once per event, and no output SHALL report a failure that did not occur.
-A supported hook manager is one whose generated hook file matches a form the system recognizes; prek is supported for the shim forms the system's tests capture.
+A supported hook manager is one whose generated hook file matches a form the system recognizes; prek is a supported hook manager in the hook-file forms that prek 0.5.3 generates.
 
 #### Scenario: A supported hook manager installed first keeps running
 
@@ -746,7 +753,7 @@ Removal SHALL NOT write git configuration.
 
 The readiness command SHALL report, for each refresh event of the git worktree it runs in, whether a refresh hook will run for that event and which workspaces it refreshes.
 A refresh hook SHALL be reported as installed only when git will run it: it is executable and at the event's path, or it is executable and at the event's legacy path under an executable supported hook manager's file.
-A refresh hook whose content differs from what installation writes for its workspaces SHALL be reported as modified, SHALL NOT be reported as refreshing its workspaces, because the edit can stop the refresh lines from running, and SHALL state that installation and removal replace the file and that the user's own commands belong in the kept hook.
+A refresh hook whose content differs from what installation writes for its workspaces SHALL be reported as modified, SHALL NOT be reported as refreshing its workspaces and SHALL state that installation and removal replace the file and that the user's own commands belong in the kept hook.
 A refresh hook at the legacy path under any other file SHALL be reported as present with its activation unverified, and SHALL NOT be reported as refreshing its workspaces.
 A refresh hook that is absent, including one that another tool removed, SHALL be reported as not installed with the action that fixes it: the installation command, or, when a kept hook remains without a refresh hook, the remaining hook's path and the need to remove or rename it.
 Refresh hooks that disagree on the installed workspaces SHALL be reported with each file's workspaces.
@@ -808,9 +815,9 @@ Hook status SHALL NOT change the readiness command's exit code, and outside a gi
 
 ### Requirement: Chunk parameters on build
 
-The `build` command SHALL accept the two chunk parameters — the chunk size and the overlap between adjacent chunks — as canonical flags of the closed option vocabulary, and SHALL apply a recommended default to each when it is not supplied, so that an operator can vary the retrieval tradeoff without rebuilding the tool.
+The `build` command SHALL accept the two chunk parameters — the chunk size and the overlap between adjacent chunks — as canonical flags of the closed option vocabulary, and SHALL apply a recommended default to each when it is not supplied.
 
-The chunk size SHALL bound the whole text a chunk is embedded from, its passage header included, so that the size an operator supplies is the size the embedding model receives.
+The supplied or default chunk size is the size that code-graph's bounded chunk scope requirement applies to the whole text a chunk is embedded from, its passage header included.
 
 A supplied value SHALL be validated at the boundary: a chunk size that cannot admit content beside a passage's header, or an overlap not smaller than the chunk size, SHALL be rejected as a usage error rather than silently clamped.
 
@@ -880,3 +887,10 @@ A usage error is the one exception: it SHALL name the accepted input, and need n
 
 - **Implementation**: `src/cli.rs`, `src/main.rs`, `src/commands.rs`, `src/render.rs`, `src/exit.rs`, `src/manifest.rs`, `src/semantic/probe.rs`
 - **Dependencies**: code-navigation (the query commands that inherit this envelope)
+- **Rationale**:
+  - A refresh hook keeps the index tracking the checked-out state without the caller wiring that by hand.
+  - Installation completes when the disagreeing hooks differ only by the workspace being installed, so a retry finishes an installation that failed partway.
+  - Installation refuses a value with a line break, because the hook file cannot carry it.
+  - The status report treats an edited hook as modified, because the edit can stop the refresh lines from running.
+  - The chunk parameters have defaults and flags, so an operator can vary the retrieval tradeoff without rebuilding the tool.
+  - The chunk size bounds the whole embedded text, header included, so the size an operator supplies is the size the embedding model receives.

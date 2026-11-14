@@ -457,7 +457,7 @@ The impact set SHALL be exactly the reverse-reachability closure of the seed set
 
 The system SHALL seed the impact assessment from a git diff selected by a seed mode — the working-tree change (default), the staged change, or a revision range — optionally narrowed to a set of paths, and SHALL recognize a renamed file as the same file across the change, so that path narrowing reaches it by either its pre-change or post-change path.
 The seed SHALL be taken from the change's pre-change side — content and path alike — so that a symbol removed or renamed by the change is still resolved to its prior identity and its dependents are still reported.
-Because a revision range's dependents are drawn from the single current index rather than from either endpoint, an answer seeded from a range SHALL disclose which snapshot its dependents reflect.
+An answer seeded from a revision range SHALL disclose which snapshot its dependents reflect: the current index, not either endpoint of the range.
 A continuation token presented after the seeding change has moved SHALL be rejected rather than resumed against a different change's results.
 
 #### Scenario: A range answer discloses which snapshot its dependents reflect
@@ -544,10 +544,10 @@ The system SHALL treat obtaining the diff as an external boundary with typed fai
 
 ### Requirement: Impact freshness across the straddle
 
-Because the index is a point-in-time snapshot that may not match the change being asked about, the system SHALL label every impact answer as either exact — the index matches the change's pre-change state, meaning the workspace's discovered sources with the change reverted — or approximate — it does not.
+The system SHALL label every impact answer as either exact — the index matches the change's pre-change state, meaning the workspace's discovered sources with the change reverted — or approximate — it does not.
 A change whose pre-change side the system cannot reconstruct from the workspace SHALL be labeled approximate rather than assumed to match.
-A changed region in a document the index does not hold SHALL be reported as unmappable rather than silently dropped; a region in a document the index holds, where the index has no declaration, SHALL NOT be reported unmappable, because an approximate answer already discloses that declarations may be missing.
-A changed file whose pre-change content cannot be obtained at all SHALL be reported unmappable in whole, whether or not the index holds that document: no region within it can be located, so this is not the case above of a located region that no declaration overlaps.
+A changed region in a document the index does not hold SHALL be reported as unmappable rather than silently dropped; a region in a document the index holds, where the index has no declaration, SHALL NOT be reported unmappable.
+A changed file whose pre-change content cannot be obtained at all SHALL be reported unmappable in whole, whether or not the index holds that document.
 An approximate answer SHALL carry a runnable recovery procedure that names the resolved base revision, the index location, and the workspace identity needed to produce an exact answer, so the caller is never left to reconstruct those by hand.
 The procedure SHALL NOT modify the index the query was answered from, and following it SHALL yield an exact answer for the seed mode it was emitted for.
 
@@ -609,7 +609,7 @@ The procedure SHALL NOT modify the index the query was answered from, and follow
 
 The system SHALL carry, in every `tests` answer — in the machine answer and in the human rendering alike — a structural marker identifying the answer as derived from convention-based test classification rather than from resolved semantic fact; each returned site SHALL carry, as provenance, the convention rule that classified its enclosing declaration; and the marker SHALL accompany, never replace, the provenance and freshness labeling every answer carries.
 An empty `tests` answer asserts only that no convention-classified reference site was found — never that nothing tests the subject — and SHALL carry the marker like any other `tests` answer.
-An ambiguous-reference or unresolved-subject answer contains no classification-derived content, so it SHALL NOT carry the marker — the marker asserts a derivation, never merely the relation requested.
+An ambiguous-reference or unresolved-subject answer SHALL NOT carry the marker.
 An answer of a relation derived only from resolved reference evidence SHALL NOT carry the heuristic-grade marker.
 
 #### Scenario: Machine answer carries the marker
@@ -791,8 +791,8 @@ The disclosure SHALL accompany, never replace, the provenance and freshness labe
 ### Requirement: Search by meaning
 
 The system SHALL provide a CLI command `search` that, given a natural-language query, returns corpus-contributing symbols ordered by estimated relevance to the query, most relevant first, where a symbol's name, its documentation, and its source content all serve as relevance evidence — including name words the source spells within one compound token — and sharing exact tokens with the query is not a precondition for a symbol to be returned.
-A symbol whose passage is represented by several chunks SHALL be ranked by its best-matching chunk, so that content anywhere in a long symbol can surface it.
-Among the candidates each ranking method considers, no symbol SHALL rank higher because more chunks represent it.
+A symbol SHALL be ranked by the region of its content that best matches the query, wherever in the symbol that region lies.
+Among the candidates each ranking method considers, no symbol SHALL rank higher because its content is longer.
 An answer MAY be drawn from a bounded set of candidates; every answer already states that its rows are candidates and not a complete list, and the bound never changes the order of the candidates the answer returns.
 Each result row SHALL identify its symbol and location and carry content at a per-query detail level — location, signature, interface, or body — with signature as the default, and the chosen detail SHALL NOT alter which symbols are returned or their order.
 Each corpus-contributing symbol SHALL appear at most once in a search answer, and a search against a store whose corpus is empty SHALL be a typed-empty answer, not a failure.
@@ -811,7 +811,7 @@ Each corpus-contributing symbol SHALL appear at most once in a search answer, an
 
 #### Scenario: Content late in a long symbol is findable
 
-- **GIVEN** an indexed symbol whose passage exceeds the chunk size, with distinctive content near its end
+- **GIVEN** an indexed symbol with long content, with distinctive content near its end
 - **WHEN** `search` is invoked with words drawn from that content
 - **THEN** the symbol is among the returned rows
 
@@ -835,7 +835,7 @@ Each corpus-contributing symbol SHALL appear at most once in a search answer, an
 
 #### Scenario: A multi-chunk symbol appears at most once
 
-- **GIVEN** an indexed symbol whose passage is represented by several chunks, more than one of them relevant to a query
+- **GIVEN** an indexed symbol with long content, in which more than one region is relevant to a query
 - **WHEN** `search` is invoked with that query
 - **THEN** the symbol appears exactly once in the answer
 
@@ -848,8 +848,8 @@ Each corpus-contributing symbol SHALL appear at most once in a search answer, an
 ### Requirement: Similar-code lookup
 
 The system SHALL provide a CLI command `similar` that, given a subject symbol supplied as a symbol reference or a source position — resolved under the symbol-reference resolution contract, a position resolving to the symbol enclosing it — returns other corpus-contributing symbols ordered by estimated similarity of their content to the subject's, most similar first.
-Where either the subject's passage or a candidate's is represented by several chunks, similarity SHALL be their best-matching pair of chunks, so that two symbols sharing one region of content rank as similar.
-Among the candidates each ranking method considers, neither SHALL rank higher because more chunks represent it.
+Similarity between the subject and a candidate SHALL be judged by the regions of their content that match best, and two symbols that share one region of content SHALL rank as similar.
+Among the candidates each ranking method considers, no candidate SHALL rank higher because its content is longer.
 An answer MAY be drawn from a bounded set of candidates; like a `search` answer, it states that its rows are candidates and not a complete list.
 The subject SHALL NOT appear in its own answer.
 Each result row SHALL identify its symbol and location and carry content at the same per-query detail axis as `search`, with signature as the default, and the chosen detail SHALL NOT alter which symbols are returned or their order.
@@ -863,13 +863,13 @@ An ambiguous subject reference SHALL yield the typed candidate set, and a corpus
 
 #### Scenario: A multi-chunk subject excludes only itself
 
-- **GIVEN** an indexed subject whose passage is represented by several chunks
+- **GIVEN** an indexed subject with long content
 - **WHEN** `similar` is invoked for that subject
 - **THEN** no returned row is the subject
 
 #### Scenario: Symbols sharing one region rank as similar
 
-- **GIVEN** two indexed symbols whose passages exceed the chunk size and whose content coincides in one region only
+- **GIVEN** two indexed symbols with long content that coincides in one region only
 - **WHEN** `similar` is invoked for one of them
 - **THEN** the other is among the returned rows
 
@@ -905,9 +905,11 @@ An ambiguous subject reference SHALL yield the typed candidate set, and a corpus
 
 ### Requirement: Clone certainty in similar answers
 
-Within a `similar` answer whose subject carries equivalence keys, a returned symbol sharing the subject's formatting-insensitive key SHALL carry a typed exact-clone marker, and a returned symbol sharing the subject's substitution-insensitive key but not its formatting-insensitive key SHALL carry a typed variant-clone marker — asserting an identical token structure with only names and literal values substituted and documentation disregarded, never behavioral equivalence.
+Within a `similar` answer, a returned symbol that is an exact clone of the subject SHALL carry a typed exact-clone marker, and a returned symbol that is a variant clone of the subject SHALL carry a typed variant-clone marker — asserting an identical token structure with only names and literal values substituted and documentation disregarded, never behavioral equivalence.
+Two symbols that each contain no other corpus-contributing symbol are exact clones when their token sequences are identical with comments, whitespace, and documentation disregarded, documentation as code-graph's clone-equivalence keys requirement defines it.
+They are variant clones when they are not exact clones but their token sequences, with comments, whitespace, and documentation disregarded, are identical under a consistent one-to-one substitution of identifiers and literal values.
 Rows carrying a clone marker SHALL precede rows carrying none, exact-clone rows SHALL precede variant-clone rows, and within each certainty class the estimated-similarity order SHALL apply.
-The markers derive from deterministic equivalence and SHALL never be assigned from estimated similarity; when the subject carries no equivalence key, no row SHALL carry a clone marker.
+The markers derive from deterministic equivalence and SHALL never be assigned from estimated similarity; when the subject contains another corpus-contributing symbol, no row SHALL carry a clone marker.
 
 #### Scenario: A verbatim copy is marked exact and ranks first
 
@@ -933,9 +935,9 @@ The markers derive from deterministic equivalence and SHALL never be assigned fr
 - **WHEN** `similar` is invoked for the function
 - **THEN** the edited copy carries no clone marker and is ordered by estimated similarity alone
 
-#### Scenario: A keyless subject yields no markers
+#### Scenario: A subject that contains other symbols yields no markers
 
-- **GIVEN** an indexed type that carries no equivalence key
+- **GIVEN** an indexed type that contains other corpus-contributing symbols
 - **WHEN** `similar` is invoked for the type
 - **THEN** no returned row carries a clone marker
 
@@ -1159,11 +1161,11 @@ The answer SHALL be bounded and resumable under the same contract as every resul
 
 ### Requirement: Corpus clone groups
 
-The system SHALL provide a CLI command `clones` that, given no subject, lists every group of two or more corpus-contributing symbols that share a substitution-insensitive key, and within each group identifies which members share a formatting-insensitive key with each other.
-Every symbol carrying an equivalence key shared with at least one other symbol SHALL appear in exactly one group.
-A group SHALL be identified as exact when all its members share one formatting-insensitive key, and as variant otherwise.
+The system SHALL provide a CLI command `clones` that, given no subject, lists every group of two or more corpus-contributing symbols that are clones of one another, and within each group identifies which members are exact clones of each other.
+Every symbol that has a clone among the corpus-contributing symbols SHALL appear in exactly one group.
+A group SHALL be identified as exact when all its members are exact clones of one another, and as variant otherwise.
 Groups SHALL be ordered deterministically, groups of longer token sequences before groups of shorter ones.
-The answer SHALL be bounded and resumable, the limit counting groups, and a corpus with no shared key SHALL yield a typed-empty answer.
+The answer SHALL be bounded and resumable, the limit counting groups, and a corpus in which no symbol has a clone SHALL yield a typed-empty answer.
 
 #### Scenario: Exact copies form an exact group
 
@@ -1175,11 +1177,11 @@ The answer SHALL be bounded and resumable, the limit counting groups, and a corp
 
 - **GIVEN** two exact copies of an indexed function and a consistently renamed third copy
 - **WHEN** `clones` is invoked with no subject
-- **THEN** one variant group holds all three, and the two exact copies are identified as sharing a formatting-insensitive key
+- **THEN** one variant group holds all three, and the two exact copies are identified as exact clones of each other
 
 #### Scenario: A symbol with no clone is not listed
 
-- **GIVEN** an indexed function whose keys no other symbol shares
+- **GIVEN** an indexed function that is a clone of no other symbol
 - **WHEN** `clones` is invoked with no subject
 - **THEN** the function appears in no group
 
@@ -1189,9 +1191,9 @@ The answer SHALL be bounded and resumable, the limit counting groups, and a corp
 - **WHEN** `clones` is invoked with no subject
 - **THEN** the group of long functions precedes the group of short functions
 
-#### Scenario: No shared key is typed absence
+#### Scenario: A corpus without clones is typed absence
 
-- **GIVEN** an indexed workspace in which no two symbols share an equivalence key
+- **GIVEN** an indexed workspace in which no two symbols are clones of each other
 - **WHEN** `clones` is invoked with no subject
 - **THEN** an empty set is returned as a definite "none", distinct from a failed answer
 
@@ -1204,17 +1206,17 @@ The answer SHALL be bounded and resumable, the limit counting groups, and a corp
 ### Requirement: Shared fragments of a subject
 
 Given a subject symbol supplied as a symbol reference or a source position, resolved under the symbol-reference resolution contract, `clones` SHALL return the subject's whole-symbol clones and its shared fragments.
-A whole-symbol clone is another symbol sharing the subject's substitution-insensitive key, marked exact or variant as in `similar`.
+A whole-symbol clone is another symbol that is an exact clone or a variant clone of the subject, marked exact or variant as in `similar`.
 A shared fragment is a pair of token runs, one in the comparable content of the subject and one in the comparable content of another symbol, as the shared-fragment evidence requirement defines comparable content, reported as a location in each symbol.
-A data token is a literal value, a sign directly before a numeric literal, a punctuation token, or a token that the language backend classifies as part of a record literal's structure: a field or key name, or the name or keyword that opens a record literal.
+A data token is a literal value, a sign directly before a numeric literal, a punctuation token, or, in a language in which the system recognizes record literals, a field or key name of a record literal, or the name or keyword that opens one.
 A data stretch is a maximal stretch of consecutive data tokens that the two symbols hold at corresponding positions and that is at least the documented data-stretch length, measured over the whole stretch, not only the part a run includes.
 In every reported pair of runs, each token SHALL have the same data role as its counterpart, and the pair SHALL be identical, marked exact, or identical under a consistent one-to-one substitution of identifiers and literal values within the runs, marked variant, after documentation is disregarded, except that every token of a data stretch that a run includes SHALL be identical in both runs.
-A backend that classifies no record-literal structure satisfies this requirement with literal values and punctuation as its only data tokens.
+A language in which the system recognizes no record literals satisfies this requirement with literal values and punctuation as its only data tokens.
 No reported run SHALL include the boundary of a contained corpus-contributing symbol.
 No reported run SHALL be shorter than the documented guaranteed fragment length.
-The comparison of the subject with any one other symbol SHALL be bounded by a documented limit on comparison work.
-Every pair of runs that meets that definition and is at least the guaranteed length SHALL be contained in a reported pair, except where the comparison of the two symbols reached the limit.
-A symbol whose comparison with the subject reached the limit SHALL have no fragment rows, and the answer SHALL name it as not compared completely.
+The system MAY stop comparing the subject with a symbol before the comparison completes.
+Every pair of runs that meets that definition and is at least the guaranteed length SHALL be contained in a reported pair, except where the comparison of the two symbols stopped before completing.
+A symbol whose comparison with the subject stopped before completing SHALL have no fragment rows, and the answer SHALL name it as not compared completely.
 No reported pair SHALL be contained in another reported pair for the same two symbols, and a symbol reported as a whole-symbol clone SHALL have no fragment rows.
 The subject SHALL NOT appear in its own answer.
 A subject with no comparable content SHALL yield a typed answer stating that the subject has no comparable content, distinct from an answer that found no clone.
@@ -1301,7 +1303,7 @@ The answer SHALL be bounded and resumable, ordered deterministically with longer
 
 #### Scenario: Different tables of records share no fragment
 
-- **GIVEN** two indexed symbols that each hold a long table of record literals with the same field names and different values, in a language whose backend classifies record-literal structure
+- **GIVEN** two indexed Rust functions that each hold a long table of struct expressions with the same field names and different values
 - **WHEN** `clones` is invoked for one of them
 - **THEN** no fragment row joins the two tables
 
@@ -1313,13 +1315,13 @@ The answer SHALL be bounded and resumable, ordered deterministically with longer
 
 #### Scenario: A repetitive pair is named, not reported in part
 
-- **GIVEN** an indexed subject and another symbol whose comparison exceeds the documented work limit, such as two long tables of distinct literal values
+- **GIVEN** an indexed subject and another symbol whose comparison with the subject stops before completing, such as two long tables of distinct literal values
 - **WHEN** `clones` is invoked for the subject
 - **THEN** the answer names the other symbol as not compared completely, reports no fragment row for it, and reports the rows of every other symbol
 
 #### Scenario: No shared run is typed absence
 
-- **GIVEN** an indexed function that shares no run of the guaranteed length and no key with any symbol
+- **GIVEN** an indexed function that shares no run of the guaranteed length and is a clone of no symbol
 - **WHEN** `clones` is invoked for the function
 - **THEN** an empty set is returned as a definite "none", distinct from a failed answer
 
@@ -1376,8 +1378,8 @@ The machine answer and the human rendering SHALL both name every symbol not comp
 ### Requirement: Semantic answers are structurally labeled
 
 Every `search` and `similar` answer — a typed-empty answer included — SHALL carry, in the machine answer and the human rendering alike, a structural marker identifying the ranking as model-derived estimation rather than resolved semantic fact, and SHALL carry the store's recorded semantic-index identity as provenance.
-The machine answer SHALL carry the recorded identity whole — it is the consumer's attribution of a ranking to the regime that produced it; the human rendering MAY present the identity in condensed form.
-An ambiguous-reference or unresolved-subject answer contains no estimation-derived content, so it SHALL NOT carry the marker or the semantic-index provenance — the marker asserts a derivation, never merely the command invoked.
+The machine answer SHALL carry the recorded identity whole; the human rendering MAY present the identity in condensed form.
+An ambiguous-reference or unresolved-subject answer SHALL NOT carry the marker or the semantic-index provenance.
 The human rendering and the commands' self-descriptions SHALL present the results as the nearest candidates the index holds — never as the complete set of relevant code, and an empty or truncated answer never as evidence that no relevant code exists.
 A clone-certainty marker derives from deterministic equivalence and SHALL NOT be presented as part of the estimated ranking's heuristic grade.
 The marker SHALL accompany, never replace, the provenance, freshness, and staleness labeling every answer carries.
@@ -1543,7 +1545,7 @@ Under the line position unit, which is the default, the human rendering SHALL na
 
 #### Scenario: A status discrepancy row carries line and column
 
-- **GIVEN** an index with a persisted join discrepancy whose coordinates normalized
+- **GIVEN** an index whose status report lists a discrepancy at a readable location
 - **WHEN** the index status is reported with `--discrepancies --all --json`
 - **THEN** the discrepancy row carries a line and column beside its byte offsets
 
@@ -1846,7 +1848,7 @@ The human rendering SHALL present the group after the unresolved-call group, and
 
 #### Scenario: A refused use with no location is listed with typed absence
 
-- **GIVEN** a reference occurrence of an indexed symbol whose range lies beyond the end of its document, so the join recorded it with no location and no source text
+- **GIVEN** a reference occurrence of an indexed symbol whose range lies beyond the end of its document, so the refusal recorded no location and no source text
 - **WHEN** `trace` is invoked for that symbol over the `references` relation and the answer is returned as JSON and rendered for a human
 - **THEN** the unconfirmed-use group lists that use with its document and refusal kind, its location and source text are typed absence, and the rendering states that its position is unknown
 
@@ -1945,7 +1947,7 @@ The scoped line of an empty `references` answer SHALL also state each part whose
 An empty answer of `references`, `dependents`, `importers`, or `tests`, and an `impact` answer whose seeds have no resolved dependent, assert only that the index recorded no resolved instance of the relation.
 Such an answer SHALL keep its typed outcome, distinct from an unavailable or failed answer, and SHALL NOT be described, in its human rendering, in the command's self-description, or in the MCP tool description, as a definite or complete empty set.
 Its human rendering SHALL state that no resolved instance was recorded, or for a `tests` answer that no convention-classified test reference was found; for a `references` answer, SHALL state the totals of its unresolved-call and unconfirmed-use groups; and SHALL state that calls made by frameworks, implicit calls such as constructors and operators, and lookups by string are not seen.
-The empty answers of `containers`, `contains`, and `implementers`, and an `impact` answer whose change touches no indexed symbol, are outside this requirement: each states a fact the syntax tree establishes.
+The empty answers of `containers`, `contains`, and `implementers`, and an `impact` answer whose change touches no indexed symbol, are outside this requirement.
 
 #### Scenario: An empty references answer states what it cannot see
 
@@ -2022,3 +2024,12 @@ No answer other than a `references` answer SHALL carry the unresolved-call group
 
 - **Implementation**: `src/query/`, `src/cli.rs`
 - **Dependencies**: symbol-identity, semantic-engine, code-graph
+- **Rationale**:
+  - A revision range's dependents are drawn from the single current index, not from either endpoint of the range, which is why the answer discloses its snapshot.
+  - The index is a point-in-time snapshot that may not match the change being asked about, which is why impact discloses freshness across the straddle.
+  - A region in a held document with no declaration is not reported unmappable, because an approximate answer already discloses that declarations may be missing.
+  - A changed file whose pre-change content cannot be obtained is unmappable in whole, because no region within it can be located; this differs from a located region that no declaration overlaps.
+  - A structural or semantic label asserts a derivation, never only the relation requested or the command invoked, so an ambiguous-reference or unresolved-subject answer carries none.
+    The label is the consumer's attribution of a ranking to the regime that produced it.
+  - Each empty answer of a reference-derived relation states a fact that the syntax tree establishes.
+  - A symbol ranks by the region of its content that best matches, so content anywhere in a long symbol can surface it.

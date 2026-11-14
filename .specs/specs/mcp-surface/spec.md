@@ -11,7 +11,8 @@ The contract covers what the surface advertises, how every invocation is scoped 
 ### Requirement: Tools mirror query commands
 
 The server SHALL expose exactly one tool per query command it covers — `get`, `trace`, `find`, `search`, `similar`, `clones`, and `impact` — named for that command, and SHALL NOT expose a tool that answers a question no single command answers.
-Each tool SHALL accept the bounding and projection controls its mirrored command accepts, so a caller governs result size through the tool rather than by post-processing the answer.
+Each tool SHALL accept every input its mirrored command uses to choose the subject, relation, scope, and rows of its answer.
+A tool that accepts a source position SHALL accept it in every unit its mirrored command accepts.
 
 #### Scenario: Tool list enumerates the mirrored commands
 
@@ -48,6 +49,12 @@ Each tool SHALL accept the bounding and projection controls its mirrored command
 - **GIVEN** a subject whose `similar` answer holds a row carrying `tests_subject`
 - **WHEN** the `similar` tool is invoked for the subject excluding `tests_subject`
 - **THEN** the answer holds no row carrying `tests_subject`
+
+#### Scenario: A byte-offset position reaches a position-taking tool
+
+- **GIVEN** a workspace whose index holds a symbol enclosing a known byte offset of a file
+- **WHEN** a tool that accepts a source position (such as `get`, `similar`, or `clones`) is invoked with that file's path and byte offset as its source position
+- **THEN** the answer is the answer its mirrored command returns for the same position given as `path:byte_offset` under `--position byte`
 
 ### Requirement: The server states when to prefer it
 
@@ -101,7 +108,7 @@ For any tool invocation that its mirrored command answers, the tool result SHALL
 
 ### Requirement: Command failures surface as typed tool errors
 
-Every non-success outcome of a mirrored command SHALL surface as a tool error that distinguishes the command's exit category and preserves the command's own diagnostic text, so a caller recovers from the error alone.
+Every non-success outcome of a mirrored command SHALL surface as a tool error that distinguishes the command's exit category and preserves the command's own diagnostic text.
 A successful outcome SHALL NOT surface as an error, a typed-empty answer included.
 
 #### Scenario: An absent index is a distinct error naming its recovery
@@ -354,3 +361,9 @@ When an invocation is cancelled or abandoned before its command finishes, the se
 - **GIVEN** an invocation whose command has begun rewriting the index store
 - **WHEN** the invocation is cancelled before the command finishes
 - **THEN** the command is stopped, and the store it was writing does not appear afterwards
+
+## Technical Notes
+
+- **Rationale**:
+  - Each tool accepts the bounding and projection controls of its command, so a caller governs result size through the tool instead of by post-processing the answer.
+  - A command failure surfaces as a typed tool error, so a caller recovers from the error alone.

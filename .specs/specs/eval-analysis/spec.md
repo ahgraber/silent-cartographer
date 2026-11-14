@@ -66,10 +66,10 @@ It SHALL report both estimates whether or not any registered claim is supported.
 
 ### Requirement: Registered Claims
 
-The analysis SHALL evaluate the claims registered before the frozen run against the accuracy boundary of `0.025` and the token-use ratio boundary of `1.10`.
+The analysis SHALL evaluate the claims registered before the frozen run against the accuracy boundary that the criteria input declares and against a token-use ratio boundary of `1.00` plus the token-use boundary that the criteria input declares.
 Before the frozen run, the criteria input SHALL declare `total_tokens` as the primary token-use metric, the interval methods and confidence levels, both reference boundaries, and the failure-state scoring policy.
-For accuracy, superiority requires a one-sided 95% lower score bound above `0`; non-inferiority requires that bound above `-0.025`; equivalence requires the two-sided 90% score interval inside `[-0.025, +0.025]`; harm requires a one-sided 95% upper score bound below `0`; and material harm requires that bound below `-0.025`.
-For token use, superiority requires a one-sided 95% upper bootstrap ratio bound below `1.00`; non-inferiority requires that bound below `1.10`; harm requires a one-sided 95% lower bootstrap ratio bound above `1.00`; and material harm requires that bound above `1.10`.
+For accuracy, superiority requires a one-sided 95% lower score bound above `0`; non-inferiority requires that bound above the negated accuracy boundary; equivalence requires the two-sided 90% score interval inside the range from the negated accuracy boundary to the accuracy boundary; harm requires a one-sided 95% upper score bound below `0`; and material harm requires that bound below the negated accuracy boundary.
+For token use, superiority requires a one-sided 95% upper bootstrap ratio bound below `1.00`; non-inferiority requires that bound below the token-use ratio boundary; harm requires a one-sided 95% lower bootstrap ratio bound above `1.00`; and material harm requires that bound above the token-use ratio boundary.
 Token-use equivalence SHALL NOT be registered.
 The analysis SHALL evaluate each applicable claim independently and SHALL NOT combine the accuracy and token-use results into one outcome.
 
@@ -84,6 +84,12 @@ The analysis SHALL evaluate each applicable claim independently and SHALL NOT co
 - **GIVEN** paired results whose accuracy upper bound is below zero and whose lower bound is above the negated accuracy boundary
 - **WHEN** the analysis runs
 - **THEN** the report states both the harm claim and the non-inferiority claim as supported
+
+#### Scenario: Non-inferiority checks use the declared boundaries
+
+- **GIVEN** criteria that declare an accuracy boundary of `0.025` and a token-use boundary of `0.10`
+- **WHEN** the analysis runs
+- **THEN** accuracy non-inferiority is checked against a lower score bound of `-0.025` and token-use non-inferiority is checked against an upper bootstrap ratio bound of `1.10`
 
 #### Scenario: No combined verdict
 
@@ -121,12 +127,6 @@ It SHALL label exploratory findings and SHALL NOT convert a formal claim that la
 - **WHEN** the analysis runs
 - **THEN** one report renders arm-level summaries, paired effect estimates, the paired accuracy outcome table, the token-ratio distribution with all three token summaries, paired deltas, uptake and search-displacement summaries, and failure and exclusion summaries
 
-#### Scenario: Boundaries drawn when the interval crosses them
-
-- **GIVEN** a paired run whose confidence interval crosses a reference boundary
-- **WHEN** the registered plots render
-- **THEN** each applicable comparison plot still draws its reference boundary
-
 #### Scenario: Results precede interpretation
 
 - **GIVEN** a completed analysis
@@ -137,8 +137,8 @@ It SHALL label exploratory findings and SHALL NOT convert a formal claim that la
 
 The analysis SHALL render these four plots:
 
-1. Paired localization accuracy SHALL show the four paired outcome counts beside the paired hit-rate difference and its two-sided 95% Tango score interval, with a line at `0` and a shaded region from `-0.025` to `+0.025`.
-2. Paired token-ratio distribution SHALL show an equal-width histogram on a log scale, an observation rug, a box-and-whisker summary, the geometric mean and its two-sided 95% percentile-bootstrap interval, the median, and reference lines at `1.00` and `1.10`.
+1. Paired localization accuracy SHALL show the four paired outcome counts beside the paired hit-rate difference and its two-sided 95% Tango score interval, with a line at `0` and a shaded region from the negated accuracy boundary to the accuracy boundary that the criteria input declares.
+2. Paired token-ratio distribution SHALL show an equal-width histogram on a log scale, an observation rug, a box-and-whisker summary, the geometric mean and its two-sided 95% percentile-bootstrap interval, the median, and reference lines at `1.00` and at the token-use ratio boundary.
 3. Comparative token summaries SHALL show arm-level box-and-whisker plots for `total_tokens` and average tokens per turn on log scales, with paired observations connected.
 4. Turn count and average turn size SHALL use separate arm panels to plot average tokens per turn against turns used, with distinct hit and miss markers and curves for equal `total_tokens` values.
 
@@ -149,6 +149,12 @@ Average tokens per turn SHALL equal `total_tokens / total_steps`.
 - **GIVEN** a completed paired analysis
 - **WHEN** the report renders its plots
 - **THEN** it emits all four registered plots with the required observations, summaries, intervals, and applicable reference boundaries
+
+#### Scenario: Boundaries drawn when the interval crosses them
+
+- **GIVEN** a paired run whose confidence interval crosses a reference boundary
+- **WHEN** the registered plots render
+- **THEN** each applicable comparison plot still draws its reference boundary
 
 ### Requirement: Financial Cost Under A Named Price Schedule
 
@@ -168,10 +174,17 @@ Where the recorded token categories are sufficient, the report MAY derive a per-
 
 ### Requirement: Reproducible Trajectory-Level Output
 
-The analysis SHALL emit the per-trajectory data the report is computed from, so that a reader can reproduce the reported estimates and apply different reference boundaries without rerunning the experiment.
+The analysis SHALL emit the per-trajectory data the report is computed from.
 
 #### Scenario: Per-trajectory data emitted
 
 - **GIVEN** a completed analysis
 - **WHEN** its outputs are inspected
 - **THEN** they include the per-trajectory measures and per-instance pairings behind every reported estimate
+
+## Technical Notes
+
+- **Rationale**:
+  - The per-trajectory output lets a reader reproduce the reported estimates and apply different reference boundaries without rerunning the experiment.
+  - The current boundary values are reference points chosen for the 2026-09-11 criteria.
+    They are not optimized or validated, and a later criteria version may change them before its own frozen run.

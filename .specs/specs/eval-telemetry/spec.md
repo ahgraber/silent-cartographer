@@ -11,7 +11,11 @@ The contract covers one complete record per trial that recorded an outcome, idem
 
 For every scheduled trial that recorded an outcome, the experiment store SHALL contain exactly one record carrying the trial's identity (dataset revision, instance, arm, agent, model, attempt, platform, and — for treatment trials — instruction-set version), the pre-run task characteristics recorded with its task, its terminal state, its cost totals, its reward scores, its invocation counts, and its raw trajectory and reward artifacts where they exist.
 
-A trial killed before it recorded an outcome SHALL NOT be imported, because its instance is not recoverable from its outputs; such a trial SHALL be reported as pending so it can be run again.
+A trial that ended before the agent finished, because the agent reached one of its limits (the execution timeout, the turn cap, the spend cap, or the output ceiling), SHALL carry the agent-failure state and empty-answer reward scores.
+A trial whose agent finished on its own but left a missing or unparseable answer SHALL carry the completed state, empty-answer reward scores, and the unparsed marker.
+A trial that ended through a provisioning, container, harness, or model-endpoint fault independent of the agent SHALL carry the infrastructure-failure state and no reward scores.
+
+A trial killed before it recorded an outcome SHALL NOT be imported; such a trial SHALL be reported as pending so it can be run again.
 
 #### Scenario: Graded treatment trial captured
 
@@ -54,6 +58,12 @@ A trial killed before it recorded an outcome SHALL NOT be imported, because its 
 - **GIVEN** a scheduled trial that ended because one agent response exceeded the configured output ceiling
 - **WHEN** import runs
 - **THEN** one record exists carrying the agent-failure terminal state
+
+#### Scenario: Turn or spend cap captured as agent failure
+
+- **GIVEN** a scheduled trial whose agent stopped because it reached its turn cap or its spend cap, once for each cap
+- **WHEN** import runs
+- **THEN** each record carries the agent-failure terminal state and empty-answer reward scores
 
 #### Scenario: Trial killed before recording an outcome reported as pending
 
@@ -129,7 +139,7 @@ For every trial, the recorded uptake count SHALL equal the number of c10r invoca
 
 ### Requirement: Cross-Run Comparability
 
-Recorded trials SHALL be selectable by instance, arm, and instruction-set version, and each trial's record SHALL carry its pre-run task characteristics as recorded values, so that neither selecting trials nor reading those characteristics needs the trial's trajectory or task tree.
+Recorded trials SHALL be selectable by instance, arm, and instruction-set version, and each trial's record SHALL carry its pre-run task characteristics as recorded values.
 
 #### Scenario: Selection by arm and version
 
@@ -142,3 +152,9 @@ Recorded trials SHALL be selectable by instance, arm, and instruction-set versio
 - **GIVEN** a store holding a paired run's trials
 - **WHEN** the task-level analyses read each trial's pre-run task characteristics
 - **THEN** each trial's pre-run task characteristics are present on its record
+
+## Technical Notes
+
+- **Rationale**:
+  - A trial killed before it recorded an outcome is reported as pending, because its instance is not recoverable from its outputs.
+  - Each trial record carries its pre-run task characteristics, so neither selecting trials nor reading those characteristics needs the trial's trajectory or task tree.

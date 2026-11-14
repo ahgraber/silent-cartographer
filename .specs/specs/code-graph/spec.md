@@ -11,11 +11,11 @@ Defines the persistent store that unifies the syntax and semantic oracles into o
 The system SHALL attribute each semantic occurrence to the syntactic construct at the corresponding source location, and SHALL persist an attribution as aligned only when the occurrence satisfies a named alignment rule's exact expectation.
 The default rule is name-token equality: the source text at the location matches the occurrence's expected symbol name — its name token, the terminal segment of the descriptor, not the qualified path; a tuple-field index token is a name token for this purpose.
 Kind-scoped rules extend the default rule, each scoped to the language whose constructs it reconciles.
-For Rust, eight: a crate-root module occurrence is accepted when the source token is the descriptor's own package name or the keyword `crate`; a reference occurrence of a desugared-operator method is accepted when its location holds the operator construct that method desugars from, per a closed correspondence, each occurrence the construct carries accepted independently; a reference occurrence resolving to a range type is accepted at a range expression's operator token when the expression's shape corresponds to that type, per a closed shape correspondence; a module definition occurrence is accepted when its range spans the module's whole document; a reference occurrence resolving to a type — or to an implementation of one — is accepted at a self-type keyword when the enclosing implementation's self type is that type, generic arguments aside, and a reference occurrence resolving to a trait — or to an implementation of one — is accepted at a self-type keyword when the enclosing implementation implements that trait, generic arguments aside; a module occurrence at a `self` token inside a use-list is accepted when the enclosing use path names that module; a module occurrence at a path-start `self` token is accepted when the resolved module is the containing module; and a module occurrence at a `super` token is accepted when the resolved module is the containing module's parent — the containing module being the document's own module extended by any inline module blocks enclosing the location.
-For Python, three: a module occurrence is accepted when its source token — or the smallest dotted construct enclosing its location — after any leading relative-import dots, equals a trailing component-run of the module's dotted namespace name, a token spelling only leading components remaining no evidence for that module; a module occurrence at a `__name__` or `__file__` token is accepted when the resolved module is the containing document's own module; and a module definition occurrence whose range is the empty span at its document's origin is accepted as that module's definition attribution.
+For Rust: a crate-root module occurrence is accepted when the source token is the descriptor's own package name or the keyword `crate`; a reference occurrence of a desugared-operator method is accepted when its location holds the operator construct that method desugars from, per a closed correspondence, each occurrence the construct carries accepted independently; a reference occurrence resolving to a range type is accepted at a range expression's operator token when the expression's shape corresponds to that type, per a closed shape correspondence; a module definition occurrence is accepted when its range spans the module's whole document; a reference occurrence resolving to a type — or to an implementation of one — is accepted at a self-type keyword when the enclosing implementation's self type is that type, generic arguments aside, and a reference occurrence resolving to a trait — or to an implementation of one — is accepted at a self-type keyword when the enclosing implementation implements that trait, generic arguments aside; a module occurrence at a `self` token inside a use-list is accepted when the enclosing use path names that module; a module occurrence at a path-start `self` token is accepted when the resolved module is the containing module; and a module occurrence at a `super` token is accepted when the resolved module is the containing module's parent — the containing module being the document's own module extended by any inline module blocks enclosing the location.
+For Python: a module occurrence is accepted when its source token — or the smallest dotted construct enclosing its location — after any leading relative-import dots, equals a trailing component-run of the module's dotted namespace name, a token spelling only leading components remaining no evidence for that module; a module occurrence at a `__name__` or `__file__` token is accepted when the resolved module is the containing document's own module; and a module definition occurrence whose range is the empty span at its document's origin is accepted as that module's definition attribution.
 An import-alias rule applies across languages to the alias-binding forms each language's syntax declares: a reference occurrence is accepted at a token spelling a name that the occurrence's containing document binds to the occurrence's resolved symbol through a declared alias-binding form; a language declaring no binding forms never accepts under this rule, and a binding outside the containing document is not evidence.
 An occurrence whose span covers an alias-binding statement's whole binding text is evaluated at the binding's target token, accepted under whichever alignment rule that token's evidence satisfies for the occurrence's resolved symbol.
-A language for which no kind-scoped rule has been established accepts occurrences under the default rule only, refusing the rest; rule families are added per language as calibration evidence justifies each one.
+A language for which no kind-scoped rule has been established accepts occurrences under the default rule only, refusing the rest.
 Every aligned attribution SHALL carry the rule that accepted it as provenance.
 An occurrence satisfying no rule SHALL NOT be persisted as an aligned attribution; when a semantic occurrence and the syntax at its location cannot be reconciled under any rule, the system SHALL surface the discrepancy and SHALL NOT persist it as a confident attribution.
 
@@ -280,8 +280,8 @@ The system SHALL persist each symbol's canonical identity, its occurrences, and 
 The system SHALL persist, for every in-workspace symbol whose definition span is persisted, content at three fixed tiers over the symbol's own source: a signature tier — the declaration form without its body — an interface tier — the signature together with the symbol's own documentation — and a body tier — the definition span's source text.
 The signature and interface tiers are derived from the source; the body tier is the source, verbatim.
 A symbol carrying no documentation SHALL have an interface tier equal to its signature tier, and a declaration with no distinct body SHALL have a signature tier equal to its full declaration.
-A module defined by a document rather than an in-document declaration carries no declaration form in source, so its signature tier SHALL be its qualified name.
-Tier content SHALL be taken from the sources as they were when the build ran, SHALL be persisted with the build, and SHALL be wholly superseded by each subsequent build.
+The signature tier of a module defined by a document rather than an in-document declaration SHALL be its qualified name.
+Tier content SHALL be taken from the sources as they were when the build ran, and SHALL be persisted with the build.
 
 #### Scenario: Documented Rust function tiers
 
@@ -533,7 +533,9 @@ Every other reference SHALL be recorded duplicate-ambiguous and attributed to no
 
 ### Requirement: Builds wholly supersede prior derived state
 
-After a build completes, the store SHALL describe exactly that build's sources: every symbol, occurrence, edge, and discrepancy the store holds derives from the completed build, nothing from any prior build remains, and a build that fails SHALL leave the prior build's state intact and authoritative.
+After a build completes, the store SHALL describe exactly that build's sources: everything the build derives and persists derives from that build alone, and nothing from any prior build remains.
+A build that fails SHALL leave the prior build's state intact and authoritative.
+A rebuild over unchanged sources under unchanged build parameters SHALL yield identical state.
 
 #### Scenario: Rebuild over unchanged sources is idempotent
 
@@ -546,6 +548,60 @@ After a build completes, the store SHALL describe exactly that build's sources: 
 - **GIVEN** a store built from sources containing a symbol
 - **WHEN** the sources no longer contain that symbol and the store is rebuilt
 - **THEN** no row for the vanished symbol remains retrievable
+
+#### Scenario: Discrepancies of a prior build are replaced
+
+- **GIVEN** discrepancies persisted by a prior build
+- **WHEN** a new build completes
+- **THEN** only the new build's discrepancies are retrievable
+
+#### Scenario: Rebuilt representations are identical
+
+- **GIVEN** a store built from a set of sources
+- **WHEN** the same sources are built into the same store again under the same parameters
+- **THEN** the persisted vector and lexical representations are identical to the first build's
+
+#### Scenario: Representations of vanished symbols do not linger
+
+- **GIVEN** a store built from sources containing a symbol
+- **WHEN** the sources no longer contain that symbol and the store is rebuilt
+- **THEN** no representation for the vanished symbol remains retrievable
+
+#### Scenario: An edited symbol is re-represented
+
+- **GIVEN** a store built from a set of sources
+- **WHEN** a corpus-contributing symbol's source content is changed and the store is rebuilt
+- **THEN** that symbol's persisted representations derive from the new content
+
+#### Scenario: A failed build leaves prior representations authoritative
+
+- **GIVEN** a store holding a completed build's representations
+- **WHEN** a subsequent build fails before completing
+- **THEN** the prior build's representations remain retrievable, unchanged
+
+#### Scenario: Keys are superseded by each build
+
+- **GIVEN** an indexed leaf whose source then changes
+- **WHEN** the store is rebuilt
+- **THEN** the leaf's persisted keys are those of the new source and the prior build's keys are gone
+
+#### Scenario: Rebuilt shared-fragment evidence is identical
+
+- **GIVEN** a store built from a set of sources
+- **WHEN** the same sources are built into the same store again
+- **THEN** the persisted shared-fragment evidence is identical to the first build's
+
+#### Scenario: Evidence of a changed leaf is replaced
+
+- **GIVEN** an indexed leaf whose source then changes
+- **WHEN** the store is rebuilt
+- **THEN** the leaf's evidence derives from the new source and no evidence from the prior source remains
+
+#### Scenario: A failed build leaves prior evidence authoritative
+
+- **GIVEN** a store holding a completed build's shared-fragment evidence
+- **WHEN** a subsequent build fails before completing
+- **THEN** the prior build's evidence remains retrievable, unchanged
 
 ### Requirement: Duplicated descriptors are disclosed
 
@@ -572,7 +628,7 @@ A group SHALL contain only definitions whose descriptors match in every segment'
 
 ### Requirement: Join discrepancies are inspectable
 
-For every semantic occurrence whose join outcome is not aligned, the system SHALL persist the discrepancy's location, outcome kind, expected symbol name, and the source text found at that location, wholly superseded by each subsequent build; SHALL make that detail retrievable through the CLI; the default listing SHALL be a bounded summary whose aggregation covers the full discrepancy set and SHALL state when entries are withheld by the bound; and an explicit request SHALL return the complete detail.
+For every semantic occurrence whose join outcome is not aligned, the system SHALL persist the discrepancy's location, outcome kind, expected symbol name, and the source text found at that location; SHALL make that detail retrievable through the CLI; the default listing SHALL be a bounded summary whose aggregation covers the full discrepancy set and SHALL state when entries are withheld by the bound; and an explicit request SHALL return the complete detail.
 For a refused reference occurrence, the system SHALL also persist the persisted symbols it may denote: every duplicate of its descriptor when it was recorded duplicate-ambiguous, and otherwise the one persisted symbol the occurrence names, if there is one.
 
 #### Scenario: Discrepancy detail persisted and retrievable
@@ -610,12 +666,6 @@ For a refused reference occurrence, the system SHALL also persist the persisted 
 - **GIVEN** more persisted discrepancies than the bounded listing displays
 - **WHEN** the complete detail is explicitly requested
 - **THEN** every persisted discrepancy is returned
-
-#### Scenario: Discrepancies are superseded per build
-
-- **GIVEN** discrepancies persisted by a prior build
-- **WHEN** a new build completes
-- **THEN** only the new build's discrepancies are retrievable
 
 ### Requirement: Incompatible index stores are replaced or refused, never half-used
 
@@ -957,9 +1007,9 @@ A discovered file that cannot be read for any reason other than its encoding SHA
 
 Given a seed symbol, the system SHALL compute the seed's dependents as the symbols whose dependency edges — `uses`, `imports`, `type_hierarchy`, or `overrides` — lead to the seed directly or transitively, SHALL NOT propagate dependence through enclosure (`contains`), and SHALL report each dependent exactly once, carrying the kind of dependency edge that connected it and its distance from the seed in hops — the shortest such distance when several paths exist.
 
-The work the traversal performs SHALL be bounded by the reachable set rather than by the depth bound: once no symbol remains newly reachable, raising the bound SHALL neither change the answer nor materially increase the time taken to produce it.
+Once no symbol remains newly reachable from the seed, raising the depth bound SHALL neither change the answer nor materially increase the time taken to produce it.
 
-Given several seed symbols, the system SHALL compute their combined dependents so that each dependent is reported once at its shortest distance from any of the seeds, and the work performed SHALL be bounded by the combined reachable set rather than growing with the number of seeds.
+Given several seed symbols, the system SHALL compute their combined dependents so that each dependent is reported once at its shortest distance from any of the seeds, and the time to compute the combined dependents SHALL NOT grow with the number of seeds when their combined dependents stay the same.
 
 #### Scenario: Direct dependent
 
@@ -1017,9 +1067,9 @@ Given several seed symbols, the system SHALL compute their combined dependents s
 
 #### Scenario: A closed reachable set does not pay for the remaining depth bound
 
-- **GIVEN** a densely connected graph whose reachable set from the seed is closed well before the depth bound
-- **WHEN** dependents of the seed are computed at that bound
-- **THEN** the answer is produced within a bounded time rather than in time growing with the bound
+- **GIVEN** a densely connected graph whose reachable set from the seed stops growing at some distance
+- **WHEN** dependents of the seed are computed at that distance and again at a much larger bound
+- **THEN** the computation at the larger bound is not materially slower than the computation at that distance
 
 #### Scenario: Raising the bound past closure changes nothing
 
@@ -1029,9 +1079,9 @@ Given several seed symbols, the system SHALL compute their combined dependents s
 
 #### Scenario: Several seeds cost no more than their combined reach
 
-- **GIVEN** several seeds whose dependents overlap heavily
-- **WHEN** their combined dependents are computed
-- **THEN** each dependent is reported once at its shortest distance from any seed, and the answer is produced within a bounded time rather than in time growing with the number of seeds
+- **GIVEN** one seed, and several seeds that reach the same dependents as that one seed
+- **WHEN** the dependents of the one seed and the combined dependents of the several seeds are computed
+- **THEN** each dependent is reported once at its shortest distance from any seed, and the computation for the several seeds is not materially slower than the computation for the one seed
 
 #### Scenario: A shared dependent takes its shortest distance from any seed
 
@@ -1047,12 +1097,12 @@ Given several seed symbols, the system SHALL compute their combined dependents s
 
 ### Requirement: Per-symbol test classification
 
-The system SHALL classify, at build time, every persisted in-workspace symbol as test code or not, from statically observable language-convention signals, and SHALL persist the classification with the build, wholly superseded by each subsequent build.
+The system SHALL classify, at build time, every persisted in-workspace symbol as test code or not, from statically observable language-convention signals, and SHALL persist the classification with the build.
 A symbol SHALL be classified test code exactly when a convention rule for the workspace's language accepts it, and a symbol no rule accepts SHALL be classified non-test.
-For Rust, three rules: a test-attribute rule accepting a declaration bearing an attribute whose path's terminal segment is `test`; a test-configuration rule accepting a module gated to the test configuration and every symbol it transitively contains; and a test-directory rule accepting every symbol whose document lies under a directory named `tests` — the static reading of the integration-test layout, symmetric with the Python directory rule.
-For Python, two rules following the test runners' file-collection conventions: a test-file rule accepting every symbol in a document whose file name is test-prefixed or test-suffixed (`test_*.py`, `*_test.py`), the conventional single-file test module `tests.py`, or the reserved fixture file `conftest.py`; and a test-directory rule accepting every symbol in a document lying under a directory named `tests`.
-A declaration-name convention alone — a test-prefixed function in a document no rule accepts — SHALL NOT classify a symbol as test code, because the runner's own collection would not reach it and a confident false positive is worse than a disclosed miss.
-Every test classification SHALL carry the convention rule that stamped it as provenance; rule families are per-language and are extended as calibration evidence justifies each one, so a stronger future rule can join the set without redefining the classification.
+For Rust: a test-attribute rule accepting a declaration bearing an attribute whose path's terminal segment is `test`; a test-configuration rule accepting a module gated to the test configuration and every symbol it transitively contains; and a test-directory rule accepting every symbol whose document lies under a directory named `tests`.
+For Python, rules following the test runners' file-collection conventions: a test-file rule accepting every symbol in a document whose file name is test-prefixed or test-suffixed (`test_*.py`, `*_test.py`), the conventional single-file test module `tests.py`, or the reserved fixture file `conftest.py`; and a test-directory rule accepting every symbol in a document lying under a directory named `tests`.
+A declaration-name convention alone — a test-prefixed function in a document no rule accepts — SHALL NOT classify a symbol as test code.
+Every test classification SHALL carry the convention rule that stamped it as provenance.
 A consumer MUST treat the rule vocabulary as open, reading an unrecognized rule name as a valid classification rather than an error.
 The classification SHALL NOT alter join alignment, reference attribution, or dependency-edge derivation.
 
@@ -1317,8 +1367,8 @@ The system SHALL record in every store it creates the identity of the workspace 
 ### Requirement: Semantic corpus
 
 The system SHALL derive, at build time, a semantic corpus of passages over the in-workspace symbols whose tier content is persisted: a symbol that contains no other corpus-contributing symbol contributes one passage derived from its own source content together with its identity, and a symbol that contains other corpus-contributing symbols contributes one passage derived from its interface tier together with its identity.
-A symbol whose every persisted content tier is exactly its own name token SHALL contribute no passage: such content carries nothing beyond the symbol's identity, and name-only passages would displace content-bearing candidates in every answer.
-Containment counts contributing symbols only, so a symbol enclosing nothing but name-only symbols is a leaf: no nested passage exists whose content its body could double-count.
+A symbol whose every persisted content tier is exactly its own name token SHALL contribute no passage.
+Containment counts contributing symbols only, so a symbol enclosing nothing but name-only symbols is a leaf.
 No passage SHALL derive from the full body of a symbol that contains other corpus-contributing symbols, and every corpus-contributing symbol SHALL appear in the corpus exactly once.
 Corpus derivation SHALL be deterministic: identical build inputs yield identical passages.
 
@@ -1360,8 +1410,8 @@ Corpus derivation SHALL be deterministic: identical build inputs yield identical
 
 ### Requirement: Semantic representations persisted per build
 
-For every passage, the system SHALL persist with the build one or more vector representations and one lexical representation derived from that passage's content, wholly superseded by each subsequent build; a build that fails SHALL leave the prior build's representations intact and authoritative; and a rebuild over unchanged sources under unchanged parameters SHALL yield representations identical to the prior build's.
-Each of a passage's vector representations SHALL derive from one chunk — the passage's identifying header together with a bounded run of its content — so that content drawn from anywhere in the passage is represented as content of that symbol; the lexical representation SHALL derive from the passage's whole render.
+For every passage, the system SHALL persist with the build one or more vector representations and one lexical representation derived from that passage's content.
+Each of a passage's vector representations SHALL represent one chunk of the passage's content together with the passage's identifying header; the lexical representation SHALL represent the whole passage.
 
 #### Scenario: Every passage is represented
 
@@ -1375,37 +1425,13 @@ Each of a passage's vector representations SHALL derive from one chunk — the p
 - **WHEN** its vector representations are retrieved
 - **THEN** each derives from a chunk carrying the passage's identifying header
 
-#### Scenario: Rebuild over unchanged sources is idempotent
-
-- **GIVEN** a store built from a set of sources
-- **WHEN** the same sources are built into the same store again under the same parameters
-- **THEN** the persisted vector and lexical representations are identical to the first build's
-
-#### Scenario: Representations of vanished symbols do not linger
-
-- **GIVEN** a store built from sources containing a symbol
-- **WHEN** the sources no longer contain that symbol and the store is rebuilt
-- **THEN** no representation for the vanished symbol remains retrievable
-
-#### Scenario: An edited symbol is re-represented
-
-- **GIVEN** a store built from a set of sources
-- **WHEN** a corpus-contributing symbol's source content is changed and the store is rebuilt
-- **THEN** that symbol's persisted representations derive from the new content
-
-#### Scenario: A failed build leaves prior representations authoritative
-
-- **GIVEN** a store holding a completed build's representations
-- **WHEN** a subsequent build fails before completing
-- **THEN** the prior build's representations remain retrievable, unchanged
-
 ### Requirement: Clone-equivalence keys
 
-For every corpus-contributing symbol that contains no other corpus-contributing symbol, the system SHALL persist two equivalence keys over the symbol's source: a formatting-insensitive key that two symbols share exactly when their token sequences are identical after comments, whitespace, and documentation are disregarded, and a substitution-insensitive key that two symbols share exactly when their token sequences are additionally identical under a consistent one-to-one substitution of identifiers and literal values.
-Documentation here is the text the system reads as a symbol's own documentation for its interface tier: a Rust doc comment, and a Python docstring, which is the leading string statement of a function, class, or module body that Python reads as its docstring.
+For every corpus-contributing symbol that contains no other corpus-contributing symbol, the system SHALL persist two equivalence keys over the symbol's source: a formatting-insensitive key that two symbols share exactly when they are exact clones, and a substitution-insensitive key that two symbols share exactly when they are exact or variant clones, as code-navigation's clone certainty requirement defines exact and variant clones.
+The documentation that the clone definitions disregard is the text the system reads as a symbol's own documentation for its interface tier: a Rust doc comment, and a Python docstring, which is the leading string statement of a function, class, or module body that Python reads as its docstring.
 A string statement that is not in a docstring position SHALL remain in the token sequence as a literal value.
 A symbol that contains other corpus-contributing symbols SHALL carry no equivalence key.
-Keys SHALL be persisted with the build and wholly superseded by each subsequent build.
+Keys SHALL be persisted with the build.
 
 #### Scenario: Formatting variants share the formatting-insensitive key
 
@@ -1443,12 +1469,6 @@ Keys SHALL be persisted with the build and wholly superseded by each subsequent 
 - **WHEN** the index is built
 - **THEN** the type carries no equivalence key
 
-#### Scenario: Keys are superseded by each build
-
-- **GIVEN** an indexed leaf whose source then changes
-- **WHEN** the store is rebuilt
-- **THEN** the leaf's persisted keys are those of the new source and the prior build's keys are gone
-
 #### Scenario: Python docstrings that differ share the formatting-insensitive key
 
 - **GIVEN** two indexed Python functions identical except for the text of their docstrings
@@ -1482,10 +1502,9 @@ Keys SHALL be persisted with the build and wholly superseded by each subsequent 
 ### Requirement: Shared-fragment evidence persisted per build
 
 For every corpus-contributing symbol with comparable content, the system SHALL persist with the build the evidence that the shared-fragment answer reads, derived from that comparable content.
-A symbol that carries equivalence keys has as comparable content the documentation-disregarding token sequence the keys read.
-A function or method that contains other corpus-contributing symbols has as comparable content the same documentation-disregarding token sequence over its own span, with the tokens of each contained corpus-contributing symbol replaced by one boundary that no run of shared tokens can include.
+A symbol that carries equivalence keys has as comparable content its code with documentation disregarded.
+A function or method that contains other corpus-contributing symbols has as comparable content the code of its own span with documentation disregarded and without the code of each contained corpus-contributing symbol, and no shared fragment SHALL extend across the position of a contained symbol's code.
 Any other symbol, such as a type or module that contains other corpus-contributing symbols, has no comparable content and SHALL contribute no evidence.
-The evidence SHALL be wholly superseded by each subsequent build, a build that fails SHALL leave the prior build's evidence intact and authoritative, and a rebuild over unchanged sources SHALL yield identical evidence.
 The build SHALL record with the evidence the guaranteed fragment length and the data-stretch length it was derived under, and the shared-fragment answer SHALL apply that recorded data-stretch length and apply and report that recorded guaranteed length.
 
 #### Scenario: A leaf contributes evidence
@@ -1505,24 +1524,6 @@ The build SHALL record with the evidence the guaranteed fragment length and the 
 - **GIVEN** an indexed function that defines a nested function, and whose own code outside the nested function is longer than the guaranteed fragment length
 - **WHEN** the index is built
 - **THEN** the store holds shared-fragment evidence for the function derived from its own code, and separate evidence for the nested function
-
-#### Scenario: Rebuild over unchanged sources is idempotent
-
-- **GIVEN** a store built from a set of sources
-- **WHEN** the same sources are built into the same store again
-- **THEN** the persisted shared-fragment evidence is identical to the first build's
-
-#### Scenario: Evidence of a changed leaf is replaced
-
-- **GIVEN** an indexed leaf whose source then changes
-- **WHEN** the store is rebuilt
-- **THEN** the leaf's evidence derives from the new source and no evidence from the prior source remains
-
-#### Scenario: A failed build leaves prior evidence authoritative
-
-- **GIVEN** a store holding a completed build's shared-fragment evidence
-- **WHEN** a subsequent build fails before completing
-- **THEN** the prior build's evidence remains retrievable, unchanged
 
 #### Scenario: The answer applies the length the store records
 
@@ -2002,3 +2003,11 @@ A call written inside the arguments of a Rust macro invocation is outside this r
 
 - **Implementation**: `src/graph/`
 - **Dependencies**: symbol-identity, semantic-engine
+- **Rationale**:
+  - Rule families for alignment and for test classification are added per language as calibration evidence justifies each one, so a stronger rule can join the set without redefining the result.
+  - The Rust test-directory rule is the static reading of the integration-test layout, symmetric with the Python directory rule.
+  - A declaration-name convention alone does not classify a symbol as test code, because the test runner's own collection would not reach it, and a confident false positive is worse than a disclosed miss.
+  - A name-only symbol contributes no passage, because its content carries nothing beyond its identity, and name-only passages would displace content-bearing candidates in every answer.
+  - A symbol that encloses only name-only symbols is a leaf, because no nested passage exists whose content its body could double-count.
+  - A module defined by a document carries no declaration form in source, so its signature tier is its qualified name.
+  - Every chunk carries its passage's header, so content drawn from anywhere in the passage is represented as content of that symbol.

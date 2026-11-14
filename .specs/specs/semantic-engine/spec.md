@@ -11,7 +11,7 @@ The contract is the intersection every backend must satisfy; capabilities only s
 
 The system SHALL define a backend contract — the intersection every semantic backend must satisfy — under which a backend, given a project, produces the project's symbols with their resolved canonical descriptors and the occurrences of each symbol, where every occurrence is classified by role (at minimum, definition versus reference) and carries a source range that maps unambiguously to a file position.
 Under the same contract, a backend SHALL also produce, for each document, the source range of every occurrence of a symbol local to that document, such as a parameter, a local variable, or a closure binding, without a symbol identity; these ranges SHALL NOT become persisted symbols or occurrences.
-A backend SHALL be usable through this contract if and only if it satisfies the contract in full, verified by a backend conformance suite that every shipped adapter passes — the Rust adapter (`rust-analyzer scip` with `tree-sitter-rust`) as the founding exemplar, the Python adapter (`scip-python` with `tree-sitter-python`) as the second conforming implementation, and the ty-scip Python adapter (`ty-scip` with `tree-sitter-python`) as the third.
+A backend SHALL be usable through this contract if and only if it satisfies the contract in full, verified by a backend conformance suite that every shipped adapter passes.
 
 #### Scenario: Definition occurrence extracted
 
@@ -43,10 +43,16 @@ A backend SHALL be usable through this contract if and only if it satisfies the 
 - **WHEN** each project is indexed through the backend contract, the Python project once through each Python adapter
 - **THEN** the range of the `helper` token and of the `callback` token is reported as a local occurrence range of its document, and no persisted symbol or occurrence is created for it
 
+#### Scenario: The Rust adapter passes the conformance suite
+
+- **GIVEN** a Rust project
+- **WHEN** it is indexed through the Rust adapter (`rust-analyzer scip` with `tree-sitter-rust`)
+- **THEN** the conformance suite reports the adapter conformant on its index
+
 #### Scenario: Each Python adapter passes the conformance suite
 
 - **GIVEN** the shared Python conformance project
-- **WHEN** it is indexed once through the scip-python adapter and once through the ty-scip adapter
+- **WHEN** it is indexed once through the scip-python adapter (`scip-python` with `tree-sitter-python`) and once through the ty-scip adapter (`ty-scip` with `tree-sitter-python`)
 - **THEN** the conformance suite reports each adapter conformant on its own index
 
 #### Scenario: Conformance suite gates usability
@@ -81,11 +87,11 @@ When a backend's output contains more than one distinct definition under an iden
 
 - **GIVEN** a descriptor carried by exactly one definition
 - **WHEN** the project is indexed through the backend contract
-- **THEN** extraction yields one symbol with its definition and reference occurrences, exactly as before
+- **THEN** extraction yields one symbol with its definition and reference occurrences
 
 ### Requirement: Backend provenance reporting
 
-The system SHALL obtain, with every index a backend produces, the backend's analyzer identity and version, together with every environment fact the backend declares material to the index's meaning — for the Python adapter, the interpreter environment the index resolved against — and SHALL make that provenance available to consumers of the resulting graph.
+The system SHALL obtain, with every index a backend produces, the backend's analyzer identity and version, together with every environment fact the backend declares material to the index's meaning, and SHALL make that provenance available to consumers of the resulting graph.
 
 #### Scenario: Provenance accompanies an index
 
@@ -95,7 +101,7 @@ The system SHALL obtain, with every index a backend produces, the backend's anal
 
 #### Scenario: Declared environment facts ride the provenance
 
-- **GIVEN** a backend that declares the environment its index resolved against
+- **GIVEN** a Python adapter that declares the interpreter environment its index resolved against
 - **WHEN** the index is ingested
 - **THEN** the declared environment facts are recorded and retrievable alongside the analyzer identity
 
