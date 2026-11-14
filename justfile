@@ -177,6 +177,9 @@ release package bump *flags:
 
 # --- checks ------------------------------------------------------------------
 
+# Test suites (see test.just): `just test`, `just test c10r`, `just test mcp`, `just test evals`.
+mod test 'test.just'
+
 # Run what CI (Rust) runs.
 [group('check')]
 check-rust:

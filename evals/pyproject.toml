@@ -21,6 +21,7 @@ c10r-evals = "c10r_evals.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=8.3",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.9",
 ]
 

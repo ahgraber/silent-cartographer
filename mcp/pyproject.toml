@@ -16,6 +16,7 @@ c10r-mcp = "c10r_mcp.__main__:main"
 dev = [
   "pytest>=8",
   "pytest-asyncio>=1",
+  "pytest-xdist>=3.8.0",
 ]
 
 [build-system]
