@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 import re
 from typing import Any
 
@@ -91,25 +90,37 @@ def test_every_parameter_names_a_real_option(
         )
 
 
+NOT_EXPOSED: dict[tuple[str, str], frozenset[str]] = {}
+"""Values a command accepts for a closed option that its tool deliberately omits, keyed by (tool, parameter).
+
+Empty because every tool offers the whole set its command reports. An entry states the omission and why
+next to the value, so a value dropped from a tool is a decision rather than drift.
+"""
+
+
 @pytest.mark.parametrize("tool", sorted(MIRRORED_COMMAND))
-def test_every_accepted_value_is_in_the_reported_set(
+def test_every_enumerated_parameter_accepts_exactly_the_reported_set(
     tool: str, advertised_tools: dict[str, Any], installed_surface: dict[str, Any]
 ) -> None:
-    """No enumerated parameter accepts a value the installed binary would reject."""
+    """An enumerated parameter accepts every value its option reports, minus the stated exceptions, and no other."""
     command = MIRRORED_COMMAND[tool]
     reported = options_of(installed_surface[command])
 
     for parameter, schema in parameters_of(advertised_tools[tool]).items():
-        accepted = enum_values(schema)
+        accepted = set(enum_values(schema))
         if not accepted:
             continue
-        valid = reported[mirrored_option(parameter)].get("values", [])
+        valid = set(reported[mirrored_option(parameter)].get("values", []))
         assert valid, (
             f"tool `{tool}` types `{parameter}` as an enumeration, but `c10r {command}` reports no valid set for it"
         )
-        assert set(accepted) <= set(valid), (
-            f"tool `{tool}` accepts {sorted(set(accepted) - set(valid))} for "
-            f"`{parameter}`, which `c10r {command}` does not"
+        expected = valid - NOT_EXPOSED.get((tool, parameter), frozenset())
+        assert accepted <= expected, (
+            f"tool `{tool}` accepts {sorted(accepted - expected)} for `{parameter}`, "
+            f"which `c10r {command}` does not, or which the exception map omits"
+        )
+        assert accepted >= expected, (
+            f"tool `{tool}` omits {sorted(expected - accepted)} for `{parameter}`, which `c10r {command}` accepts"
         )
 
 
@@ -147,58 +158,45 @@ def test_every_stated_default_matches_the_reported_default(
         )
 
 
-REQUIRED_CONTROLS: dict[str, set[str]] = {
-    "get": {"reference", "at", "position", "detail", "max_lines", "from_line", "limit", "cursor"},
-    "trace": {"reference", "relation", "depth", "detail", "order", "max_lines", "limit", "cursor"},
-    "find": {"fragment", "limit", "cursor"},
-    "search": {"query", "detail", "max_lines", "limit", "cursor"},
-    "similar": {
-        "reference",
-        "at",
-        "position",
-        "subjects",
-        "mutual",
-        "exclude",
-        "detail",
-        "max_lines",
-        "limit",
-        "cursor",
-    },
-    "clones": {"reference", "at", "position", "limit", "cursor"},
-    "impact": {"revspec", "staged", "depth", "order", "paths", "limit", "cursor"},
-}
-"""The subject, bounding, and projection controls each query tool must keep advertising.
+QUERY_TOOLS = sorted(tool for tool in MIRRORED_COMMAND if tool not in {"build", "hooks_install"})
 
-The other direction of the conformance check. Comparing advertised parameters
-against the surface index proves nothing about a parameter that has been
-*deleted*: it simply stops being iterated over. A caller chooses the subject and
-governs result size through these, so dropping one silently moves that job back
-onto a shell call or onto post-processing the answer, which is the thing exposing
-them exists to avoid.
+NEVER_REQUIRED = frozenset({"db", "json", "color", "workspace"})
+"""Options every command carries that no tool exposes.
+
+The store location, the output mode and colour, and the workspace root are the server's own concern: the
+workspace is the child's working directory, the output is always JSON, and the store follows from the root.
 """
 
 
-@pytest.mark.parametrize("tool", sorted(REQUIRED_CONTROLS))
-def test_every_required_control_is_still_advertised(tool: str, advertised_tools: dict[str, Any]) -> None:
-    """No subject, bounding, or projection control has quietly stopped being exposed."""
-    advertised = set(parameters_of(advertised_tools[tool]))
-    missing = REQUIRED_CONTROLS[tool] - advertised
+def required_controls(command: dict[str, Any]) -> set[str]:
+    """The tool parameters a query command's own surface obliges its tool to advertise.
 
-    assert not missing, f"tool `{tool}` no longer advertises {sorted(missing)}"
-
-
-@pytest.mark.parametrize("tool", sorted(REQUIRED_CONTROLS))
-def test_every_required_control_is_a_real_option(tool: str, installed_surface: dict[str, Any]) -> None:
-    """The required set is itself checked against the binary, so it cannot rot.
-
-    Without this, a control renamed in the CLI could be listed as required here
-    forever, and the check above would keep passing against a name that no longer
-    exists.
+    `position` is reported by every command but only means anything beside `at`, so a command with no
+    `at` does not require it.
     """
-    reported = options_of(installed_surface[MIRRORED_COMMAND[tool]])
-    unknown = {control for control in REQUIRED_CONTROLS[tool] if mirrored_option(control) not in reported}
+    inverse = {option: parameter for parameter, option in MIRRORED_OPTION.items()}
+    options = set(options_of(command)) - NEVER_REQUIRED
+    if "at" not in options:
+        options.discard("position")
+    return {inverse.get(option, option) for option in options}
 
-    assert not unknown, f"`c10r {MIRRORED_COMMAND[tool]}` has no option for {sorted(unknown)}"
+
+@pytest.mark.parametrize("tool", QUERY_TOOLS)
+def test_every_option_of_a_query_command_is_still_advertised(
+    tool: str, advertised_tools: dict[str, Any], installed_surface: dict[str, Any]
+) -> None:
+    """No subject, bounding, or projection option the command reports has quietly stopped being exposed.
+
+    The other direction of the conformance check. Comparing advertised parameters against the surface
+    index proves nothing about a parameter that has been *deleted*: it simply stops being iterated over.
+    Deriving the required set from the index also catches an option the command gained that its tool
+    never offered.
+    """
+    required = required_controls(installed_surface[MIRRORED_COMMAND[tool]])
+    advertised = set(parameters_of(advertised_tools[tool]))
+
+    assert required, f"`c10r {MIRRORED_COMMAND[tool]}` reports no options to require"
+    assert not required - advertised, f"tool `{tool}` does not advertise {sorted(required - advertised)}"
 
 
 def test_at_least_one_default_is_actually_stated(advertised_tools: dict[str, Any]) -> None:
@@ -211,8 +209,3 @@ def test_at_least_one_default_is_actually_stated(advertised_tools: dict[str, Any
     ]
 
     assert len(stated) >= 10, stated
-
-
-def test_the_conformance_check_requires_a_binary(c10r_binary: str) -> None:
-    """The binary fixture fails rather than skipping, so this suite cannot pass empty."""
-    assert Path(c10r_binary).is_file()

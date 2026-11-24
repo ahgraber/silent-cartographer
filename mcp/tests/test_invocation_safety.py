@@ -8,13 +8,15 @@ and the process lifetime the server's problem rather than the shell's.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import os
 from pathlib import Path
-import subprocess
+import signal
 import sys
 
 from c10r_mcp import binary
-from conftest import write_fixture_crate
+from c10r_mcp.server import create_server
+from conftest import accept_elicitation, call
 import pytest
 
 
@@ -52,50 +54,53 @@ def test_a_binary_from_path_resolves_absolute(
     assert Path(located).is_absolute(), located
 
 
-def test_the_located_binary_answers_from_another_working_directory(
-    tmp_path: Path, c10r_binary: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A decoy at the same relative path inside the workspace is never run."""
-    (tmp_path / "tools").mkdir()
-    (tmp_path / "tools" / "c10r").symlink_to(c10r_binary)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(binary.BINARY_ENV_VAR, "tools/c10r")
-    located = binary.locate_binary()
-
-    workspace = tmp_path / "workspace"
-    (workspace / "tools").mkdir(parents=True)
-    decoy = workspace / "tools" / "c10r"
-    decoy.write_text("#!/bin/sh\necho DECOY\nexit 0\n")
-    decoy.chmod(0o755)
-
-    completed = subprocess.run(  # noqa: S603
-        [located, "--json", "manifest"], cwd=workspace, capture_output=True, check=False
-    )
-
-    assert completed.returncode == 0, completed.stderr.decode(errors="replace")
-    assert b"DECOY" not in completed.stdout
-    assert b"surface_version" in completed.stdout
+def is_running(pid: int) -> bool:
+    """Whether a process with this identifier still exists."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
-async def test_a_cancelled_invocation_stops_the_command(tmp_path: Path, c10r_binary: str) -> None:
-    """A cancelled build does not keep rewriting the store after the caller stops.
+async def eventually(condition: Callable[[], bool], seconds: float = 10.0) -> bool:
+    """Poll `condition` until it holds or the deadline passes, and report whether it held."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not condition():
+        if asyncio.get_running_loop().time() > deadline:
+            return False
+        await asyncio.sleep(0.05)
+    return True
 
-    Without cleanup the child outlives the cancelled call: the store appears
-    seconds later, written by a process the caller believes it stopped.
+
+async def test_a_cancelled_build_stops_its_command(tmp_path: Path) -> None:
+    """Cancelling a build call through a client ends the command it started.
+
+    Without cleanup the child outlives the cancelled call, so a build would go on rewriting
+    the store after the caller believes it stopped. The stand-in command records its own
+    process identifier and then waits, so the test can tell when the child exists and when
+    it is gone.
     """
-    write_fixture_crate(tmp_path)
-    store = tmp_path / ".c10r" / "index.db"
+    pid_file = tmp_path / "pid"
+    command = tmp_path / "c10r"
+    command.write_text(f"#!/bin/sh\necho $$ > '{pid_file}'\nexec sleep 60\n")
+    command.chmod(0o755)
+    server = create_server(str(command), tmp_path)
 
-    call = asyncio.create_task(binary.run(c10r_binary, ["build"], tmp_path))
-    await asyncio.sleep(0.3)
-    assert not store.exists(), "the build finished before it could be cancelled"
+    build = asyncio.create_task(call(server, "build", {"acknowledge": True}, elicitation_handler=accept_elicitation))
+    assert await eventually(lambda: pid_file.exists() and pid_file.read_text().strip().isdigit()), (
+        "the build never started its command"
+    )
+    pid = int(pid_file.read_text())
+    try:
+        build.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await build
 
-    call.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await call
-
-    await asyncio.sleep(3.0)
-    assert not store.exists(), "the cancelled build went on to write the store"
+        assert await eventually(lambda: not is_running(pid)), f"command {pid} outlived the cancelled call"
+    finally:
+        if is_running(pid):
+            os.kill(pid, signal.SIGKILL)
 
 
 async def test_a_call_without_input_gives_the_command_no_standard_input(tmp_path: Path) -> None:

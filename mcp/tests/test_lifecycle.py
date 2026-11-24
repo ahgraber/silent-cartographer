@@ -16,7 +16,6 @@ from pathlib import Path
 from c10r_mcp.server import create_server
 from conftest import (
     ERAS,
-    HANDSHAKE_ERA,
     HOOK_PATH,
     MODERN_ERA,
     STORE_DIR,
@@ -64,7 +63,9 @@ async def test_an_unacknowledged_hook_installation_writes_nothing(fresh_server, 
     assert result.is_error
     assert untouched(fresh_workspace)
     message = " ".join(block.text for block in result.content)
-    assert "hook" in message, message
+    assert "hook files" in message, message
+    assert "hook directory" in message, message
+    assert "acknowledge" in message, message
     assert "c10r hooks install" in message, message
 
 
@@ -81,7 +82,7 @@ async def test_an_unacknowledged_invocation_asks_the_client_nothing(fresh_server
 
 @pytest.mark.parametrize("era", ERAS)
 async def test_a_confirmed_build_is_performed(fresh_server, fresh_workspace: Path, era: str) -> None:
-    """Acknowledged and confirmed, the index is built and the answer comes back."""
+    """Acknowledged and confirmed, the index is built and the answer comes back within the call itself."""
     result = await call(
         fresh_server,
         "build",
@@ -97,15 +98,20 @@ async def test_a_confirmed_build_is_performed(fresh_server, fresh_workspace: Pat
 
 @pytest.mark.parametrize("era", ERAS)
 async def test_a_confirmed_hook_installation_is_performed(fresh_server, fresh_workspace: Path, era: str) -> None:
-    """Acknowledged and confirmed, the hook is written and the answer comes back."""
+    """Acknowledged and confirmed, the client is asked about this tool's command and the hook is written."""
+    handler = RecordingElicitation()
+
     result = await call(
         fresh_server,
         "hooks_install",
         {"acknowledge": True},
         era=era,
-        elicitation_handler=accept_elicitation,
+        elicitation_handler=handler,
     )
 
+    assert len(handler.prompts) == 1, handler.prompts
+    assert "c10r hooks install" in handler.prompts[0], handler.prompts
+    assert "c10r build" not in handler.prompts[0], handler.prompts
     assert not result.is_error, result.content
     hook = fresh_workspace / HOOK_PATH
     assert hook.is_file()
@@ -144,23 +150,23 @@ async def test_a_client_that_cannot_be_asked_is_refused_with_its_remedy(
     assert ("c10r build" if tool == "build" else "c10r hooks install") in message, message
 
 
-async def test_the_two_lifecycle_tools_do_not_read_each_other_s_confirmation(
-    fresh_server, fresh_workspace: Path
-) -> None:
-    """Each tool's request is keyed by its own name, across a modern round trip."""
-    handler = RecordingElicitation()
+async def test_a_build_names_the_language_backend_it_is_told_to_use(c10r_binary: str, tmp_path: Path) -> None:
+    """A workspace holding both project manifests builds only once `language` selects a backend."""
+    write_fixture_crate(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "both"\nversion = "0"\n')
+    init_git_repo(tmp_path)
+    server = create_server(c10r_binary, tmp_path)
 
-    await call(
-        fresh_server,
-        "hooks_install",
-        {"acknowledge": True},
-        era=MODERN_ERA,
-        elicitation_handler=handler,
+    unselected = await call(server, "build", {"acknowledge": True}, elicitation_handler=accept_elicitation)
+    selected = await call(
+        server, "build", {"acknowledge": True, "language": "rust"}, elicitation_handler=accept_elicitation
     )
 
-    assert len(handler.prompts) == 1, handler.prompts
-    assert "c10r hooks install" in handler.prompts[0], handler.prompts
-    assert "c10r build" not in handler.prompts[0], handler.prompts
+    assert unselected.is_error
+    assert "--language" in unselected.structured_content["diagnostic"], unselected.structured_content
+    assert not selected.is_error, selected.content
+    assert selected.structured_content["rebuilt"] is True, selected.structured_content
+    assert (tmp_path / STORE_DIR).exists()
 
 
 async def test_a_forced_build_is_displayed_as_the_forced_command(fresh_server, fresh_workspace: Path) -> None:
@@ -206,23 +212,6 @@ async def test_a_current_index_skips_and_force_rebuilds(fresh_server, fresh_work
     )
     assert not forced.is_error, forced.content
     assert forced.structured_content["rebuilt"] is True, forced.structured_content
-
-
-async def test_the_handshake_era_asks_through_the_session(fresh_server, fresh_workspace: Path) -> None:
-    """The handshake era's mechanism is used, and it reaches the client."""
-    handler = RecordingElicitation()
-
-    result = await call(
-        fresh_server,
-        "hooks_install",
-        {"acknowledge": True},
-        era=HANDSHAKE_ERA,
-        elicitation_handler=handler,
-    )
-
-    assert handler.prompts, "the handshake-era client was never asked"
-    assert not result.is_error, result.content
-    assert (fresh_workspace / HOOK_PATH).is_file()
 
 
 async def test_a_confirmed_forced_build_states_the_replacement_and_replaces_the_store(

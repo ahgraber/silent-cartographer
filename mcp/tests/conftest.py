@@ -56,7 +56,7 @@ pub fn double_value(value: u64) -> u64 {
 /// Carries a terminal-control escape sequence in its body, to prove content
 /// round-trips byte-exactly rather than being sanitized in transit.
 pub fn escaped_banner() -> &'static str {
-    "\\x1b[31mred\\x1b[0m"
+    "\x1b[31mred\x1b[0m"
 }
 
 /// Stands in no relation to anything else, so tracing it yields typed absence.
@@ -100,6 +100,9 @@ def c10r_binary() -> str:
     Fails rather than skips when none is present. A skipped conformance check
     reports as a pass, which is exactly the silent drift these tests exist to
     prevent.
+
+    Taken from `C10R_BINARY` or this checkout's own `target/` build, never from `PATH`: an installed
+    release would silently test the wrong surface.
     """
     override = os.environ.get(BINARY_ENV_VAR)
     if override:
@@ -112,10 +115,6 @@ def c10r_binary() -> str:
         built = REPO_ROOT / "target" / profile / BINARY_NAME
         if built.is_file() and os.access(built, os.X_OK):
             return str(built)
-
-    found = shutil.which(BINARY_NAME)
-    if found:
-        return found
 
     pytest.fail(
         f"no `{BINARY_NAME}` binary to test against. Build one with "

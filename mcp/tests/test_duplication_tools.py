@@ -34,13 +34,6 @@ async def test_clones_returns_groups_graded_as_token_equivalence(server: FastMCP
     assert answer["outcome"]["results"], answer
 
 
-async def test_clones_matches_the_command(server: FastMCP, c10r_binary: str, indexed_workspace: Path) -> None:
-    result = await call(server, "clones", {"limit": 1})
-
-    completed = run_c10r(c10r_binary, ["clones", "--limit", "1"], indexed_workspace)
-    assert result.structured_content == json.loads(completed.stdout)
-
-
 async def test_clones_passes_reference_and_at_to_the_command(
     server: FastMCP, c10r_binary: str, indexed_workspace: Path
 ) -> None:
@@ -94,12 +87,13 @@ async def test_exclude_removes_labeled_rows(server: FastMCP) -> None:
     assert "tests_subject" not in labels(after.structured_content)
 
 
-async def test_mutual_returns_pairs(server: FastMCP) -> None:
+async def test_mutual_returns_the_commands_pairs(server: FastMCP, c10r_binary: str, indexed_workspace: Path) -> None:
     result = await call(server, "similar", {"mutual": True, "limit": 3})
 
     assert not result.is_error, result.content
-    for pair in result.structured_content["outcome"]["results"]:
-        assert {"lower", "upper"} <= set(pair), pair
+    assert result.structured_content["outcome"]["results"], result.structured_content
+    completed = run_c10r(c10r_binary, ["similar", "--mutual", "--limit", "3"], indexed_workspace)
+    assert result.structured_content == json.loads(completed.stdout)
 
 
 async def test_an_out_of_set_exclude_value_is_rejected(server: FastMCP) -> None:

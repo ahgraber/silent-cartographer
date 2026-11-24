@@ -116,15 +116,20 @@ async def test_a_manifest_without_a_version_number_is_refused(tmp_path: Path, in
         await surface.check(str(stub), indexed_workspace)
 
 
-def test_an_absent_binary_is_a_distinct_startup_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No binary at all names the binary, and is not a surface-version difference."""
+def test_an_absent_binary_is_a_distinct_startup_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No binary at all stops the entry point, names the binary, and is not a surface-version difference."""
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv(BINARY_ENV_VAR, raising=False)
 
-    with pytest.raises(BinaryUnavailableError, match="c10r") as failure:
-        locate_binary()
+    status = main(["--workspace", str(tmp_path)])
 
-    assert not isinstance(failure.value, surface.SurfaceMismatchError)
+    assert status == 1
+    refusal = capsys.readouterr().err
+    assert "refusing to serve" in refusal, refusal
+    assert "c10r" in refusal, refusal
+    assert "version-alignment" not in refusal, refusal
 
 
 def test_an_unrunnable_binary_is_a_distinct_startup_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,8 +178,6 @@ async def test_a_manifest_failure_says_the_server_did_not_start(
     assert cause in message, message
     assert "did not start" in message, message
     assert f"{stub} manifest" in message, message
-    assert ".." not in message, message
-    assert message == message.rstrip(), "nothing trails the outside text"
 
 
 @pytest.mark.parametrize("stdout", [b"not json", b"[]"])

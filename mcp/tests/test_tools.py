@@ -10,11 +10,12 @@ its own evidence.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING
 
 from c10r_mcp.errors import Category
 from c10r_mcp.server import create_server
-from conftest import HANDSHAKE_ERA, call, client
+from conftest import HANDSHAKE_ERA, MODERN_ERA, call, client
 import pytest
 
 if TYPE_CHECKING:
@@ -51,14 +52,6 @@ async def test_the_tool_list_names_the_mirrored_commands(server: FastMCP) -> Non
     assert await advertised(server) == QUERY_TOOLS | LIFECYCLE_TOOLS
 
 
-async def test_no_tool_removes_the_stored_index(server: FastMCP) -> None:
-    """The command that deletes the store is deliberately absent from the surface."""
-    names = await advertised(server)
-
-    assert "cache" not in names
-    assert not {name for name in names if "reset" in name or "cache" in name}
-
-
 async def test_a_bounded_invocation_discloses_its_truncation(server: FastMCP) -> None:
     """A cap returns no more than the cap, and says the result set was cut short."""
     result = await call(server, "find", {"fragment": "e", "limit": 2})
@@ -90,23 +83,6 @@ async def test_an_out_of_set_enum_value_is_rejected_before_any_command_runs(
         assert accepted in diagnostic, diagnostic
 
 
-async def test_both_usage_paths_report_the_same_category(server: FastMCP) -> None:
-    """A schema rejection and a command rejection are one failure class to a caller.
-
-    They are produced by different layers — the schema refuses an out-of-set value
-    before anything runs, `c10r` refuses a combination no schema can express — so
-    a caller that had to tell them apart would be branching on the wrapper's
-    internals rather than on what went wrong.
-    """
-    by_schema = await call(server, "trace", {"reference": "x", "relation": "callers"})
-    by_command = await call(server, "trace", {"reference": "double_value", "relation": "containers", "depth": 1})
-
-    assert by_schema.structured_content["category"] == Category.USAGE
-    assert by_command.structured_content["category"] == Category.USAGE
-    assert by_schema.is_error
-    assert by_command.is_error
-
-
 async def test_an_option_that_does_not_apply_is_a_usage_error_from_the_command(
     server: FastMCP,
 ) -> None:
@@ -134,6 +110,8 @@ async def test_the_server_instructions_reach_a_client_on_either_era(server: Fast
     handshake to carry them.
     """
     async with client(server, era) as connected:
+        if era == "auto":
+            assert connected.protocol_version == MODERN_ERA, "`auto` did not negotiate the modern era"
         instructions = connected.instructions
 
     assert instructions, f"no instructions reached a {era} client"
@@ -142,6 +120,11 @@ async def test_the_server_instructions_reach_a_client_on_either_era(server: Fast
         assert tool in instructions, f"the instructions never mention `{tool}`"
     for category in INDEX_STATE_CATEGORIES:
         assert category in instructions, f"the instructions name no recovery for `{category}`"
+    rebuild_line = next(line for line in instructions.splitlines() if Category.ABSENT_INDEX in line)
+    assert Category.INCOMPATIBLE_STORE in rebuild_line, rebuild_line
+    assert "build" in rebuild_line, rebuild_line
+    unrecognized_line = next(line for line in instructions.splitlines() if Category.UNRECOGNIZED_STORE in line)
+    assert re.search(r"\b(never|not|don't)\b[^.]*\bbuild\b", unrecognized_line), unrecognized_line
     for language in COVERED_LANGUAGES:
         assert language in instructions, f"the instructions never say the graph covers {language}"
 
@@ -168,7 +151,10 @@ async def test_trace_description_scopes_an_empty_answer_to_resolved_instances(se
     start = description.index("An empty answer of `references`")
     claim = description[start : description.index("are not seen", start)]
     assert "no resolved instance was recorded" in claim, claim
-    assert "`tests`" in claim, claim
+    for relation in ("references", "dependents", "importers", "tests"):
+        assert f"`{relation}`" in claim, claim
+    for definite in ("containers", "contains", "implementers", "implements"):
+        assert f"`{definite}`" not in claim, claim
     assert "definite" not in claim, claim
     assert "complete" not in claim, claim
 

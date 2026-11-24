@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 from typing import TYPE_CHECKING
 
+from c10r_mcp.errors import Category
 from c10r_mcp.server import create_server
-from conftest import FIXTURE_LIB_RS, call, run_c10r
+from conftest import FIXTURE_LIB_RS, build_index, call, init_git_repo, run_c10r, write_fixture_crate
 import pytest
 
 if TYPE_CHECKING:
@@ -29,6 +31,53 @@ def direct(c10r_binary: str, args: list[str], root: Path) -> dict:
     completed = run_c10r(c10r_binary, args, root)
     assert completed.returncode == 0, completed.stderr.decode(errors="replace")
     return json.loads(completed.stdout)
+
+
+PAGED_ADDITIONS = """
+pub fn caller_a() -> u64 {
+    add_numbers(1, 2)
+}
+
+pub fn caller_b() -> u64 {
+    add_numbers(3, 4)
+}
+
+pub mod bulk {
+    pub fn item_1() -> u64 {
+        1
+    }
+
+    pub fn item_2() -> u64 {
+        2
+    }
+
+    pub fn item_3() -> u64 {
+        3
+    }
+}
+"""
+"""Gives `add_numbers` three direct dependents and `bulk` three contained symbols, so a one-row page is cut short."""
+
+
+@pytest.fixture(scope="module")
+def paged_workspace(c10r_binary: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An indexed worktree with several rows per relation and a second commit editing `add_numbers`."""
+    root = tmp_path_factory.mktemp("paged")
+    write_fixture_crate(root)
+    source = root / "src" / "lib.rs"
+    source.write_text(source.read_text() + PAGED_ADDITIONS)
+    init_git_repo(root)
+    build_index(c10r_binary, root)
+    source.write_text(source.read_text().replace("left + right", "right + left"))
+    subprocess.run(  # noqa: S603
+        [
+            *["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"],
+            *["-c", "commit.gpgsign=false", "commit", "-q", "-am", "edit add_numbers"],
+        ],
+        cwd=root,
+        check=True,
+    )
+    return root
 
 
 QUERY_CASES = [
@@ -61,6 +110,62 @@ QUERY_CASES = [
         {"reference": "double_value", "detail": "location", "limit": 3},
         ["similar", "double_value", "--detail", "location", "--limit", "3"],
         id="similar",
+    ),
+    # Each case below sets a parameter to a value that changes the answer, so a tool that dropped it
+    # would diverge from the command.
+    pytest.param(
+        "get",
+        {"reference": "escaped_banner", "detail": "body", "max_lines": 1},
+        ["get", "escaped_banner", "--detail", "body", "--max-lines", "1"],
+        id="get-max-lines",
+    ),
+    pytest.param(
+        "get",
+        {"reference": "add_numbers", "detail": "body", "from_line": 2},
+        ["get", "add_numbers", "--detail", "body", "--from", "2"],
+        id="get-from-line",
+    ),
+    pytest.param(
+        "get",
+        {"reference": "shared_name", "limit": 1},
+        ["get", "shared_name", "--limit", "1"],
+        id="get-limit",
+    ),
+    pytest.param(
+        "trace",
+        {"reference": "add_numbers", "relation": "dependents", "depth": 2},
+        ["trace", "add_numbers", "--relation", "dependents", "--depth", "2"],
+        id="trace-depth",
+    ),
+    pytest.param(
+        "trace",
+        {"reference": "add_numbers", "relation": "dependents", "detail": "signature"},
+        ["trace", "add_numbers", "--relation", "dependents", "--detail", "signature"],
+        id="trace-detail",
+    ),
+    pytest.param(
+        "trace",
+        {"reference": "add_numbers", "relation": "dependents", "order": "unranked"},
+        ["trace", "add_numbers", "--relation", "dependents", "--order", "unranked"],
+        id="trace-order",
+    ),
+    pytest.param(
+        "trace",
+        {"reference": "add_numbers", "relation": "dependents", "detail": "body", "max_lines": 1},
+        ["trace", "add_numbers", "--relation", "dependents", "--detail", "body", "--max-lines", "1"],
+        id="trace-max-lines",
+    ),
+    pytest.param(
+        "search",
+        {"query": "adds two numbers together", "detail": "body", "max_lines": 1, "limit": 1},
+        ["search", "adds two numbers together", "--detail", "body", "--max-lines", "1", "--limit", "1"],
+        id="search-max-lines",
+    ),
+    pytest.param(
+        "similar",
+        {"reference": "double_value", "detail": "body", "max_lines": 1, "limit": 2},
+        ["similar", "double_value", "--detail", "body", "--max-lines", "1", "--limit", "2"],
+        id="similar-max-lines",
     ),
 ]
 
@@ -101,6 +206,46 @@ async def test_impact_answers_as_its_command_does(
 
     assert not result.is_error, result.content
     assert result.structured_content == direct(c10r_binary, command, stale_workspace)
+
+
+PAGED_CASES = [
+    pytest.param("find", {"fragment": "item"}, ["find", "item"], id="find"),
+    pytest.param(
+        "trace",
+        {"reference": "bulk", "relation": "contains"},
+        ["trace", "bulk", "--relation", "contains"],
+        id="trace",
+    ),
+    pytest.param(
+        "search", {"query": "adds two numbers together"}, ["search", "adds two numbers together"], id="search"
+    ),
+    pytest.param("similar", {"reference": "double_value"}, ["similar", "double_value"], id="similar"),
+    pytest.param("impact", {"revspec": "HEAD~1..HEAD"}, ["impact", "HEAD~1..HEAD"], id="impact-revspec"),
+]
+
+
+@pytest.mark.parametrize(("tool", "arguments", "command"), PAGED_CASES)
+async def test_a_query_tool_pages_as_its_command_does(
+    c10r_binary: str, paged_workspace: Path, tool: str, arguments: dict, command: list[str]
+) -> None:
+    """`limit` cuts the answer short, and `cursor` resumes it exactly as the command does."""
+    server = create_server(c10r_binary, paged_workspace)
+
+    first = await call(server, tool, {**arguments, "limit": 1})
+
+    assert not first.is_error, first.content
+    expected_first = direct(c10r_binary, [*command, "--limit", "1"], paged_workspace)
+    assert first.structured_content == expected_first
+    assert expected_first["page"]["truncated"] is True, expected_first["page"]
+    cursor = expected_first["page"]["cursor"]
+
+    second = await call(server, tool, {**arguments, "limit": 1, "cursor": cursor})
+
+    assert not second.is_error, second.content
+    assert second.structured_content == direct(
+        c10r_binary, [*command, "--limit", "1", "--cursor", cursor], paged_workspace
+    )
+    assert second.structured_content["outcome"] != first.structured_content["outcome"]
 
 
 async def test_the_staged_flag_changes_what_impact_seeds_from(c10r_binary: str, stale_workspace: Path) -> None:
@@ -171,6 +316,10 @@ async def test_a_dash_led_positional_value_is_not_read_as_an_option(
 async def test_impact_refuses_a_revspec_that_starts_with_a_dash(c10r_binary: str, stale_workspace: Path) -> None:
     server = create_server(c10r_binary, stale_workspace)
 
-    result = await call(server, "impact", {"revspec": "--output=/tmp/x"})
+    result = await call(server, "impact", {"revspec": "--staged"})
 
     assert result.is_error, result.content
+    assert result.structured_content["category"] == Category.USAGE, result.structured_content
+    assert result.structured_content["exit_code"] is None, (
+        "the command accepts `--staged`, so only the tool refused it"
+    )

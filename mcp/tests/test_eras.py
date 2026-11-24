@@ -8,19 +8,14 @@ must reach the same tools and get the same answers.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from c10r_mcp.server import create_server
 from conftest import (
     ERAS,
     HANDSHAKE_ERA,
     MODERN_ERA,
-    accept_elicitation,
     call,
     client,
-    init_git_repo,
-    write_fixture_crate,
 )
 import pytest
 
@@ -50,21 +45,3 @@ async def test_the_answer_does_not_vary_by_era(server: FastMCP) -> None:
 
     assert not handshake.is_error, handshake.content
     assert handshake.structured_content == modern.structured_content
-
-
-async def test_a_confirmed_build_answers_within_the_invocation(c10r_binary: str, tmp_path: Path) -> None:
-    """No extension is needed to receive a build's answer; it completes in the call."""
-    write_fixture_crate(tmp_path)
-    init_git_repo(tmp_path)
-    server = create_server(c10r_binary, tmp_path)
-
-    result = await call(
-        server,
-        "build",
-        {"acknowledge": True},
-        elicitation_handler=accept_elicitation,
-    )
-
-    assert not result.is_error, result.content
-    assert "aligned" in result.structured_content, result.structured_content
-    assert (tmp_path / ".c10r").exists()

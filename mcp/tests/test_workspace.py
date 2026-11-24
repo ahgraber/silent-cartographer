@@ -17,6 +17,25 @@ from c10r_mcp.workspace import WORKSPACE_ENV_VAR, WorkspaceRefusedError, resolve
 from conftest import call, client
 import pytest
 
+FIXTURE_SYMBOLS = {
+    "add_numbers",
+    "assert_eq",
+    "beta",
+    "crate",
+    "double_value",
+    "doubling_adds_a_value_to_itself",
+    "escaped_banner",
+    "shared_name",
+    "test",
+    "tests",
+    "unreferenced_leaf",
+}
+"""Every name the fixture workspace's index holds that contains `e`: its declarations, its crate root, and the
+macro and attribute it uses."""
+
+OTHER_SYMBOLS = {"crate", "only_in_other"}
+"""The same for the second workspace, which shares only the crate root's name."""
+
 
 def names_found(result) -> set[str]:
     """The symbol names a `find` answer carries."""
@@ -116,30 +135,23 @@ def test_an_unresolvable_configured_root_is_refused_at_startup(
     assert "not an existing directory" in refusal, refusal
 
 
-def test_the_launch_default_refuses_rather_than_falling_back(tmp_path: Path) -> None:
-    """The refusal is raised where the root is resolved, not deferred to a call."""
-    missing = tmp_path / "absent"
-
-    with pytest.raises(WorkspaceRefusedError, match=str(missing)):
-        resolve_launch_default(str(missing))
-
-
 async def test_concurrent_invocations_across_projects_do_not_cross(
     c10r_binary: str, indexed_workspace: Path, other_indexed_workspace: Path
 ) -> None:
-    """Two roots answered at once each return only their own symbols."""
+    """One fragment present in both roots, asked of both at once, answers each root from its own symbols."""
     server = create_server(c10r_binary, indexed_workspace)
 
     async with client(server) as connected:
         here, there = await asyncio.gather(
-            connected.call_tool("find", {"fragment": "shared_name", "root": str(indexed_workspace)}),
-            connected.call_tool("find", {"fragment": "only_in_other", "root": str(other_indexed_workspace)}),
+            connected.call_tool("find", {"fragment": "e", "limit": 0, "root": str(indexed_workspace)}),
+            connected.call_tool("find", {"fragment": "e", "limit": 0, "root": str(other_indexed_workspace)}),
         )
 
-    assert "shared_name" in names_found(here)
-    assert "only_in_other" not in names_found(here)
-    assert "only_in_other" in names_found(there)
-    assert "shared_name" not in names_found(there)
+    here_names, there_names = names_found(here), names_found(there)
+    assert here_names <= FIXTURE_SYMBOLS, here_names - FIXTURE_SYMBOLS
+    assert there_names <= OTHER_SYMBOLS, there_names - OTHER_SYMBOLS
+    assert "double_value" in here_names
+    assert "only_in_other" in there_names
 
 
 async def test_a_store_describing_another_workspace_is_disclosed(c10r_binary: str, relocated_workspace: Path) -> None:

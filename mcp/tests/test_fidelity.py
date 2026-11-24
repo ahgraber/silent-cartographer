@@ -143,4 +143,4 @@ async def test_body_content_round_trips_byte_exactly(
         "results"
     ][0]["payload"]["body"]
     assert body == expected
-    assert "\\x1b[31m" in body, body
+    assert "\x1b" in body, "the control byte itself survives, not a textual escape"

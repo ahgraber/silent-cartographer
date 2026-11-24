@@ -10,15 +10,11 @@ from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
-from typing import TYPE_CHECKING
 
-from c10r_mcp.errors import Category
+from c10r_mcp.errors import Category, categorize
 from c10r_mcp.server import create_server
-from conftest import accept_elicitation, build_index, call, init_git_repo, write_fixture_crate
+from conftest import accept_elicitation, call, init_git_repo, run_c10r, write_fixture_crate
 import pytest
-
-if TYPE_CHECKING:
-    from fastmcp import FastMCP
 
 APPLICATION_ID = 0x63313072
 """The stamp `c10r` writes into a store it created, so it recognizes its own."""
@@ -32,6 +28,20 @@ def error_of(result) -> dict:
     return result.structured_content
 
 
+def assert_carries_stderr(result, c10r_binary: str, args: list[str], root: Path) -> None:
+    """The diagnostic and the text content are the standard error of the same command run in a shell."""
+    stderr = run_c10r(c10r_binary, args, root).stderr.decode()
+    assert stderr, "the command wrote no diagnostic to compare against"
+    assert result.structured_content["diagnostic"] == stderr
+    assert [block.text for block in result.content] == [stderr]
+
+
+def test_the_exit_codes_map_to_their_categories() -> None:
+    """Exit 1 is the general failure, and a code outside the taxonomy is its own category."""
+    assert categorize(1) == Category.GENERAL
+    assert categorize(99) == Category.UNKNOWN
+
+
 @pytest.fixture
 def unindexed_workspace(tmp_path: Path) -> Path:
     """A workspace nothing has been built in."""
@@ -43,11 +53,13 @@ async def test_an_absent_index_names_its_recovery(c10r_binary: str, unindexed_wo
     """No store at all is the absent-index category, and it names the rebuild."""
     server = create_server(c10r_binary, unindexed_workspace)
 
-    error = error_of(await call(server, "find", {"fragment": "add"}))
+    result = await call(server, "find", {"fragment": "add"})
+    error = error_of(result)
 
     assert error["category"] == Category.ABSENT_INDEX
     assert error["exit_code"] == 3
     assert "build" in error["diagnostic"], error["diagnostic"]
+    assert_carries_stderr(result, c10r_binary, ["find", "add"], unindexed_workspace)
 
 
 async def test_an_incompatible_store_is_distinct_from_an_absent_index(c10r_binary: str, tmp_path: Path) -> None:
@@ -62,11 +74,13 @@ async def test_an_incompatible_store_is_distinct_from_an_absent_index(c10r_binar
     connection.close()
     server = create_server(c10r_binary, tmp_path)
 
-    error = error_of(await call(server, "find", {"fragment": "add"}))
+    result = await call(server, "find", {"fragment": "add"})
+    error = error_of(result)
 
     assert error["category"] == Category.INCOMPATIBLE_STORE
     assert error["exit_code"] == 4
     assert error["category"] != Category.ABSENT_INDEX
+    assert_carries_stderr(result, c10r_binary, ["find", "add"], tmp_path)
 
 
 async def test_an_unrecognized_store_is_distinct_from_both(c10r_binary: str, tmp_path: Path) -> None:
@@ -77,12 +91,14 @@ async def test_an_unrecognized_store_is_distinct_from_both(c10r_binary: str, tmp
     store.write_bytes(b"this file is not a c10r store")
     server = create_server(c10r_binary, tmp_path)
 
-    error = error_of(await call(server, "find", {"fragment": "add"}))
+    result = await call(server, "find", {"fragment": "add"})
+    error = error_of(result)
 
     assert error["category"] == Category.UNRECOGNIZED_STORE
     assert error["exit_code"] == 6
     assert error["category"] not in {Category.ABSENT_INDEX, Category.INCOMPATIBLE_STORE}
     assert store.read_bytes() == b"this file is not a c10r store"
+    assert_carries_stderr(result, c10r_binary, ["find", "add"], tmp_path)
 
 
 async def test_a_missing_language_indexer_is_distinct_from_every_index_state(
@@ -96,14 +112,13 @@ async def test_a_missing_language_indexer_is_distinct_from_every_index_state(
     monkeypatch.setenv("PATH", str(empty_path))
     server = create_server(c10r_binary, tmp_path)
 
-    error = error_of(
-        await call(
-            server,
-            "build",
-            {"acknowledge": True},
-            elicitation_handler=accept_elicitation,
-        )
+    result = await call(
+        server,
+        "build",
+        {"acknowledge": True},
+        elicitation_handler=accept_elicitation,
     )
+    error = error_of(result)
 
     assert error["category"] == Category.INDEXER_OR_SETUP
     assert error["exit_code"] == 5
@@ -112,19 +127,21 @@ async def test_a_missing_language_indexer_is_distinct_from_every_index_state(
         Category.INCOMPATIBLE_STORE,
         Category.UNRECOGNIZED_STORE,
     }
+    assert_carries_stderr(result, c10r_binary, ["build"], tmp_path)
 
 
-async def test_a_typed_empty_answer_is_not_an_error(
-    c10r_binary: str, tmp_path_factory: pytest.TempPathFactory
+async def test_a_build_with_no_backend_to_choose_fails_as_the_general_category(
+    c10r_binary: str, tmp_path: Path
 ) -> None:
-    """A query resolving to no instances of its relation succeeds."""
-    root = tmp_path_factory.mktemp("empty-relation")
-    write_fixture_crate(root)
-    init_git_repo(root)
-    build_index(c10r_binary, root)
-    server: FastMCP = create_server(c10r_binary, root)
+    """A build that cannot choose a backend exits 1, which reaches the caller as the general category."""
+    write_fixture_crate(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "both"\nversion = "0"\n')
+    init_git_repo(tmp_path)
+    server = create_server(c10r_binary, tmp_path)
 
-    result = await call(server, "trace", {"reference": "unreferenced_leaf", "relation": "implementers"})
+    result = await call(server, "build", {"acknowledge": True}, elicitation_handler=accept_elicitation)
+    error = error_of(result)
 
-    assert not result.is_error, result.content
-    assert result.structured_content["outcome"]["outcome"] == "empty"
+    assert error["category"] == Category.GENERAL
+    assert error["exit_code"] == 1
+    assert_carries_stderr(result, c10r_binary, ["build"], tmp_path)
