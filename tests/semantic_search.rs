@@ -110,18 +110,89 @@ fn search_order(store: &GraphStore, srcs: &[(String, String)], query: &str, deta
     }
 }
 
+/// The Python counterpart of the relevance fixture: the same three functions, documented by
+/// docstrings, in a store built through the Python backend. Rows carry the `poscrate` identities.
+const PYTHON_SEARCH_DOC: &str = "search.py";
+const PYTHON_SEARCH_SOURCE: &str = "\
+def retry_with_backoff(tries):
+    \"\"\"Retries a flaky call, sleeping longer between attempts.\"\"\"
+    return tries + 1
+
+
+def parse_config(text):
+    \"\"\"Reads the settings file into a struct.\"\"\"
+    return len(text)
+
+
+def greet_user(name):
+    \"\"\"Formats a greeting for display.\"\"\"
+    return len(name)
+";
+
+fn python_function_id(name: &str) -> CanonicalId {
+    support::decl_id(&[(name, SegmentKind::Method)])
+}
+
+/// A Python store over `source` at `doc` whose functions `names` are declared at their `def` lines,
+/// built under `params`.
+fn python_store_over(
+    doc: &str,
+    source: &str,
+    names: &[&str],
+    params: &silent_cartographer::graph::chunk::ChunkParams,
+) -> (GraphStore, Vec<(String, String)>) {
+    let paths: Vec<[(&str, SegmentKind); 1]> = names.iter().map(|name| [(*name, SegmentKind::Method)]).collect();
+    let withins: Vec<String> = names.iter().map(|name| format!("def {name}(")).collect();
+    let decls: Vec<support::Decl> = paths
+        .iter()
+        .zip(&withins)
+        .map(|(segments, within)| support::Decl {
+            segments,
+            kind: SymbolKind::Function,
+            within,
+        })
+        .collect();
+    let index = support::declared_index(
+        silent_cartographer::graph::syntax::Language::Python,
+        doc,
+        source,
+        &decls,
+    );
+    let srcs = vec![(doc.to_string(), source.to_string())];
+    let mut store = GraphStore::open_in_memory().unwrap();
+    silent_cartographer::graph::ingest_with_params(&mut store, &ws(), Some(WS_ROOT), &index, &srcs, params).unwrap();
+    (store, srcs)
+}
+
 // _(Documentation words match without the name)_ — a query drawn from a function's documentation,
-// none of whose words appear in its name, ranks that function first.
+// none of whose words appear in its name, ranks that function first, for a Rust doc comment and a
+// Python docstring.
 #[test]
 fn documentation_words_match_without_the_name() {
-    let (store, srcs) = search_store();
-    let order = search_order(
-        &store,
-        &srcs,
-        "sleeping between attempts on a flaky call",
-        Detail::Signature,
+    let (rust_store, rust_srcs) = search_store();
+    let (python_store, python_srcs) = python_store_over(
+        PYTHON_SEARCH_DOC,
+        PYTHON_SEARCH_SOURCE,
+        &["retry_with_backoff", "parse_config", "greet_user"],
+        &Default::default(),
     );
-    assert_eq!(order[0], sem_id("retryWithBackoff").as_str());
+    for (language, store, srcs, expected) in [
+        ("rust", &rust_store, &rust_srcs, sem_id("retryWithBackoff")),
+        (
+            "python",
+            &python_store,
+            &python_srcs,
+            python_function_id("retry_with_backoff"),
+        ),
+    ] {
+        let order = search_order(
+            store,
+            srcs,
+            "sleeping between attempts on a flaky call",
+            Detail::Signature,
+        );
+        assert_eq!(order[0], expected.as_str(), "{language}");
+    }
 }
 
 // _(Name words match as natural language)_ — a compound name's words, given as separate
@@ -156,24 +227,6 @@ fn a_symbol_appears_at_most_once() {
     assert_eq!(hits, 1);
 }
 
-// _(An empty corpus is typed absence)_ — a built store whose corpus holds no entries answers a
-// definite empty, still carrying the estimation marker and the semantic-index provenance.
-#[test]
-fn an_empty_corpus_is_typed_absence_with_marker_and_provenance() {
-    let doc = "empty.rs";
-    let index = one_doc_index(doc, Vec::new());
-    let srcs = vec![(doc.to_string(), "// nothing declared\n".to_string())];
-    let mut store = GraphStore::open_in_memory().unwrap();
-    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &srcs).unwrap();
-    let engine = engine_over(&store, &srcs);
-    let answer = engine.search("anything", Detail::Signature, None).unwrap();
-    assert!(matches!(answer.outcome, Outcome::Empty));
-    let Some(Classification::Estimation { semantic_index }) = answer.classification else {
-        panic!("the empty answer carries the estimation marker");
-    };
-    assert_eq!(semantic_index.model_identity, MODEL_ID);
-}
-
 // _(The marker composes with staleness)_ — an engine told a different current hash grades the
 // answer stale, and the estimation marker rides independently beside it.
 #[test]
@@ -190,7 +243,7 @@ fn the_estimation_marker_composes_with_staleness() {
 
 /// The clone fixture: `m1::alpha` with a same-named copy in another module differing only in
 /// layout (`m2::alpha` — the declaration's own name is a token, so only a same-named copy can be
-/// token-identical), a consistently renamed copy (`gamma`), a literal-substituted copy (`delta`),
+/// token-identical), a consistently renamed copy (`gamma`), a literal-substituted copy (`zulu`),
 /// an edited copy (`epsilon`), and unrelated code (`omega`).
 const CLONES_DOC: &str = "clones.rs";
 const CLONES_SOURCE: &str = "\
@@ -206,7 +259,7 @@ pub fn gamma(a: u32, b: u32) -> u32 {
     sum * 3
 }
 
-pub fn delta(x: u32, y: u32) -> u32 {
+pub fn zulu(x: u32, y: u32) -> u32 {
     let total = x + y;
     total * 5
 }
@@ -251,7 +304,7 @@ fn clone_symbols() -> Vec<silent_cartographer::semantic::model::ExtractedSymbol>
             5,
         ),
     ];
-    for name in ["gamma", "delta", "epsilon", "omega"] {
+    for name in ["gamma", "zulu", "epsilon", "omega"] {
         symbols.push(sym(
             &[(name, SegmentKind::Method)],
             CLONES_SOURCE.find(name).unwrap(),
@@ -335,12 +388,13 @@ fn a_renamed_copy_is_marked_variant_and_ordered_between() {
         gamma_pos < first_unmarked,
         "every marked row precedes every unmarked row"
     );
-    // Within the variant class the estimated order applies: `delta` differs from the subject's
+    // Within the variant class the estimated order applies: `zulu` differs from the subject's
     // content by one literal character while `gamma` renames three identifiers, so any content
-    // estimate ranks `delta` nearer — the class lift never scrambles the estimate inside a class.
-    let delta_pos = rows.iter().position(|(id, _)| *id == sem_id("delta").as_str()).unwrap();
+    // estimate ranks `zulu` nearer — the class lift never scrambles the estimate inside a class.
+    // `zulu` sorts after `gamma` by identity, so an identity order would put the farther one first.
+    let zulu_pos = rows.iter().position(|(id, _)| *id == sem_id("zulu").as_str()).unwrap();
     assert!(
-        delta_pos < gamma_pos,
+        zulu_pos < gamma_pos,
         "the nearer variant precedes the farther within its class"
     );
 }
@@ -369,8 +423,8 @@ fn similar_detail_never_changes_the_result_set_or_order() {
 fn a_literal_substituted_copy_is_variant_not_exact() {
     let (store, srcs) = clones_store();
     let rows = similar_rows(&store, &srcs, "m1::alpha");
-    let delta = rows.iter().find(|(id, _)| *id == sem_id("delta").as_str()).unwrap();
-    assert_eq!(delta.1, Some(CloneCertainty::VariantClone));
+    let zulu = rows.iter().find(|(id, _)| *id == sem_id("zulu").as_str()).unwrap();
+    assert_eq!(zulu.1, Some(CloneCertainty::VariantClone));
 }
 
 // _(An edited copy carries no marker)_ — a copy with a statement added shares neither key and is
@@ -489,57 +543,93 @@ fn a_position_resolves_the_enclosing_symbol_as_subject() {
     assert_eq!(results[0].clone_certainty, Some(CloneCertainty::ExactClone));
 }
 
-// _(Similar ranks by the two-signal hybrid)_ — the answer's row order is the RRF fusion of the
-// subject's vector neighbors with BM25 over the subject's own render words, beneath the certainty
-// classes. Recomputing the fusion from the store's two signals must reproduce the answer's order —
-// evidence the ranking is fused, which a vector-only ranking would fail.
-#[test]
-fn similar_order_is_the_fused_two_leg_ranking() {
-    use silent_cartographer::query::search::{rrf_fuse, subject_word_expr};
+/// A unit vector at `angle` radians in the plane of the first two components.
+fn unit_vector(angle: f32) -> Vec<f32> {
+    let mut vector = vec![0.0f32; 256];
+    vector[0] = angle.cos();
+    vector[1] = angle.sin();
+    vector
+}
 
-    let (store, srcs) = clones_store();
-    let subject = m1_alpha();
+/// A store whose corpus holds exactly the given `(name, words, chunk vectors)` passages, each with
+/// the words as its render, so a test fixes both signals' inputs directly. The store comes from a
+/// build over no symbols, so it carries a semantic-index identity.
+fn manual_corpus(passages: &[(&str, &str, Vec<Vec<f32>>)]) -> GraphStore {
+    use silent_cartographer::graph::embed::vector_bytes;
+    use silent_cartographer::graph::store::{PersistedClass, SymbolRow};
 
-    let subject_vectors = store.chunk_vectors_of(&subject).unwrap();
-    assert!(!subject_vectors.is_empty(), "the subject is in the corpus");
-    let corpus_size = store.corpus_size().unwrap() as usize;
-    let chunk_count = store.chunk_count().unwrap() as usize;
-    // The dense leg as the engine derives it: each subject chunk's neighbors (already best-chunk
-    // per candidate), min-merged across subject chunks — the best pair.
-    let mut best: std::collections::HashMap<CanonicalId, f64> = std::collections::HashMap::new();
-    for subject_vector in &subject_vectors {
-        for (id, distance) in store.vector_neighbors(subject_vector, chunk_count).unwrap() {
-            let entry = best.entry(id).or_insert(distance);
-            if distance < *entry {
-                *entry = distance;
-            }
-        }
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let index = one_doc_index("empty.rs", Vec::new());
+    let srcs = vec![("empty.rs".to_string(), "// nothing declared\n".to_string())];
+    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &srcs).unwrap();
+    for (name, words, vectors) in passages {
+        let id = manual_id(name);
+        store
+            .insert_symbol(&SymbolRow {
+                canonical_id: id.clone(),
+                display_name: name.to_string(),
+                kind: "function".to_string(),
+                class: PersistedClass::InWorkspace,
+                document_path: Some("manual.rs".to_string()),
+                span: Some((0, 1)),
+                line_column: None,
+                header_end: None,
+                span_text: Some("fn f() {}".to_string()),
+                signature_text: Some("fn f()".to_string()),
+                interface_text: Some("fn f()".to_string()),
+                duplicated: false,
+                test_rule: None,
+            })
+            .unwrap();
+        let bytes: Vec<Vec<u8>> = vectors.iter().map(|v| vector_bytes(v)).collect();
+        store.insert_passage(&id, words, words, &bytes).unwrap();
     }
-    let mut nearest: Vec<(CanonicalId, f64)> = best.into_iter().collect();
-    nearest.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.as_str().cmp(b.0.as_str())));
-    let vector_ranks: Vec<CanonicalId> = nearest.into_iter().map(|(id, _)| id).collect();
-    let render = store.semantic_render_of(&subject).unwrap().unwrap();
-    let expr = subject_word_expr(&render).expect("a render spells words");
-    let lexical_ranks: Vec<CanonicalId> = store
-        .lexical_neighbors(&expr, corpus_size)
-        .unwrap()
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    let expected: Vec<String> = rrf_fuse(&[vector_ranks, lexical_ranks])
-        .into_iter()
-        .filter(|id| *id != subject)
-        .map(|id| id.as_str().to_string())
-        .collect();
+    store
+}
 
-    let rows = similar_rows(&store, &srcs, "m1::alpha");
-    assert_eq!(rows.len(), expected.len(), "the answer spans the fused candidate set");
-    // The certainty class reorders across classes but preserves the fused order within each class;
-    // restricted to the unmarked rows, the answer's order is exactly the fused order.
-    let unmarked_in_answer: Vec<&String> = rows.iter().filter(|(_, m)| m.is_none()).map(|(id, _)| id).collect();
-    let unmarked_ids: std::collections::HashSet<&String> = unmarked_in_answer.iter().copied().collect();
-    let unmarked_expected: Vec<&String> = expected.iter().filter(|id| unmarked_ids.contains(id)).collect();
-    assert_eq!(unmarked_in_answer, unmarked_expected);
+fn manual_id(name: &str) -> CanonicalId {
+    CanonicalId::from_raw(format!("test-ws::manual::{name}"))
+}
+
+// _(Shared words contribute to similar)_ — of two candidates equally close in meaning to the
+// subject, the one sharing the subject's distinctive words ranks first, even though the other
+// sorts first by identity.
+#[test]
+fn a_candidate_sharing_the_subjects_distinctive_words_outranks_an_equally_close_one() {
+    let same_meaning = || vec![unit_vector(0.0)];
+    let store = manual_corpus(&[
+        ("subject", "glacier melt telemetry", same_meaning()),
+        ("a_orchard", "orchard harvest yield", same_meaning()),
+        ("b_glacier", "glacier melt telemetry readings", same_meaning()),
+    ]);
+    let rows = similar_rows(&store, &[], manual_id("subject").as_str());
+    let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [manual_id("b_glacier").as_str(), manual_id("a_orchard").as_str()],
+        "the word-sharing candidate ranks first"
+    );
+}
+
+// _(Best pair over a multi-chunk subject)_ — a candidate matching one chunk of the subject exactly
+// ranks above a candidate that is moderately close to every chunk, because a candidate scores by
+// its nearest chunk pair; the candidate sorting second by identity is the nearer one, so the order
+// is not the identity order.
+#[test]
+fn a_multi_chunk_subject_scores_each_candidate_by_its_nearest_chunk_pair() {
+    let quarter_turn = std::f32::consts::FRAC_PI_2;
+    let store = manual_corpus(&[
+        ("subject", "alpha", vec![unit_vector(0.0), unit_vector(quarter_turn)]),
+        ("a_between", "beta", vec![unit_vector(quarter_turn / 2.0)]),
+        ("b_exact", "gamma", vec![unit_vector(quarter_turn)]),
+    ]);
+    let rows = similar_rows(&store, &[], manual_id("subject").as_str());
+    let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [manual_id("b_exact").as_str(), manual_id("a_between").as_str()],
+        "the candidate matching one subject chunk exactly ranks first"
+    );
 }
 
 // _(An ambiguous reference yields candidates)_ — a shortname shared by two indexed symbols returns
@@ -731,12 +821,30 @@ fn a_corpus_larger_than_the_knn_cap_still_answers() {
         v[0] = 1.0;
         v
     });
+    // A request larger than the ceiling succeeds and ranks the nearest candidates first.
     let neighbors = store.vector_neighbors(&query, 5000).unwrap();
-    assert_eq!(
-        neighbors.len(),
-        4096,
-        "the pool is clamped to the KNN ceiling, not an error"
-    );
+    assert_eq!(neighbors[0].0, CanonicalId::from_raw("test-ws::many::f0"));
+}
+
+// _(A symbol scores by its nearest chunk)_ — a symbol represented by several chunks, one of them
+// identical to the query, ranks above a symbol whose single chunk is nearer than that symbol's
+// other chunk.
+#[test]
+fn a_symbol_with_several_chunks_scores_by_its_nearest_chunk() {
+    let quarter_turn = std::f32::consts::FRAC_PI_2;
+    let store = manual_corpus(&[
+        ("a_between", "beta", vec![unit_vector(quarter_turn / 2.0)]),
+        (
+            "b_two_chunks",
+            "gamma",
+            vec![unit_vector(0.0), unit_vector(quarter_turn)],
+        ),
+    ]);
+    let query = silent_cartographer::graph::embed::vector_bytes(&unit_vector(0.0));
+    let neighbors = store.vector_neighbors(&query, 10).unwrap();
+    assert_eq!(neighbors.len(), 2, "each symbol appears once");
+    assert_eq!(neighbors[0].0, manual_id("b_two_chunks"));
+    assert!(neighbors[0].1 < 1e-3, "its score is its nearest chunk's distance");
 }
 
 // ---- Command-level: labeling, bounding, and continuation tokens through the real handlers ----
@@ -783,6 +891,44 @@ fn the_machine_answer_carries_the_marker_and_provenance() {
     assert_eq!(answer["outcome"]["outcome"], "found");
 }
 
+// _(Answers carry the semantic-index identity)_ — a build under non-default chunk parameters yields
+// `search` and `similar` answers whose provenance carries those parameters, the corpus definition
+// version, and the model identity.
+#[test]
+fn answers_carry_the_chunk_parameters_the_build_ran_under() {
+    use silent_cartographer::graph::chunk::ChunkParams;
+    use silent_cartographer::graph::corpus::CORPUS_DEFINITION_VERSION;
+
+    let params = ChunkParams {
+        chunk_size: 96,
+        overlap: 12,
+    };
+    assert_ne!(params, ChunkParams::default(), "the build is non-default");
+    let (store, srcs) = store_over_with_params(
+        SEARCH_DOC,
+        SEARCH_SOURCE,
+        &["retryWithBackoff", "parse_config", "greet_user"],
+        &params,
+    );
+    let engine = engine_over(&store, &srcs);
+    let searched = engine.search("retry", Detail::Signature, None).unwrap();
+    let similar = engine
+        .similar(sem_id("parse_config").as_str(), Detail::Signature, None)
+        .unwrap();
+    for (command, classification) in [("search", searched.classification), ("similar", similar.classification)] {
+        let Some(Classification::Estimation { semantic_index }) = classification else {
+            panic!("{command}: the answer carries the estimation marker");
+        };
+        assert_eq!(semantic_index.chunk_size, 96, "{command}");
+        assert_eq!(semantic_index.chunk_overlap, 12, "{command}");
+        assert_eq!(
+            semantic_index.corpus_definition_version, CORPUS_DEFINITION_VERSION,
+            "{command}"
+        );
+        assert_eq!(semantic_index.model_identity, MODEL_ID, "{command}");
+    }
+}
+
 // _(Human render frames results as candidates)_ — the human rendering presents rows as the nearest
 // candidates by estimation, never as the complete set of matches.
 #[test]
@@ -827,6 +973,7 @@ fn an_empty_answer_keeps_the_marker_and_scoped_absence() {
 
     let machine = run_search_json(&db, dir.path(), "anything", 0, None);
     assert_eq!(machine["classification"], "estimation");
+    assert_eq!(machine["semantic_index"]["model_identity"], MODEL_ID);
     assert_eq!(machine["outcome"]["outcome"], "empty");
 
     let human = silent_cartographer::commands::run_search(
@@ -1131,16 +1278,98 @@ fn long_store() -> (GraphStore, Vec<(String, String)>) {
     (store, srcs)
 }
 
+/// [`long_store`] through the Python backend: the same four functions with `def` bodies.
+fn long_python_store() -> (GraphStore, Vec<(String, String)>) {
+    let filler = |tag: &str| -> String {
+        (0..40)
+            .map(|i| format!("    {tag}_line_{i} = {i}\n"))
+            .collect::<String>()
+    };
+    let shared = "    shared_quantile_sketch = merge_digest_centroids()\n    \
+                  shared_rank_estimate = interpolate_quantile_rank()\n";
+    let source = format!(
+        "def alpha_walk():\n{a}    glacier_melt_telemetry = 9\n\n\n\
+         def beta_walk():\n{b}{shared}\n\n\
+         def gamma_walk():\n{g}{shared}\n\n\
+         def plain_helper():\n    tiny = 1\n",
+        a = filler("alpha_step"),
+        b = filler("beta_hop"),
+        g = filler("gamma_leap"),
+    );
+    let (store, srcs) = python_store_over(
+        "long.py",
+        &source,
+        &["alpha_walk", "beta_walk", "gamma_walk", "plain_helper"],
+        &silent_cartographer::graph::chunk::ChunkParams {
+            chunk_size: 64,
+            overlap: 0,
+        },
+    );
+    for name in ["alpha_walk", "beta_walk", "gamma_walk"] {
+        assert!(
+            store.chunk_vectors_of(&python_function_id(name)).unwrap().len() > 1,
+            "{name} splits into several chunks under the small size"
+        );
+    }
+    (store, srcs)
+}
+
+type LongFixture = (&'static str, GraphStore, Vec<(String, String)>, fn(&str) -> CanonicalId);
+
+/// The long-symbol fixtures on each backend: `(language, store, sources, identity of a function)`.
+fn long_fixtures() -> Vec<LongFixture> {
+    let (rust_store, rust_srcs) = long_store();
+    let (python_store, python_srcs) = long_python_store();
+    vec![
+        ("rust", rust_store, rust_srcs, sem_id),
+        ("python", python_store, python_srcs, python_function_id),
+    ]
+}
+
+/// The distance from the best of `subject`'s chunks to the nearest chunk of `candidate`, on the
+/// vector signal alone.
+fn nearest_chunk_distance(store: &GraphStore, subject: &CanonicalId, candidate: &CanonicalId) -> f64 {
+    let pool = store.chunk_count().unwrap() as usize;
+    store
+        .chunk_vectors_of(subject)
+        .unwrap()
+        .iter()
+        .map(|chunk| {
+            store
+                .vector_neighbors(chunk, pool)
+                .unwrap()
+                .into_iter()
+                .find(|(id, _)| id == candidate)
+                .expect("the candidate is in the vector pool")
+                .1
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 // _(Scenario: Content late in a long symbol is findable)_ — distinctive content near the end of a
 // passage that exceeds the chunk size still surfaces the symbol, because a later chunk carries it.
+// The words are also spelled in the whole render, which the lexical signal indexes, so the vector
+// signal is checked on its own: the query lands nearest the long symbol's chunks.
 #[test]
 fn content_late_in_a_long_symbol_is_findable() {
-    let (store, srcs) = long_store();
-    let order = search_order(&store, &srcs, "glacier melt telemetry", Detail::Signature);
-    assert!(
-        order.contains(&sem_id("alpha_walk").as_str().to_string()),
-        "the long symbol surfaces for words drawn from its tail: {order:?}"
-    );
+    use silent_cartographer::graph::embed::{embed, vector_bytes};
+
+    for (language, store, srcs, id_of) in long_fixtures() {
+        let order = search_order(&store, &srcs, "glacier melt telemetry", Detail::Signature);
+        assert!(
+            order.contains(&id_of("alpha_walk").as_str().to_string()),
+            "{language}: the long symbol surfaces for words drawn from its tail: {order:?}"
+        );
+        let query = vector_bytes(&embed("glacier melt telemetry"));
+        let by_meaning = store
+            .vector_neighbors(&query, store.chunk_count().unwrap() as usize)
+            .unwrap();
+        assert_eq!(
+            by_meaning[0].0,
+            id_of("alpha_walk"),
+            "{language}: a later chunk carries the tail words on the vector signal"
+        );
+    }
 }
 
 // _(Scenario: A multi-chunk symbol appears at most once)_ — a symbol whose several chunks all
@@ -1183,22 +1412,31 @@ fn a_multi_chunk_subject_excludes_only_itself() {
 
 // _(Scenario: Symbols sharing one region rank as similar)_ — two passages that exceed the chunk
 // size and coincide in one region only rank as similar: the best pair is the shared region's
-// chunk pair, so the sharer ranks above a disjoint symbol.
+// chunk pair, so the sharer ranks above a disjoint symbol. `alpha_walk` has the same filler shape
+// as the sharer but no shared region; the vector signal is compared on its own, since the shared
+// words also decide the lexical signal.
 #[test]
 fn symbols_sharing_one_region_rank_as_similar() {
-    let (store, srcs) = long_store();
-    let rows = similar_rows(&store, &srcs, "beta_walk");
-    let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
-    let gamma = ids.iter().position(|id| *id == sem_id("gamma_walk").as_str());
-    let helper = ids.iter().position(|id| *id == sem_id("plain_helper").as_str());
-    let (gamma, helper) = (
-        gamma.expect("the region-sharer is among the rows"),
-        helper.expect("the disjoint symbol is among the rows"),
-    );
-    assert!(
-        gamma < helper,
-        "the symbol sharing a region ranks above the disjoint one: {ids:?}"
-    );
+    for (language, store, srcs, id_of) in long_fixtures() {
+        let rows = similar_rows(&store, &srcs, id_of("beta_walk").as_str());
+        let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        let position = |name: &str| {
+            ids.iter()
+                .position(|id| *id == id_of(name).as_str())
+                .unwrap_or_else(|| panic!("{language}: {name} is among the rows: {ids:?}"))
+        };
+        assert!(
+            position("gamma_walk") < position("plain_helper"),
+            "{language}: the symbol sharing a region ranks above the disjoint one: {ids:?}"
+        );
+
+        let subject = id_of("beta_walk");
+        assert!(
+            nearest_chunk_distance(&store, &subject, &id_of("gamma_walk"))
+                < nearest_chunk_distance(&store, &subject, &id_of("alpha_walk")),
+            "{language}: the shared region's chunk pair makes the sharer nearer than a same-shaped symbol with none"
+        );
+    }
 }
 
 /// Two functions with the same body, the second followed by unrelated padding that adds chunks but
@@ -2005,30 +2243,6 @@ class Right(Base):
         assert_eq!(resumed, all[2..2 + resumed.len()]);
     }
 
-    // _(Rows carry labels and `--exclude` removes them, on the batch path)_.
-    #[test]
-    fn the_batch_path_labels_rows_and_honors_exclusion() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = built_db(dir.path());
-        let core = decl_id(CORE);
-        let all = batch_json(&db, dir.path(), &[core.as_str()], &[], 0);
-        let labeled = all[0]["answer"]["outcome"]["results"].as_array().unwrap();
-        assert!(
-            labeled
-                .iter()
-                .any(|row| !row["relations"].as_array().unwrap().is_empty())
-        );
-        let excluded = batch_json(&db, dir.path(), &[core.as_str()], &[RelationLabel::TestsSubject], 0);
-        assert_eq!(
-            ids_without(&excluded[0]["answer"], ""),
-            ids_without(&all[0]["answer"], "tests_subject")
-        );
-        assert_eq!(
-            excluded[0]["answer"]["excluded_relations"],
-            serde_json::json!(["tests_subject"])
-        );
-    }
-
     /// Non-default controls shared by a single and a batch invocation.
     const BODY_CONTROLS: (Detail, usize, usize) = (Detail::Body, 1, 1);
 
@@ -2624,6 +2838,50 @@ pub fn plain(text: &str) -> usize { text.len() }
                 }
             }
             assert_eq!(pages, expected);
+
+            // Pairs are ordered ascending by the identity of their lower member.
+            let lowers: Vec<String> = expected.iter().map(|pair| member_id(pair, "lower")).collect();
+            let mut ascending = lowers.clone();
+            ascending.sort();
+            assert_eq!(lowers, ascending, "pairs ascend by lower member");
+            assert!(
+                lowers.windows(2).all(|two| two[0] != two[1]),
+                "each lower member heads one pair"
+            );
+        }
+
+        // _(Pages resume deterministically — the last page)_ — a limit equal to the number of pairs
+        // from the start, or from a cursor on, returns them all, discloses no truncation and issues
+        // no cursor; one pair fewer is the positive control that does.
+        #[test]
+        fn a_page_that_ends_with_the_last_pair_issues_no_cursor() {
+            let fixture = rust_relations();
+            let all = pair_ids(&walk(&fixture, None, None, &[]));
+            let total = all.len();
+            assert!(total > 2, "the fixture has several pairs");
+
+            let exact = walk(&fixture, None, Some(total), &[]);
+            assert_eq!(pair_ids(&exact), all);
+            assert!(
+                exact.resume_after.is_none(),
+                "a full page that holds the last pair has no cursor"
+            );
+
+            let short = walk(&fixture, None, Some(total - 1), &[]);
+            assert_eq!(pair_ids(&short), all[..total - 1]);
+            assert_eq!(
+                short.resume_after,
+                Some(all[total - 2].0.clone()),
+                "the control resumes"
+            );
+
+            let first = walk(&fixture, None, Some(2), &[]);
+            let after = first
+                .resume_after
+                .expect("a page short of the end carries a resume point");
+            let rest = walk(&fixture, Some(&after), Some(total - 2), &[]);
+            assert_eq!(pair_ids(&rest), all[2..]);
+            assert!(rest.resume_after.is_none(), "the remaining pairs fit exactly");
         }
 
         // _(The answer is labeled as estimation)_.

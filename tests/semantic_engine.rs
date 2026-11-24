@@ -5,13 +5,15 @@ mod support;
 
 use std::path::Path;
 
-use silent_cartographer::identity::{Descriptor, DescriptorSegment, SegmentKind};
+use silent_cartographer::graph::store::GraphStore;
+use silent_cartographer::identity::Descriptor;
 use silent_cartographer::semantic::conformance;
 use silent_cartographer::semantic::fixture::FixtureEngine;
 use silent_cartographer::semantic::model::{
     AnalyzerProvenance, ExtractedIndex, ExtractedOccurrence, ExtractedSymbol, OccurrenceRole, OccurrenceRole::*,
     PositionEncoding, SourceDocument, SourceRange, SymbolClass, SymbolKind,
 };
+use silent_cartographer::semantic::rust_adapter::RustAdapter;
 use silent_cartographer::semantic::{Capabilities, SemanticEngine};
 
 // _(Mandatory extraction contract)_ — the conformance suite passes a conformant backend.
@@ -62,23 +64,103 @@ fn non_conformant_backend_is_rejected() {
     );
 }
 
-// _(Mandatory extraction contract)_ — an unavailable backend is non-conformant, not usable.
+// _(Mandatory extraction contract)_ — each clause of the contract is violated by an index broken in
+// exactly that one way, and the report names that clause and no other; a backend that cannot analyze
+// is non-conformant under its own clause.
 #[test]
-fn unavailable_backend_is_non_conformant() {
-    let engine = FixtureEngine::failing(support::provenance(), "tool not installed");
-    let report = conformance::run(&engine, Path::new("."));
-    assert!(!report.is_conformant());
+fn each_contract_clause_is_enforced() {
+    type Breakage = fn(&mut ExtractedIndex);
+    let broken: [(&str, Breakage); 9] = [
+        ("provenance-present", |index| index.provenance.analyzer_name.clear()),
+        ("provenance-present", |index| index.provenance.analyzer_version.clear()),
+        ("resolved-descriptor", |index| index.symbols[0].descriptor = None),
+        ("descriptor-terminal-name", |index| {
+            index.symbols[0].descriptor = Some(Descriptor::new("mycrate", Vec::new()));
+        }),
+        ("range-mappable", |index| {
+            index.symbols[1].occurrences[0].document_path = "undeclared.rs".to_string();
+        }),
+        ("range-well-formed", |index| {
+            index.symbols[1].occurrences[0].range = SourceRange::new(1, 5, 1, 2);
+        }),
+        ("role-definition", |index| {
+            index
+                .symbols
+                .iter_mut()
+                .flat_map(|s| &mut s.occurrences)
+                .for_each(|o| o.role = Reference);
+        }),
+        ("role-reference", |index| {
+            index
+                .symbols
+                .iter_mut()
+                .flat_map(|s| &mut s.occurrences)
+                .for_each(|o| o.role = Definition);
+        }),
+        ("range-well-formed", |index| {
+            index
+                .local_occurrence_ranges
+                .insert(support::DOC.to_string(), vec![SourceRange::new(2, 0, 1, 0)]);
+        }),
+    ];
+
+    let clauses = |index: &ExtractedIndex| -> Vec<&'static str> {
+        conformance::check_index(index)
+            .violations()
+            .iter()
+            .map(|v| v.clause)
+            .collect()
+    };
+    assert!(
+        clauses(&support::fixture_index()).is_empty(),
+        "the unbroken fixture index is the control"
+    );
+    for (clause, breakage) in broken {
+        let mut index = support::fixture_index();
+        breakage(&mut index);
+        assert_eq!(clauses(&index), [clause], "one breakage of the {clause} clause");
+    }
+
+    let unavailable = FixtureEngine::failing(support::provenance(), "tool not installed");
+    let report = conformance::run(&unavailable, Path::new("."));
+    let violations = report.violations();
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].clause, "analyze-succeeds");
+    assert!(violations[0].detail.contains("tool not installed"), "{violations:?}");
 }
 
-// _(Backend provenance reporting)_ — an ingested index records the analyzer name and version.
+// _(Backend provenance reporting)_ — an ingested index records the analyzer name and version, and
+// they are retrievable from the store as the provenance of that index.
 #[test]
-fn index_records_analyzer_provenance() {
-    let engine = FixtureEngine::new(support::fixture_index());
-    let index = engine.analyze(Path::new(".")).unwrap();
-    let expected: AnalyzerProvenance = support::provenance();
-    assert_eq!(index.provenance, expected);
-    assert_eq!(index.provenance.analyzer_name, "rust-analyzer");
-    assert!(!index.provenance.analyzer_version.is_empty());
+fn ingested_index_provenance_is_retrievable() {
+    let mut store = GraphStore::open_in_memory().unwrap();
+    silent_cartographer::graph::ingest(
+        &mut store,
+        &support::ws(),
+        Some("/test-ws"),
+        &support::fixture_index(),
+        &support::sources(),
+    )
+    .unwrap();
+    let recorded = store.read_metadata().unwrap().expect("a build records its metadata");
+    assert_eq!(recorded.provenance.analyzer_name, "rust-analyzer");
+    assert_eq!(recorded.provenance.analyzer_version, "1.85.0");
+}
+
+// _(Backend provenance reporting)_ — the Rust adapter reports the analyzer's own `--version` answer
+// as the version of the indexes it produces.
+#[test]
+fn rust_adapter_reports_the_analyzer_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let stub = support::write_indexing_stub(dir.path(), "rust-analyzer-stub", "7.3.1");
+    let adapter = RustAdapter::new(stub.to_str().unwrap()).expect("the stub answers --version");
+    assert_eq!(
+        adapter.provenance(),
+        AnalyzerProvenance {
+            analyzer_name: "rust-analyzer".to_string(),
+            analyzer_version: "7.3.1".to_string(),
+        }
+    );
 }
 
 // _(Optional capabilities are queryable)_ — a backend declaring enclosure is reported as supplying
@@ -117,89 +199,6 @@ fn live_updates_capability_is_queryable() {
         !batch.capabilities().live_updates(),
         "undeclared live-updates is explicit absence"
     );
-}
-
-// _(Same-descriptor definitions extracted as distinct symbols)_ — a backend that merges two
-// definitions under one descriptor has them split when its output is taken through the backend
-// contract (`analyze`), not only when `normalize` is called directly: the port-boundary wiring
-// carries the contract for every backend. The fixture backend stands in for any SCIP adapter here.
-#[test]
-fn merged_twins_are_split_through_the_backend_contract() {
-    let descriptor = Descriptor::new("c", vec![DescriptorSegment::new("Widget", SegmentKind::Type)]);
-    let occ = |path: &str, line: u32, role: OccurrenceRole| ExtractedOccurrence {
-        document_path: path.to_string(),
-        range: SourceRange::new(line, 0, line, 1),
-        role,
-    };
-    // One symbol carrying two definitions (the merged shape a raw adapter produces) plus a reference.
-    let merged = ExtractedIndex {
-        provenance: support::provenance(),
-        documents: vec![
-            SourceDocument {
-                path: "a.rs".to_string(),
-                encoding: PositionEncoding::Utf8,
-            },
-            SourceDocument {
-                path: "b.rs".to_string(),
-                encoding: PositionEncoding::Utf8,
-            },
-        ],
-        symbols: vec![ExtractedSymbol {
-            descriptor: Some(descriptor.clone()),
-            kind: SymbolKind::Type,
-            class: SymbolClass::InWorkspace,
-            occurrences: vec![
-                occ("a.rs", 0, Definition),
-                occ("b.rs", 0, Definition),
-                occ("a.rs", 1, Reference),
-            ],
-        }],
-        duplicate_groups: Vec::new(),
-        targets: Default::default(),
-        environment: None,
-        local_occurrence_ranges: Default::default(),
-    };
-
-    // Take the index through the backend contract surface, exactly as ingestion does.
-    let engine = FixtureEngine::new(merged);
-    let extracted = engine.analyze(Path::new(".")).expect("fixture backend analyzes");
-
-    // The twins arrive split — one symbol per definition, each anchored at its own location, neither
-    // carrying the reference.
-    assert_eq!(
-        extracted.symbols.len(),
-        2,
-        "one symbol per definition through the contract"
-    );
-    let mut docs: Vec<&str> = extracted
-        .symbols
-        .iter()
-        .map(|s| {
-            s.definition()
-                .expect("each twin keeps its definition")
-                .document_path
-                .as_str()
-        })
-        .collect();
-    docs.sort();
-    assert_eq!(docs, vec!["a.rs", "b.rs"], "twins anchored at their own definitions");
-    for twin in &extracted.symbols {
-        assert!(
-            twin.occurrences.iter().all(|o| o.role == Definition),
-            "no twin carries a reference through the contract"
-        );
-    }
-
-    // The reference survives in the group-addressed collection, assigned to no single twin.
-    assert_eq!(
-        extracted.duplicate_groups.len(),
-        1,
-        "one group for the duplicated descriptor"
-    );
-    let group = &extracted.duplicate_groups[0];
-    assert_eq!(group.descriptor, descriptor);
-    assert_eq!(group.occurrences.len(), 1, "the reference moved to the group");
-    assert!(group.occurrences.iter().all(|o| o.role == Reference));
 }
 
 /// Build the exemplar SCIP index (mirroring `support::SOURCE`) as `scip::types::Index`.
@@ -257,31 +256,6 @@ fn generate_exemplar_scip_fixture() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exemplar.scip");
     scip::write_message_to_file(&path, exemplar_scip_index()).expect("write fixture");
     assert!(path.exists());
-}
-
-// _(Module classification stays in the Python adapter)_ — the Rust translation reports every
-// symbol's kind itself; module classification (a module-only descriptor is a module) would change
-// none of them, and the Rust path does not apply it.
-#[test]
-fn rust_translation_kinds_are_not_reclassified() {
-    use silent_cartographer::semantic::python_adapter::classify_module_kinds;
-    use silent_cartographer::semantic::rust_adapter::translate_index;
-
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exemplar.scip");
-    let bytes = std::fs::read(&path).expect("checked-in exemplar.scip fixture present");
-    let index: scip::types::Index = protobuf::Message::parse_from_bytes(&bytes).expect("valid SCIP protobuf");
-    let provenance = AnalyzerProvenance {
-        analyzer_name: index.metadata.tool_info.name.clone(),
-        analyzer_version: index.metadata.tool_info.version.clone(),
-    };
-    let translated = translate_index(&index, &provenance);
-
-    let mut classified = translated.clone();
-    classify_module_kinds(&mut classified);
-    let kinds = |index: &silent_cartographer::semantic::model::ExtractedIndex| {
-        index.symbols.iter().map(|s| s.kind).collect::<Vec<_>>()
-    };
-    assert_eq!(kinds(&translated), kinds(&classified));
 }
 
 // _(Scenario: The Rust adapter passes the conformance suite)_ — a checked-in SCIP index fixture run
@@ -475,9 +449,11 @@ fn generate_unresolved_calls_rust_fixture() {
 /// The committed Python fixture indexes, one per Python indexer.
 const PYTHON_FIXTURE_INDEXES: [&str; 2] = ["index.scip", "ty-scip.scip"];
 
-/// The source text covered by `range` in the Rust fixture file `path`, for a single-line range.
-/// The slice treats columns as byte offsets, which holds only when the index declares UTF-8 for `path`.
-fn rust_fixture_text(
+/// The source text covered by `range` in the file `path` under the fixture project `root`, for a
+/// single-line range. The slice treats columns as byte offsets, which holds only when the index
+/// declares UTF-8 for `path`.
+fn fixture_text(
+    root: &Path,
     index: &silent_cartographer::semantic::model::ExtractedIndex,
     path: &str,
     range: &silent_cartographer::semantic::model::SourceRange,
@@ -487,7 +463,7 @@ fn rust_fixture_text(
         Some(silent_cartographer::semantic::model::PositionEncoding::Utf8),
         "the slice below reads columns as byte offsets"
     );
-    let source = std::fs::read_to_string(support::rust_fixture_root().join(path)).expect("fixture source");
+    let source = std::fs::read_to_string(root.join(path)).expect("fixture source");
     let line = source
         .lines()
         .nth(range.start_line as usize)
@@ -516,7 +492,22 @@ fn rust_definition_occurrence_extracted() {
     let load = rust_fixture_library_load(&index);
     assert!(load.descriptor.is_some(), "resolved descriptor present");
     let def = load.definition().expect("load has a definition occurrence");
-    assert_eq!(rust_fixture_text(&index, &def.document_path, &def.range), "load");
+    assert_eq!(
+        fixture_text(&support::rust_fixture_root(), &index, &def.document_path, &def.range),
+        "load"
+    );
+}
+
+// _(Scenario: The Rust adapter passes the conformance suite)_ — the committed rust-analyzer index of
+// the Rust fixture, taken through the adapter's own final translation steps, satisfies every clause.
+#[test]
+fn rust_fixture_index_passes_conformance() {
+    let report = conformance::check_index(&support::rust_fixture_index());
+    assert!(
+        report.is_conformant(),
+        "rust fixture translation passes the suite: {:?}",
+        report.violations()
+    );
 }
 
 // _(Scenario: Reference occurrence extracted)_ — a test helper declared in `tests/common/mod.rs` and
@@ -535,7 +526,12 @@ fn rust_reference_occurrence_extracted() {
         .find(|o| o.role == OccurrenceRole::Reference && o.document_path == "tests/a.rs")
         .unwrap_or_else(|| panic!("fixture is referenced from a test file: {:?}", fixture.occurrences));
     assert_eq!(
-        rust_fixture_text(&index, &reference.document_path, &reference.range),
+        fixture_text(
+            &support::rust_fixture_root(),
+            &index,
+            &reference.document_path,
+            &reference.range
+        ),
         "fixture"
     );
 }
@@ -552,18 +548,17 @@ fn python_definition_occurrence_extracted() {
             .iter()
             .find(|s| s.terminal_name() == Some("Widget"))
             .unwrap_or_else(|| panic!("{file}: Widget symbol present in the committed index"));
-        assert!(widget.descriptor.is_some(), "{file}: resolved descriptor present");
         let def = widget
             .definition()
             .unwrap_or_else(|| panic!("{file}: Widget has a definition occurrence"));
-        assert_eq!(def.role, OccurrenceRole::Definition);
         assert_eq!(
             def.document_path, "pkg/shapes.py",
             "{file}: the definition maps to its module"
         );
-        assert!(
-            index.encoding_for(&def.document_path).is_some(),
-            "{file}: range is mappable"
+        assert_eq!(
+            fixture_text(&support::python_fixture_root(), &index, &def.document_path, &def.range),
+            "Widget",
+            "{file}: the definition range covers the name"
         );
     }
 }
@@ -584,11 +579,22 @@ fn python_reference_occurrence_extracted() {
         let cross_module_reference = widget
             .occurrences
             .iter()
-            .any(|o| o.role == OccurrenceRole::Reference && o.document_path == "pkg/consumer.py");
-        assert!(
-            cross_module_reference,
-            "{file}: Widget is referenced from the consuming module: {:?}",
-            widget.occurrences
+            .find(|o| o.role == OccurrenceRole::Reference && o.document_path == "pkg/consumer.py")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{file}: Widget is referenced from the consuming module: {:?}",
+                    widget.occurrences
+                )
+            });
+        assert_eq!(
+            fixture_text(
+                &support::python_fixture_root(),
+                &index,
+                &cross_module_reference.document_path,
+                &cross_module_reference.range
+            ),
+            "Widget",
+            "{file}: the reference range covers the name"
         );
         let report = conformance::check_index(&index);
         assert!(
@@ -759,7 +765,7 @@ fn read_committed_index(root: &Path, file: &str) -> scip::types::Index {
 }
 
 // _(Fixture premise)_ — under each Python indexer, the unannotated-receiver calls have no occurrence
-// at the called name and the annotated call has one. The `callback` token's coverage is reported.
+// at the called name and the annotated call has one.
 #[test]
 fn unresolved_calls_python_fixture_premise_holds() {
     let root = support::unresolved_calls_python_root();
@@ -789,10 +795,6 @@ fn unresolved_calls_python_fixture_premise_holds() {
             !cover("pkg/use.py", "return client.fetch()", "fetch").is_empty(),
             "{file}: annotated client.fetch()"
         );
-        eprintln!(
-            "{file}: callback() covered by {:?}",
-            cover("pkg/use.py", "return callback()", "callback")
-        );
     }
 }
 
@@ -808,7 +810,6 @@ fn unresolved_calls_rust_fixture_premise_holds() {
     assert!(cover("_built = Widget::build()", "build").is_empty());
     assert!(!cover("widget.render()", "render").is_empty());
     assert!(!cover("widget = Widget::build()", "build").is_empty());
-    eprintln!("rust callback() covered by {:?}", cover("    callback()", "callback"));
 }
 
 /// Assert that `index` lists the range of the `name` token inside the first occurrence of `needle` in
@@ -863,4 +864,70 @@ fn local_occurrence_ranges_extracted() {
     let source = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
     let index = support::unresolved_calls_rust_index();
     assert_local_range_extracted("rust", &index, "src/lib.rs", &source, "    callback()", "callback");
+}
+
+/// The number of reference rows in the `occurrences` table of the store at `db` whose span in `path` overlaps
+/// the `name` token inside the first occurrence of `needle` in `source`.
+fn stored_occurrences_at(db: &Path, path: &str, source: &str, needle: &str, name: &str) -> i64 {
+    let start = source.find(needle).unwrap_or_else(|| panic!("{needle:?} in {path}")) + needle.find(name).unwrap();
+    let end = start + name.len();
+    let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM occurrences WHERE document_path = ?1 AND role = 'reference' AND span_start < ?3 AND ?2 < span_end",
+        rusqlite::params![path, start as i64, end as i64],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+// _(Scenario: Local occurrence ranges extracted)_ — a local occurrence range creates no occurrence
+// row once its index is ingested: the called local at `helper()` or `callback()` has none, while an
+// attributed call in the same document does.
+#[test]
+fn local_occurrence_ranges_persist_no_occurrence_rows() {
+    let python_root = support::unresolved_calls_python_root();
+    let python_use = std::fs::read_to_string(python_root.join("pkg/use.py")).unwrap();
+    let rust_root = support::unresolved_calls_rust_root();
+    let rust_lib = std::fs::read_to_string(rust_root.join("src/lib.rs")).unwrap();
+
+    let mut cases = Vec::new();
+    for file in PYTHON_FIXTURE_INDEXES {
+        cases.push((
+            file,
+            support::unresolved_calls_python_index_from(file),
+            support::unresolved_calls_python_sources(),
+            "pkg/use.py",
+            &python_use,
+            ("return helper()", "helper"),
+            ("return client.fetch()", "fetch"),
+        ));
+    }
+    cases.push((
+        "rust",
+        support::unresolved_calls_rust_index(),
+        support::unresolved_calls_rust_sources(),
+        "src/lib.rs",
+        &rust_lib,
+        ("    callback()", "callback"),
+        ("widget.render()", "render"),
+    ));
+
+    for (label, index, sources, path, source, local, attributed) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        let mut store = GraphStore::open_or_replace(&db).unwrap();
+        silent_cartographer::graph::ingest(&mut store, &support::ws(), Some("/test-ws"), &index, &sources).unwrap();
+
+        assert!(
+            stored_occurrences_at(&db, path, source, attributed.0, attributed.1) > 0,
+            "{label}: the attributed call {} is stored",
+            attributed.1
+        );
+        assert_eq!(
+            stored_occurrences_at(&db, path, source, local.0, local.1),
+            0,
+            "{label}: the local call {} has no occurrence row",
+            local.1
+        );
+    }
 }

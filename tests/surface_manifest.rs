@@ -4,8 +4,10 @@
 //! silent parser change.
 //!
 //! Scenario 3 of the command-surface spec — "two builds whose structure differs carry different
-//! surface versions" — is exercised here, not by building two binaries: the snapshot test below IS
-//! the check that a structural difference without a matching `SURFACE_VERSION` bump fails.
+//! surface versions" — is exercised here, not by building two binaries: the version-bump rule is
+//! enforced when the snapshot is regenerated with `UPDATE_SURFACE_SNAPSHOT`, which refuses a
+//! structural change at an unchanged `SURFACE_VERSION`. The snapshot test itself fails on any drift
+//! between the derived structure and the checked-in fixture.
 
 mod support;
 
@@ -123,8 +125,9 @@ fn derived_structure_enumerates_commands_args_flags_and_carries_a_surface_versio
 
 // _(Versioned structural surface index: version distinguishes structural revisions)_ — the derived
 // structure (commands, args, flags — no index state) is pinned to a checked-in snapshot fixture
-// paired with the `surface_version` it was taken at. A structural change without a matching bump
-// fails this test; regenerate the fixture and bump `SURFACE_VERSION` together with:
+// paired with the `surface_version` it was taken at. A structural change fails this test until the
+// fixture is regenerated; the regeneration refuses to reuse the recorded version, so bump
+// `SURFACE_VERSION` first, then regenerate with:
 // `UPDATE_SURFACE_SNAPSHOT=1 cargo test --test surface_manifest snapshot -- --nocapture`
 #[test]
 fn snapshot_matches_the_checked_in_surface_and_its_recorded_version() {
@@ -432,7 +435,7 @@ fn manifest_distinguishes_an_incompatible_store() {
     assert!(db.exists(), "the store is left where it was");
 }
 
-// _(Surface-snapshot regeneration guard)_ — the pure decision behind the `UPDATE_SURFACE_SNAPSHOT`
+// Test-infrastructure guard, not a product scenario: the pure decision behind the `UPDATE_SURFACE_SNAPSHOT`
 // path: a structural change at the same recorded version is refused (the version must move with the
 // structure), while a fresh fixture, a bumped version, or an unchanged structure are all allowed.
 #[test]

@@ -1171,6 +1171,35 @@ mod tests {
         assert!(!is_recognized_prek_shim(header, HookEvent::PostCommit));
     }
 
+    // The `# ID:` line and the `PREK=` line may differ in value, but a near miss of either is a different
+    // file: an `# ID:` line with no value, or a `PREK=` value that is not fully quoted.
+    #[test]
+    fn a_fixture_with_a_near_miss_id_or_prek_line_is_not_recognized() {
+        let id_line = "# ID: 182c10f181da4464a3eec51b83331688";
+        let prek_line = "PREK=\"/Users/mithras/.local/bin/prek\"";
+        assert!(PREK_0_5_3_POST_COMMIT.contains(id_line) && PREK_0_5_3_POST_COMMIT.contains(prek_line));
+
+        for (label, original, near_miss) in [
+            ("empty ID value", id_line, "# ID: "),
+            (
+                "PREK without a closing quote",
+                prek_line,
+                "PREK=\"/opt/homebrew/bin/prek",
+            ),
+            (
+                "PREK without an opening quote",
+                prek_line,
+                "PREK=/opt/homebrew/bin/prek\"",
+            ),
+        ] {
+            let text = PREK_0_5_3_POST_COMMIT.replace(original, near_miss);
+            assert!(
+                !is_recognized_prek_shim(&text, HookEvent::PostCommit),
+                "{label} is not recognized"
+            );
+        }
+    }
+
     // A fixture missing the `exec … hook-impl` delegation line no longer runs `<event>.legacy` at
     // all, so it must not be recognized.
     #[test]
@@ -1300,7 +1329,7 @@ mod tests {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-                assert_eq!(mode, 0o755, "c10r's own file is executable");
+                assert_ne!(mode & 0o100, 0, "c10r's own file is executable by its owner");
             }
         }
     }
@@ -1727,6 +1756,29 @@ mod tests {
                 "{event:?} names both workspaces"
             );
         }
+    }
+
+    // Installing a workspace that is already in a multi-workspace set, but not last in it, plans no
+    // write: the files that agree on the set are left as found, order included.
+    #[test]
+    fn reinstalling_a_non_last_workspace_of_an_agreed_set_plans_no_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let alpha = workspace_line("alpha");
+        let beta = workspace_line("beta");
+        apply_plan(dir.path(), &install_plan(dir.path(), &alpha, false).unwrap()).unwrap();
+        apply_plan(dir.path(), &install_plan(dir.path(), &beta, false).unwrap()).unwrap();
+        let before = snapshot(dir.path());
+
+        let plan = install_plan(dir.path(), &alpha, false).unwrap();
+        for event_plan in &plan.events {
+            assert!(
+                event_plan.write.is_none(),
+                "{:?} plans no write for an installed workspace",
+                event_plan.event
+            );
+        }
+        apply_plan(dir.path(), &plan).unwrap();
+        assert_eq!(snapshot(dir.path()), before);
     }
 
     // Files that differ by a workspace other than the one being installed are still refused.

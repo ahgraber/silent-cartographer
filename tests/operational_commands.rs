@@ -126,8 +126,29 @@ fn doctor_reports_absent_indexers_with_hint_and_exits_setup_failure() {
             .expect("an absent indexer carries an install hint");
         assert!(!hint.is_empty(), "the install hint is actionable, not empty");
     }
+    for (name, command) in [
+        ("rust-analyzer", "rustup component add rust-analyzer"),
+        ("scip-python", "npm install -g @sourcegraph/scip-python"),
+        ("ty-scip", "uv tool install ty-scip"),
+    ] {
+        let hint = indexer_entry(&report, name)["hint"].as_str().unwrap();
+        assert!(
+            hint.contains(command),
+            "the {name} hint carries its install command: {hint}"
+        );
+    }
 
     let stderr = String::from_utf8_lossy(&out.stderr);
+    for name in ["rust-analyzer", "scip-python"] {
+        assert!(
+            stderr.contains(&format!("{name} was not found")),
+            "an absent indexer is reported as not found: {stderr}"
+        );
+    }
+    assert!(
+        !stderr.contains("did not answer"),
+        "an absent indexer is not reported as one that did not answer: {stderr}"
+    );
     assert!(
         !stderr.is_empty(),
         "the indexer/setup failure carries a diagnostic on standard error"
@@ -268,11 +289,14 @@ fn doctor_human_report_names_each_indexer_with_a_hint_when_absent() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("rust-analyzer"), "names rust-analyzer: {stdout}");
     assert!(stdout.contains("present"), "reports rust-analyzer present: {stdout}");
-    assert!(stdout.contains("scip-python"), "names scip-python: {stdout}");
-    assert!(stdout.contains("absent"), "reports scip-python absent: {stdout}");
+    let scip_line = stdout
+        .lines()
+        .find(|l| l.starts_with("scip-python"))
+        .unwrap_or_else(|| panic!("the report has a scip-python line: {stdout}"));
+    assert!(scip_line.contains("absent"), "reports scip-python absent: {scip_line}");
     assert!(
-        stdout.to_lowercase().contains("install"),
-        "the absent line carries an install hint: {stdout}"
+        scip_line.contains("npm install -g @sourcegraph/scip-python"),
+        "the absent line carries its install command: {scip_line}"
     );
 }
 
@@ -477,6 +501,12 @@ fn doctor_reports_a_hanging_scip_python_unresponsive_within_a_bounded_time() {
     assert!(
         hint.contains("did not respond") && hint.contains("stuck"),
         "the investigation hint points at a stuck process: {hint}"
+    );
+    // The diagnostic for an unresponsive indexer differs from the one for an absent indexer.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("scip-python did not answer its readiness check") && !stderr.contains("was not found"),
+        "an unresponsive indexer is reported as one that did not answer: {stderr}"
     );
 }
 
@@ -1357,13 +1387,10 @@ fn cache_clear_over_a_symlink_removes_the_link_and_discloses_it() {
         .arg("clear")
         .output()
         .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&human.stdout).trim(),
-        format!(
-            "removed the symbolic link at {}; the index it names is still there",
-            link.display()
-        ),
-        "the human line says a link went, not the index"
+    let line = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        line.contains(&link.display().to_string()) && line.contains("symbolic link") && line.contains("still there"),
+        "the human line names the link and says a link went, not the index: {line}"
     );
 }
 
@@ -1374,7 +1401,7 @@ fn cache_clear_over_a_symlink_removes_the_link_and_discloses_it() {
 fn cache_removes_a_valid_index_store() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("index.db");
-    write_c10r_store(&db, 11);
+    write_c10r_store(&db, silent_cartographer::graph::schema::SCHEMA_VERSION);
 
     let out = c10r()
         .args(["--json", "--db"])
@@ -1400,13 +1427,44 @@ fn cache_removes_a_valid_index_store() {
     );
 }
 
+// _(Index reset: existing index removed)_ — the store's `-wal` and `-shm` sidecars are removed with it,
+// so no stale write-ahead state is left to attach to a later store at the same path.
+#[test]
+fn cache_clear_removes_the_store_and_its_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    write_c10r_store(&db, silent_cartographer::graph::schema::SCHEMA_VERSION);
+    let wal = dir.path().join("index.db-wal");
+    let shm = dir.path().join("index.db-shm");
+    std::fs::write(&wal, b"wal sidecar contents").unwrap();
+    std::fs::write(&shm, b"shm").unwrap();
+
+    let out = c10r()
+        .args(["--json", "--db"])
+        .arg(&db)
+        .arg("cache")
+        .arg("clear")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for removed in [&db, &wal, &shm] {
+        assert!(!removed.exists(), "{} was removed", removed.display());
+    }
+}
+
 // _(Index reset: human success line)_ — removing a valid index store without `--json` reports the
 // removal on standard output, naming the (sanitized) affected path, and exits with the success code.
 #[test]
 fn cache_human_success_line_names_the_removed_path() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("index.db");
-    write_c10r_store(&db, 11);
+    write_c10r_store(&db, silent_cartographer::graph::schema::SCHEMA_VERSION);
 
     let out = c10r()
         .args(["--db"])
@@ -1432,9 +1490,9 @@ fn cache_human_success_line_names_the_removed_path() {
 
 // _(Index reset: removal applies only to a recognizable index — recovery case)_ — a store stamped with
 // a `user_version` other than the current schema version is still a c10r index and remains removable,
-// so a store left by an older build can be reset.
+// so a store left by a build at another schema version can be reset.
 #[test]
-fn cache_removes_a_store_with_an_older_user_version() {
+fn cache_removes_a_store_stamped_with_a_non_current_schema_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("index.db");
     write_c10r_store(&db, 999);
@@ -1651,6 +1709,7 @@ fn cache_removal_os_error_names_the_path() {
     let unlinked = !db.exists();
     std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o700)).unwrap();
     if unlinked {
+        eprintln!("skipped: the directory's write bit did not stop the unlink (running as root)");
         return;
     }
 
@@ -2070,10 +2129,12 @@ fn cache_size_reports_no_bytes_when_a_sidecar_cannot_be_examined() {
         .arg("size")
         .output()
         .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&human.stdout).trim(),
-        format!("cannot measure the store at {}", db.display()),
-        "the human rendering names the path without a figure"
+    let line = String::from_utf8_lossy(&human.stdout);
+    let path = db.display().to_string();
+    assert!(line.contains(&path), "the human rendering names the path: {line}");
+    assert!(
+        !line.replace(&path, "").contains(|c: char| c.is_ascii_digit()),
+        "the human rendering carries no figure: {line}"
     );
 }
 
@@ -2100,10 +2161,10 @@ fn cache_size_human_line_states_the_byte_count_and_path() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        format!("{expected_bytes} bytes at {}", db.display()),
-        "the human line carries the count and the path"
+    let line = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        line.contains(&expected_bytes.to_string()) && line.contains(&db.display().to_string()),
+        "the human line carries the count and the path: {line}"
     );
 }
 

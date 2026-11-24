@@ -360,6 +360,7 @@ fn revision_range_seeds_the_symbol_changed_across_the_range() {
     assert_eq!(report["seed_mode"], "range");
     assert_eq!(report["base_revision"], sha1);
     assert_eq!(seed_names(report), vec!["connect".to_string()]);
+    assert_eq!(dependent_names(report), vec!["open".to_string()]);
 }
 
 // _(Path narrowing)_ — trailing `--` path narrowing restricts the seed to the named directory: with
@@ -428,6 +429,24 @@ fn deleted_symbol_resolves_from_the_pre_change_side() {
         dependent_names(report).contains(&"open".to_string()),
         "connect's and Client's dependent (open) is reported: {report}"
     );
+}
+
+// _(Deleted symbol)_ — removing one declaration from a file that survives still resolves that
+// declaration from the pre-change side and reports its dependents: `open` calls `connect`.
+#[test]
+fn a_declaration_removed_from_a_surviving_file_resolves_to_its_dependents() {
+    let (repo, db, _ws) = setup_repo_with_index();
+    let mut lines: Vec<&str> = support::SOURCE.lines().collect();
+    assert!(lines[3].contains("fn connect"), "the fixture's line 4 declares connect");
+    lines.remove(3);
+    let mut edited = lines.join("\n");
+    edited.push('\n');
+    repo.write(support::DOC, &edited);
+
+    let answer = run_impact_json(&repo, &db, &[]);
+    let report = report(&answer);
+    assert_eq!(seed_names(report), vec!["connect".to_string()], "{report}");
+    assert_eq!(dependent_names(report), vec!["open".to_string()], "{report}");
 }
 
 // _(Absent git)_ — with no `git` reachable on `PATH`, `impact` exits with the indexer/setup-failure
@@ -578,6 +597,14 @@ fn comment_only_change_exits_success_with_typed_empty_answer() {
     assert!(
         dependent_names(report).is_empty(),
         "a definite none carries no dependents: {report}"
+    );
+    assert!(
+        report["unmappable"].is_null(),
+        "a region in a held document with no declaration is not unmappable: {report}"
+    );
+    assert_eq!(
+        answer["ordering"], "ranked",
+        "a typed-empty answer discloses the ordering in effect: {answer}"
     );
 }
 
@@ -907,6 +934,12 @@ fn a_file_with_unreadable_pre_change_content_is_unmappable_in_whole() {
         unmappable.iter().any(|u| u["document_path"] == support::DOC),
         "the whole file is disclosed as unmappable: {report}"
     );
+    for region in unmappable.iter().filter(|u| u["document_path"] == support::DOC) {
+        assert!(
+            region["start_line"].is_null() && region["start_column"].is_null(),
+            "an unreadable pre-change file carries no line and column: {region}"
+        );
+    }
     assert!(seed_names(report).is_empty(), "no region of it is located: {report}");
 }
 
@@ -3007,4 +3040,328 @@ fn a_changed_base_method_lists_its_overrides_and_their_callers() {
             .any(|(id, distance, _)| id.ends_with("callers::call_all") && *distance == 2),
         "a caller of an override is a distance-two dependent: {rows:?}"
     );
+}
+
+// _(A change touching no indexed symbol is typed absence)_ over a Python repository — a comment
+// inserted between declarations touches no declaration, so the answer is a definite none and the
+// changed region is not disclosed as unmappable.
+#[test]
+fn a_python_comment_only_change_is_typed_absence() {
+    let located = python_located_repo();
+    let mut lines: Vec<&str> = PYTHON_NET_SOURCE.lines().collect();
+    lines.insert(4, "# just a comment");
+    let mut edited = lines.join("\n");
+    edited.push('\n');
+    located.repo.write(located.doc, &edited);
+
+    let answer = run_impact_json(&located.repo, &located.db, &[]);
+    let report = report(&answer);
+    assert_eq!(report["seed_outcome"], "no_indexed_symbol_touched", "{report}");
+    assert!(seed_names(report).is_empty(), "{report}");
+    assert!(dependent_names(report).is_empty(), "{report}");
+    assert!(report["unmappable"].is_null(), "{report}");
+}
+
+// _(Staged mode)_ over a Python repository — with `connect`'s edit staged and a separate, unstaged
+// edit to `open_client` in the same file, `--staged` seeds only the staged change.
+#[test]
+fn python_staged_mode_seeds_only_the_staged_edit() {
+    let located = python_located_repo();
+    located.repo.write(located.doc, &located.edited_source);
+    located.repo.git(&["add", located.doc]);
+    located.repo.write(
+        located.doc,
+        &edit_line(&located.edited_source, 6, "def open_client(extra):"),
+    );
+
+    let answer = run_impact_json(&located.repo, &located.db, &["--staged"]);
+    let report = report(&answer);
+    assert_eq!(report["seed_mode"], "staged");
+    assert_eq!(
+        seed_names(report),
+        vec!["connect".to_string()],
+        "the unstaged open_client edit is invisible to --staged: {report}"
+    );
+}
+
+// _(Rename plus edit)_ over a Python repository — a renamed and edited file resolves its symbol at
+// the pre-change path and returns that symbol's dependents.
+#[test]
+fn python_rename_plus_edit_resolves_at_the_pre_change_path() {
+    let located = python_located_repo();
+    std::fs::remove_file(located.repo.path().join(located.doc)).unwrap();
+    located.repo.write("src/net_renamed.py", &located.edited_source);
+    located.repo.git(&["add", "-A"]);
+
+    let answer = run_impact_json(&located.repo, &located.db, &[]);
+    let report = report(&answer);
+    assert_eq!(seed_names(report), vec!["connect".to_string()], "{report}");
+    assert_eq!(dependent_names(report), vec!["open_client".to_string()], "{report}");
+}
+
+// _(Dependent via override)_ over Python — a diff that changes a base method's declaration seeds it,
+// and the subclass method that overrides it is a distance-one `overrides` dependent.
+#[test]
+fn a_changed_python_base_method_lists_its_override() {
+    for file in ["index.scip", "ty-scip.scip"] {
+        let repo = TestRepo::new();
+        let sources = support::method_overrides_python_sources();
+        for (path, text) in &sources {
+            repo.write(path, text);
+        }
+        repo.commit_all("add python override fixture");
+        let db = repo.path().join(".c10r/index.db");
+        build_from_index(
+            &db,
+            &workspace_id(&repo),
+            repo.path(),
+            &support::method_overrides_python_index_from(file),
+            &sources,
+        )
+        .unwrap();
+
+        let plain = &sources.iter().find(|(path, _)| path == "pkg/plain.py").unwrap().1;
+        repo.write("pkg/plain.py", &edit_line(plain, 3, "        return \"edited\""));
+
+        let answer = run_impact_json(&repo, &db, &[]);
+        let report = report(&answer);
+        assert_eq!(seed_names(report), vec!["speak".to_string()], "{file}: {report}");
+        let rows = report["dependents"]["detail"].as_array().unwrap();
+        assert!(
+            rows.iter().any(|d| {
+                d["symbol"]["canonical_id"].as_str().unwrap().contains("PlainChild")
+                    && d["distance"] == 1
+                    && d["kind"] == "overrides"
+            }),
+            "{file}: the override is a distance-one `overrides` dependent: {report}"
+        );
+        assert!(
+            dependent_names(report).contains(&"use_plain".to_string()),
+            "{file}: the caller of the base method is a dependent: {report}"
+        );
+    }
+}
+
+// _(Signature-only edit)_ over Python — adding a parameter on a method's declaration line seeds the
+// method, so the method's callers are its dependents.
+#[test]
+#[ignore = "fails on current code: a Python signature edit seeds the parameter, not the method"]
+fn a_python_signature_edit_seeds_the_method_and_returns_its_callers() {
+    for file in ["index.scip", "ty-scip.scip"] {
+        let repo = TestRepo::new();
+        let sources = support::method_overrides_python_sources();
+        for (path, text) in &sources {
+            repo.write(path, text);
+        }
+        repo.commit_all("add python override fixture");
+        let db = repo.path().join(".c10r/index.db");
+        build_from_index(
+            &db,
+            &workspace_id(&repo),
+            repo.path(),
+            &support::method_overrides_python_index_from(file),
+            &sources,
+        )
+        .unwrap();
+
+        let plain = &sources.iter().find(|(path, _)| path == "pkg/plain.py").unwrap().1;
+        repo.write("pkg/plain.py", &edit_line(plain, 2, "    def speak(self, loud):"));
+
+        let answer = run_impact_json(&repo, &db, &[]);
+        let report = report(&answer);
+        assert!(
+            seed_names(report).contains(&"speak".to_string()),
+            "{file}: the edited method is a seed: {report}"
+        );
+        assert!(
+            dependent_names(report).contains(&"use_plain".to_string()),
+            "{file}: the method's caller is a dependent: {report}"
+        );
+    }
+}
+
+// _(Impact unions the dependents of every touched symbol)_, _(Impact carries the horizon
+// disclosure)_, and _(Impact answers order each layer by importance)_ — through the command. Editing
+// `Client` and `connect` together reaches `open` from both seeds, and it is reported once. `user1`
+// calls both `z_hub` and `connect`, so its shortest distance is one, not two. At depth one the users
+// of `z_hub` lie beyond the bound and are disclosed as such. `a_leaf` and `z_hub` are at the same
+// distance, but only `z_hub` is used by others: the ranked layer puts it first, the unranked layer
+// keeps identity order.
+#[test]
+fn the_impact_union_dedupes_discloses_the_horizon_and_orders_each_layer() {
+    let repo = TestRepo::new();
+    repo.write(support::DOC, support::SOURCE);
+    repo.write("other/extra.rs", extra_source());
+    let layers = "mod layers {\n    pub fn a_leaf() { connect(); }\n    pub fn z_hub() { connect(); }\n    \
+                  pub fn user1() { z_hub(); connect(); }\n    pub fn user2() { z_hub(); }\n    \
+                  pub fn user3() { z_hub(); }\n}\n";
+    repo.write("src/layers.rs", layers);
+    repo.commit_all("add fixture sources plus layered callers");
+
+    let mut index = extended_fixture_index();
+    index.documents.push(SourceDocument {
+        path: "src/layers.rs".to_string(),
+        encoding: PositionEncoding::Utf8,
+    });
+    let symbol = |segments: Vec<DescriptorSegment>, kind, name: &str| ExtractedSymbol {
+        descriptor: Some(Descriptor::new("mycrate", segments)),
+        kind,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![ExtractedOccurrence {
+            document_path: "src/layers.rs".to_string(),
+            range: range_of(layers, name, 0),
+            role: OccurrenceRole::Definition,
+        }],
+    };
+    index.symbols.push(symbol(
+        vec![DescriptorSegment::new("layers", SegmentKind::Module)],
+        SymbolKind::Module,
+        "layers",
+    ));
+    for name in ["a_leaf", "z_hub", "user1", "user2", "user3"] {
+        index.symbols.push(symbol(
+            vec![
+                DescriptorSegment::new("layers", SegmentKind::Module),
+                DescriptorSegment::new(name, SegmentKind::Method),
+            ],
+            SymbolKind::Function,
+            name,
+        ));
+    }
+    // `connect()` is called from `a_leaf`, `z_hub`, and `user1`; `z_hub()` from the three users
+    // (its first occurrence is its own declaration).
+    for (terminal, first_reference, count) in [("connect", 0, 3), ("z_hub", 1, 3)] {
+        let sym = index
+            .symbols
+            .iter_mut()
+            .find(|s| s.terminal_name() == Some(terminal))
+            .unwrap();
+        for nth in first_reference..first_reference + count {
+            sym.occurrences.push(ExtractedOccurrence {
+                document_path: "src/layers.rs".to_string(),
+                range: range_of(layers, terminal, nth),
+                role: OccurrenceRole::Reference,
+            });
+        }
+    }
+
+    let db = repo.path().join(".c10r/index.db");
+    let mut sources = base_sources();
+    sources.push(("src/layers.rs".to_string(), layers.to_string()));
+    build_from_index(&db, &workspace_id(&repo), repo.path(), &index, &sources).unwrap();
+
+    let edited = edit_line(
+        &edit_line(support::SOURCE, 2, "    pub struct Client; // touched"),
+        4,
+        "        pub fn connect(&self, extra: bool) {}",
+    );
+    repo.write(support::DOC, &edited);
+
+    let depth_two = run_impact_json(&repo, &db, &["--depth", "2"]);
+    let depth_two = report(&depth_two);
+    let rows: Vec<(String, u64)> = depth_two["dependents"]["detail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["symbol"]["name"].as_str().unwrap().to_string(),
+                d["distance"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    for (name, distance) in [("open", 1), ("user1", 1), ("user2", 2), ("user3", 2)] {
+        let matching: Vec<_> = rows.iter().filter(|(n, _)| n == name).collect();
+        assert_eq!(
+            matching,
+            vec![&(name.to_string(), distance)],
+            "{name} appears once, at its shortest distance: {rows:?}"
+        );
+    }
+
+    let ranked = run_impact_json(&repo, &db, &["--depth", "1"]);
+    let ranked = report(&ranked);
+    assert_eq!(ranked["dependents"]["disclosure"], "beyond_bound", "{ranked}");
+    assert!(
+        !ranked["dependents"]["beyond_bound"].as_array().unwrap().is_empty(),
+        "the users beyond the depth bound are aggregated: {ranked}"
+    );
+    let position = |names: &[String], name: &str| names.iter().position(|n| n == name).unwrap();
+    let ranked_names = dependent_names(ranked);
+    assert!(
+        position(&ranked_names, "z_hub") < position(&ranked_names, "a_leaf"),
+        "the ranked layer is most-important-first: {ranked_names:?}"
+    );
+
+    let unranked = run_impact_json(&repo, &db, &["--depth", "1", "--order", "unranked"]);
+    let unranked_names = dependent_names(report(&unranked));
+    assert!(
+        position(&unranked_names, "a_leaf") < position(&unranked_names, "z_hub"),
+        "the unranked layer keeps identity order: {unranked_names:?}"
+    );
+}
+
+// _(Unresolved calls stay out of every relation)_ — `drain` is called only through an unresolved
+// call, so editing it yields no dependent. Editing `fetch`, which has a resolved caller, is the
+// control that the fixture's callers are otherwise found.
+#[test]
+fn an_unresolved_call_is_not_an_impact_dependent() {
+    for file in ["index.scip", "ty-scip.scip"] {
+        let repo = TestRepo::new();
+        let sources = support::unresolved_calls_python_sources();
+        for (path, text) in &sources {
+            repo.write(path, text);
+        }
+        repo.commit_all("add unresolved-calls fixture");
+        let db = repo.path().join(".c10r/index.db");
+        build_from_index(
+            &db,
+            &workspace_id(&repo),
+            repo.path(),
+            &support::unresolved_calls_python_index_from(file),
+            &sources,
+        )
+        .unwrap();
+        let client = &sources.iter().find(|(path, _)| path == "pkg/client.py").unwrap().1;
+
+        repo.write("pkg/client.py", &edit_line(client, 3, "        return 10"));
+        let control = run_impact_json(&repo, &db, &[]);
+        assert_eq!(seed_names(report(&control)), vec!["fetch".to_string()], "{file}");
+        assert!(
+            dependent_names(report(&control)).contains(&"use_annotated".to_string()),
+            "{file}: a resolved caller is a dependent: {control}"
+        );
+
+        repo.write("pkg/client.py", &edit_line(client, 6, "        return 20"));
+        let answer = run_impact_json(&repo, &db, &[]);
+        assert_eq!(seed_names(report(&answer)), vec!["drain".to_string()], "{file}");
+        assert!(
+            dependent_names(report(&answer)).is_empty(),
+            "{file}: an unresolved call is not a dependent: {answer}"
+        );
+    }
+}
+
+// _(Impact freshness)_ — a staged rename whose renamed file also carries a further unstaged edit is
+// approximate: only the post-change side of the rename is unstaged, and reverting the staged diff
+// would discard that edit too. The control, the same rename without the further edit, is exact.
+#[test]
+fn a_staged_rename_with_unstaged_edits_to_one_side_is_approximate() {
+    let (repo, db, _ws) = setup_repo_with_index();
+    let renamed = edit_line(support::SOURCE, 4, "        pub fn connect(&self, extra: bool) {}");
+    std::fs::remove_file(repo.path().join(support::DOC)).unwrap();
+    repo.write("src/net_renamed.rs", &renamed);
+    repo.git(&["add", "-A"]);
+
+    let control = run_impact_json(&repo, &db, &["--staged"]);
+    assert_eq!(report(&control)["exactness"], "exact", "{control}");
+
+    repo.write(
+        "src/net_renamed.rs",
+        &edit_line(&renamed, 5, "        pub fn disconnect(&self, extra: bool) {}"),
+    );
+    let answer = run_impact_json(&repo, &db, &["--staged"]);
+    let report = report(&answer);
+    assert_eq!(seed_names(report), vec!["connect".to_string()], "{report}");
+    assert_eq!(report["exactness"], "approximate", "{report}");
 }

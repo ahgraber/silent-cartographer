@@ -137,6 +137,25 @@ fn name_defined_twice_has_one_identity_per_definition_under_ty_scip() {
     assert!(!ty_scip.contains(&TWICE_DEFINED.to_string()), "{ty_scip:?}");
 }
 
+// _(Independent of discovery order)_ — each committed Python index, ingested with its documents listed
+// in reverse, gives every symbol the identity it has with the documents in their original order.
+#[test]
+fn python_identities_do_not_depend_on_document_order() {
+    for file in ["index.scip", "ty-scip.scip"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, in_order) = python_identities_of(file, dir.path());
+
+        let mut reversed = support::python_fixture_index_from(file);
+        assert!(reversed.documents.len() > 1, "{file}: there is an order to reverse");
+        reversed.documents.reverse();
+        let dir = tempfile::tempdir().unwrap();
+        let (_, from_reversed) = projected(&reversed, &support::python_fixture_sources(), dir.path());
+
+        assert!(!in_order.is_empty(), "{file}: the control set is not empty");
+        assert_eq!(from_reversed, in_order, "{file}");
+    }
+}
+
 // _(rust-analyzer yields the Rust reference identities)_ — every module, struct, function, and method
 // the committed rust-analyzer index reports, in the library, the binary, and the tests, has exactly its
 // listed identity, every listed identity is reported, and `libbin::util::load()` resolves to the

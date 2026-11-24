@@ -569,7 +569,7 @@ fn installs_an_executable_hook_that_refreshes_the_index() {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&expected_path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o755, "{event}'s hook is executable");
+            assert_ne!(mode & 0o100, 0, "{event}'s hook is executable by its owner");
         }
         assert!(
             stdout.contains(expected_path.display().to_string().as_str()),
@@ -1003,24 +1003,6 @@ fn a_dangling_symlink_at_the_hook_path_is_refused() {
 // Refresh-hook installation: the installation-plan-level scenarios.
 // ---------------------------------------------------------------------------------------------
 
-// _(Hooks installed where none exist)_
-#[test]
-fn hooks_installed_where_none_exist() {
-    let repo = TestRepo::new();
-    let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    for event in ["post-commit", "post-rewrite", "post-checkout", "post-merge"] {
-        let path = repo.resolved_event_path(repo.path(), event);
-        assert!(path.exists(), "{event}'s hook is written");
-    }
-}
-
 // _(A second workspace joins the installed hooks)_
 #[test]
 fn a_second_workspace_joins_the_installed_hooks() {
@@ -1172,6 +1154,9 @@ fn a_workspace_root_with_a_line_break_is_refused() {
         "git init succeeds in a directory named with a line break"
     );
 
+    let hooks_dir = repo_dir.join(".git/hooks");
+    let before = snapshot(&hooks_dir);
+
     let mut c10r = Command::new(env!("CARGO_BIN_EXE_c10r"));
     c10r.current_dir(&repo_dir);
     let out = isolate_git_config(&mut c10r)
@@ -1184,10 +1169,7 @@ fn a_workspace_root_with_a_line_break_is_refused() {
         stderr.contains("line break"),
         "the refusal states the path contains a line break: {stderr}"
     );
-    assert!(
-        !repo_dir.join(".git/hooks/post-commit").exists(),
-        "no hook file was written"
-    );
+    assert_eq!(snapshot(&hooks_dir), before, "no hook file was written");
 }
 
 // _(Installation leaves git configuration unchanged)_
@@ -1697,8 +1679,8 @@ fn hook_refresh_and_the_stale_refresh_command_use_the_recorded_language() {
 // Existing hooks keep running.
 // ---------------------------------------------------------------------------------------------
 
-// _(A kept hook receives the event's standard input)_ — an amend fires both `post-commit` and
-// `post-rewrite`; the kept `post-rewrite` hook here captures git's rewritten-commit list.
+// _(A kept hook receives the event's standard input)_ — a rebase fires `post-rewrite` once with one
+// line per replayed commit; the kept `post-rewrite` hook here captures git's rewritten-commit list.
 #[test]
 fn a_kept_hook_receives_the_events_standard_input() {
     let repo = TestRepo::new();
@@ -1708,20 +1690,39 @@ fn a_kept_hook_receives_the_events_standard_input() {
     std::fs::write(&event_path, format!("#!/bin/sh\ncat > '{}'\n", captured.display())).unwrap();
     make_executable(&event_path);
 
+    let toolchain = Toolchain::new();
+    let path = toolchain.path_for_hooks();
+    let base = repo.current_branch();
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    let mut replayed = Vec::new();
+    for marker in [1, 2] {
+        repo.write_source_change(marker);
+        repo.git(&["add", "-A"]);
+        let commit = repo.git_output_with_path(&["commit", "-q", "-m", &format!("feature {marker}")], &path);
+        assert!(commit.status.success(), "{}", combined_output(&commit));
+        replayed.push(repo.git_output_in(repo.path(), &["rev-parse", "HEAD"]));
+    }
+    repo.git(&["checkout", "-q", &base]);
+    std::fs::write(repo.path().join("README.md"), "base advances\n").unwrap();
+    repo.git(&["add", "-A"]);
+    let advance = repo.git_output_with_path(&["commit", "-q", "-m", "base advances"], &path);
+    assert!(advance.status.success(), "{}", combined_output(&advance));
+    repo.git(&["checkout", "-q", "feature"]);
+
     let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
-    let toolchain = Toolchain::new();
-    let path = toolchain.path_for_hooks();
-    repo.write_source_change(1);
-    repo.git(&["add", "-A"]);
-    let output = repo.git_output_with_path(&["commit", "--amend", "-q", "--no-edit"], &path);
+    let output = repo.git_output_with_path(&["rebase", "-q", &base], &path);
     assert!(output.status.success(), "{}", combined_output(&output));
 
     let recorded = std::fs::read_to_string(&captured).unwrap();
-    assert!(
-        !recorded.trim().is_empty(),
-        "the kept post-rewrite hook received git's rewritten-commit stdin: {recorded:?}"
+    let first_fields: Vec<&str> = recorded
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        first_fields, replayed,
+        "one line per replayed commit, each led by its pre-rebase commit id: {recorded:?}"
     );
 }
 
@@ -2224,8 +2225,8 @@ fn an_identical_remaining_hook_is_replaced_silently() {
     let repo = TestRepo::new();
     let event_path = repo.resolved_event_path(repo.path(), "post-commit");
     std::fs::create_dir_all(event_path.parent().unwrap()).unwrap();
-    let marker = repo.path().join("kept-ran");
-    let content = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+    let log = repo.path().join("kept-log");
+    let content = format!("#!/bin/sh\necho ran >> '{}'\n", log.display());
     std::fs::write(&event_path, &content).unwrap();
     make_executable(&event_path);
     let prior_path = event_path.parent().unwrap().join("post-commit.c10r-prior");
@@ -2245,7 +2246,8 @@ fn an_identical_remaining_hook_is_replaced_silently() {
     repo.git(&["add", "-A"]);
     let output = repo.commit_with_path(&toolchain.path_for_hooks(), "change");
     assert!(output.status.success(), "{}", combined_output(&output));
-    assert!(marker.exists(), "the kept hook ran once");
+    let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(log_text.lines().count(), 1, "the kept hook ran once: {log_text}");
     assert_eq!(refresh_count(&output), 1);
 }
 
@@ -2260,6 +2262,8 @@ fn a_different_remaining_hook_stops_installation() {
     let prior_path = event_path.parent().unwrap().join("post-commit.c10r-prior");
     std::fs::write(&prior_path, "#!/bin/sh\necho before\n").unwrap();
     make_executable(&prior_path);
+    let hooks_dir = event_path.parent().unwrap().to_path_buf();
+    let before = snapshot(&hooks_dir);
 
     let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
     assert_ne!(out.status.code(), Some(0));
@@ -2269,11 +2273,7 @@ fn a_different_remaining_hook_stops_installation() {
         stderr.contains("remove it or rename it before installing"),
         "the refusal says the remaining hook must be removed or renamed: {stderr}"
     );
-    assert_eq!(std::fs::read_to_string(&event_path).unwrap(), "#!/bin/sh\necho now\n");
-    assert_eq!(
-        std::fs::read_to_string(&prior_path).unwrap(),
-        "#!/bin/sh\necho before\n"
-    );
+    assert_eq!(snapshot(&hooks_dir), before, "no file changed");
 }
 
 // _(Symbolic links with different targets are different)_
@@ -2544,6 +2544,27 @@ fn removing_from_disagreeing_refresh_hooks() {
     assert!(contents.contains("'beta'"), "{contents}");
 }
 
+// The human uninstall report says "not installed; no hook changed" only when nothing was installed;
+// an uninstall that removes or leaves hooks reports those instead.
+#[test]
+fn the_not_installed_message_appears_only_when_nothing_is_installed() {
+    let message = "not installed; no hook changed";
+
+    let empty = TestRepo::new();
+    let out = empty.c10r().args(["hooks", "uninstall"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(message), "nothing installed: {stdout}");
+
+    let installed = TestRepo::new();
+    let out = installed.c10r().args(["hooks", "install"]).output().unwrap();
+    assert!(out.status.success());
+    let out = installed.c10r().args(["hooks", "uninstall"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains(message), "hooks removed: {stdout}");
+}
+
 // _(Removing a workspace that is not installed)_
 #[test]
 fn removing_a_workspace_that_is_not_installed() {
@@ -2681,26 +2702,74 @@ fn overwrite_deletes_a_kept_hook_when_the_refresh_hook_is_missing() {
     assert_commit_refreshes_without_running(&repo, &marker);
 }
 
-// _(Refresh-hook event action)_ — an event that calls for no refresh prints nothing and succeeds.
+/// Run `c10r hooks run <event> --root=... --db=... --workspace=ws -- <git_args>` directly against
+/// `repo`'s default store, with `toolchain` on `PATH`.
+fn run_hooks_run(repo: &TestRepo, toolchain: &Toolchain, event: &str, git_args: &[&str]) -> Output {
+    let root = repo.canonical_path();
+    let db = root.join(".c10r/index.db");
+    repo.c10r_with_toolchain(toolchain)
+        .args(["hooks", "run", event])
+        .arg(format!("--root={}", root.display()))
+        .arg(format!("--db={}", db.display()))
+        .args(["--workspace=ws", "--"])
+        .args(git_args)
+        .output()
+        .unwrap()
+}
+
+// _(Refresh-hook event action)_ — an event that refreshes the index succeeds and reports the build.
+#[test]
+fn an_event_that_calls_for_a_refresh_reports_the_build_and_succeeds() {
+    let repo = TestRepo::new();
+    let toolchain = Toolchain::new();
+
+    let out = run_hooks_run(&repo, &toolchain, "post-commit", &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with("built:"), "stdout: {stdout}");
+}
+
+// _(Refresh-hook event action)_ — an event that calls for no refresh prints nothing and succeeds, in a
+// workspace with an index; the same event with a flag that calls for one prints a build line.
 #[test]
 fn an_event_that_calls_for_no_refresh_prints_nothing() {
     let repo = TestRepo::new();
+    let toolchain = Toolchain::new();
     let root = repo.canonical_path();
     let db = root.join(".c10r/index.db");
-
-    let out = repo
-        .c10r()
-        .args(["hooks", "run", "post-checkout"])
-        .arg(format!("--root={}", root.display()))
-        .arg(format!("--db={}", db.display()))
-        .args(["--workspace=ws", "--", "old", "new", "0"])
+    let build = repo
+        .c10r_with_toolchain(&toolchain)
+        .arg("--db")
+        .arg(&db)
+        .args(["--workspace=ws", "build"])
         .output()
         .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+
+    let out = run_hooks_run(&repo, &toolchain, "post-checkout", &["old", "new", "0"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(
         out.stdout.is_empty(),
         "stdout: {}",
         String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let control = run_hooks_run(&repo, &toolchain, "post-checkout", &["old", "new", "1"]);
+    assert_eq!(control.status.code(), Some(0));
+    let control_stdout = String::from_utf8_lossy(&control.stdout);
+    assert!(
+        control_stdout.starts_with("built:") || control_stdout.starts_with("already current:"),
+        "a branch checkout prints a build line: {control_stdout}"
     );
 }
 

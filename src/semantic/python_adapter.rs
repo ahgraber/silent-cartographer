@@ -1009,6 +1009,22 @@ mod tests {
         assert_eq!(only_path(&index), "flask/globals/current_app");
     }
 
+    // Only a descriptor that starts with a module run is rewritten: without one, a lone `__init__`
+    // segment and repeated leading terms are real names.
+    #[test]
+    fn descriptor_without_a_leading_module_keeps_init_and_repeated_terms() {
+        let mut index = index_of(vec![symbol_with(&[("__init__", SegmentKind::Meta)], SymbolKind::Other)]);
+        canonicalize_scip_python_descriptors(&mut index);
+        assert_eq!(only_path(&index), "__init__");
+
+        let mut index = index_of(vec![symbol_with(
+            &[("size", SegmentKind::Term), ("size", SegmentKind::Term)],
+            SymbolKind::Constant,
+        )]);
+        canonicalize_scip_python_descriptors(&mut index);
+        assert_eq!(only_path(&index), "size/size");
+    }
+
     #[test]
     fn near_doubled_names_are_unchanged() {
         let attributes = [("size", SegmentKind::Term), ("_size", SegmentKind::Term)];
@@ -1256,6 +1272,41 @@ mod tests {
         assert_eq!(module_references(&index, &["app"], SymbolClass::External), None);
     }
 
+    // A use below a relative import, outside its statement, resolves to the module that document's
+    // own import names, even when another package imports the same relative name elsewhere.
+    #[test]
+    fn use_below_an_import_resolves_to_the_documents_own_target() {
+        let index = resolve_with_sources(
+            &[
+                ("pkg/a/consumer.py", "from .app import run\n\nrun()\n"),
+                ("pkg/b/consumer.py", "from .app import run\n"),
+            ],
+            vec![
+                workspace_module(&["pkg", "a", "consumer"], "pkg/a/consumer.py"),
+                workspace_module(&["pkg", "b", "consumer"], "pkg/b/consumer.py"),
+                workspace_module(&["pkg", "a", "app"], "pkg/a/app.py"),
+                workspace_module(&["pkg", "b", "app"], "pkg/b/app.py"),
+                external_module(
+                    &["app"],
+                    &[
+                        ("pkg/a/consumer.py", 0),
+                        ("pkg/a/consumer.py", 2),
+                        ("pkg/b/consumer.py", 0),
+                    ],
+                ),
+            ],
+        );
+        assert_eq!(
+            module_references(&index, &["pkg", "a", "app"], SymbolClass::InWorkspace),
+            Some(vec![at("pkg/a/consumer.py", 0), at("pkg/a/consumer.py", 2)])
+        );
+        assert_eq!(
+            module_references(&index, &["pkg", "b", "app"], SymbolClass::InWorkspace),
+            Some(vec![at("pkg/b/consumer.py", 0)])
+        );
+        assert_eq!(module_references(&index, &["app"], SymbolClass::External), None);
+    }
+
     // A document with no relative import (a re-exporting module's user) follows the workspace only
     // when every relative import of that name resolves to one module.
     #[test]
@@ -1429,6 +1480,10 @@ mod tests {
         assert!(text.contains("exit status: 4"), "{text}");
         assert!(text.contains("node crashed"), "{text}");
         assert!(!text.contains("install scip-python"), "{text}");
+        assert!(
+            text.contains("reinstall it with `npm install -g @sourcegraph/scip-python`"),
+            "{text}"
+        );
     }
 
     /// A fake environment under `root`: a `bin/python` stub running `python_body` and a
@@ -1564,16 +1619,6 @@ mod tests {
         }
     }
 
-    // A missing scip-python names the install command and the cause the operating system gave.
-    #[test]
-    fn missing_tool_message_names_install_command() {
-        let err = PythonAdapter::discover_version(PythonIndexer::ScipPython, "/nonexistent/scip-python")
-            .expect_err("a missing tool refuses");
-        let text = err.to_string();
-        assert!(text.contains("npm install -g @sourcegraph/scip-python"), "{text}");
-        assert!(text.contains("No such file or directory"), "{text}");
-    }
-
     // An environment whose lib/ holds no site-packages names the directory, the environment, and
     // the flag that points elsewhere.
     #[test]
@@ -1679,6 +1724,25 @@ mod tests {
         std::fs::create_dir(site_b.join("bar-2.0.dist-info")).unwrap();
         let reordered = package_fingerprint(&site_b).unwrap();
         assert_eq!(after, reordered, "the fingerprint is a function of the set, not order");
+    }
+
+    // Only `*.dist-info` directories enter the fingerprint: bytecode caches, plain package
+    // directories, and files whose names end `.dist-info` do not.
+    #[test]
+    fn package_fingerprint_ignores_entries_that_are_not_dist_info_directories() {
+        let (_guard, site) = canonical_tempdir();
+        std::fs::create_dir(site.join("foo-1.0.dist-info")).unwrap();
+        let baseline = package_fingerprint(&site).unwrap();
+
+        std::fs::create_dir(site.join("__pycache__")).unwrap();
+        std::fs::create_dir(site.join("foo")).unwrap();
+        std::fs::write(site.join("stray-2.0.dist-info"), "").unwrap();
+        std::fs::write(site.join("foo.py"), "").unwrap();
+        assert_eq!(package_fingerprint(&site).unwrap(), baseline);
+
+        // Positive control: a real distribution does change it.
+        std::fs::create_dir(site.join("bar-2.0.dist-info")).unwrap();
+        assert_ne!(package_fingerprint(&site).unwrap(), baseline);
     }
 
     #[test]
@@ -1830,6 +1894,29 @@ mod tests {
         assert!(rejected_file("ty-scip: Failed to discover local Python environment\n", &root).is_none());
     }
 
+    // Leading shebang, licence-comment, and blank lines do not make a file a PEP 723 script: it is
+    // excluded by its path, while a script with the same lines plus the marker gets exclude-scripts.
+    #[test]
+    fn leading_comments_without_a_script_marker_get_a_path_exclude() {
+        let (_guard, root) = canonical_tempdir();
+        let header = "#!/usr/bin/env python3\n# Licensed under the MIT licence.\n\n";
+        std::fs::write(root.join("plain.py"), format!("{header}x = 1\n")).unwrap();
+        std::fs::write(root.join("script.py"), format!("{header}# /// script\n# ///\nx = 1\n")).unwrap();
+
+        let remedy_for = |named: &str| {
+            let stderr = format!("project file has no importable module name: {named}\n");
+            let Some(SemanticError::RejectedFile { remedy, .. }) = rejected_file(&stderr, &root) else {
+                panic!("typed");
+            };
+            remedy
+        };
+        let plain = remedy_for("plain.py");
+        assert!(plain.contains("add `plain.py` to `exclude`"), "{plain}");
+        assert!(!plain.contains("exclude-scripts"), "{plain}");
+        let script = remedy_for("script.py");
+        assert!(script.contains("exclude-scripts = true"), "{script}");
+    }
+
     // ty-scip names a refused file by its absolute, symlink-resolved path; the remedy names it relative
     // to the project root, so it can be pasted into the project's configuration as printed.
     #[test]
@@ -1945,6 +2032,10 @@ mod tests {
         assert!(
             message.contains("npm install -g @sourcegraph/scip-python"),
             "the error says how to install it: {message}"
+        );
+        assert!(
+            message.contains("No such file or directory"),
+            "the error carries the cause the operating system gave: {message}"
         );
     }
 }

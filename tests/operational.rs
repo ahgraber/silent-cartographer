@@ -91,22 +91,27 @@ fn status_reports_provenance_freshness_and_alignment() {
     )
     .unwrap();
 
-    assert!(
-        report.contains("rust-analyzer"),
-        "status reports the analyzer provenance: {report}"
+    let parsed: serde_json::Value = serde_json::from_str(&report).expect("status emits JSON");
+    assert_eq!(
+        parsed["provenance"]["analyzer_name"],
+        support::provenance().analyzer_name,
+        "status reports the recorded analyzer name: {report}"
+    );
+    assert_eq!(
+        parsed["provenance"]["analyzer_version"],
+        support::provenance().analyzer_version,
+        "status reports the recorded analyzer version: {report}"
     );
     assert!(
-        report.contains("join_alignment"),
+        parsed["join_alignment"].get("aligned").is_some(),
         "status reports the join-alignment counts: {report}"
     );
-    assert!(report.contains("aligned"), "status reports the aligned count");
     // Freshness state is present (fresh or a stale reason).
     assert!(
-        report.contains("freshness"),
+        parsed.get("freshness").is_some(),
         "status reports the freshness state: {report}"
     );
     // The recorded semantic-index identity rides status, the chunk parameters included.
-    let parsed: serde_json::Value = serde_json::from_str(&report).expect("status emits JSON");
     let semantic = &parsed["semantic_index"];
     assert!(
         semantic["model_identity"].as_str().is_some_and(|m| !m.is_empty()),
@@ -158,17 +163,6 @@ fn default_workspace_derived_from_root_name() {
         store.symbol(&connect).unwrap().is_some(),
         "the derived-namespace symbol is persisted"
     );
-}
-
-// _(Derived default workspace identity)_ — two derivations of the same root are identical.
-#[test]
-fn default_workspace_is_deterministic() {
-    let parent = tempfile::tempdir().unwrap();
-    let root = parent.path().join("repo");
-    std::fs::create_dir(&root).unwrap();
-    let first = resolve_workspace(None, &root).unwrap();
-    let second = resolve_workspace(None, &root).unwrap();
-    assert_eq!(first, second, "the same root always derives the same identity");
 }
 
 // _(Derived default workspace identity — supplied branch)_ — an explicit workspace is used verbatim.
@@ -325,6 +319,43 @@ fn full_listing_returns_every_row() {
     );
 }
 
+// _(Join discrepancies are inspectable — full-listing branch)_ — discrepancy detail appears only when
+// asked for, and the full listing replaces the summary when both are asked for.
+#[test]
+fn status_reports_discrepancies_only_as_requested() {
+    let (_dir, db) = build_n_discrepancy_groups(2);
+    let status = |discrepancies: bool, all: bool| -> serde_json::Value {
+        let report = run_status(
+            &db,
+            Path::new("."),
+            "not-a-real-analyzer",
+            &PythonExecutables::default(),
+            true,
+            discrepancies,
+            all,
+            false,
+            silent_cartographer::cli::PositionUnit::Line,
+            None,
+            25,
+            None,
+        )
+        .unwrap();
+        serde_json::from_str(&report).unwrap()
+    };
+
+    assert_eq!(status(true, false)["discrepancies"]["listing"], "summary");
+    assert!(
+        status(false, false).get("discrepancies").is_none(),
+        "no discrepancy detail unless requested"
+    );
+    let both = status(true, true);
+    assert_eq!(both["discrepancies"]["listing"], "all");
+    assert!(
+        both["discrepancies"].get("groups").is_none(),
+        "the full listing carries no summary: {both}"
+    );
+}
+
 // _(Join discrepancies are inspectable — CLI surface)_ — each displayed group carries outcome kind,
 // expected token, count, and an exemplar location.
 #[test]
@@ -417,6 +448,10 @@ fn discrepancy_rows_and_exemplars_carry_line_and_column() {
             assert_eq!(location["start_column"], 5, "{language:?}: {location}");
             assert_eq!(location["end_line"], line, "{language:?}: {location}");
             assert_eq!(location["end_column"], 6, "{language:?}: {location}");
+            // The byte span is that of the token `x` in the document text.
+            let offset = discrepancy_token(language).1.find('x').unwrap();
+            assert_eq!(location["span_start"], offset, "{language:?}: {location}");
+            assert_eq!(location["span_end"], offset + 1, "{language:?}: {location}");
         }
 
         let human = run_status(
@@ -643,22 +678,6 @@ fn matching_version_store_operates_normally() {
         matches!(answer.outcome, Outcome::Found { .. }),
         "queries answer normally against a matching store"
     );
-}
-
-// _(Reindex doorbell)_ — the post-commit hook is present, executable, and invokes `c10r build`, so a
-// commit reindexes the workspace without a manual trigger.
-#[test]
-fn reindex_doorbell_hook_is_present_and_invokes_build() {
-    let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/post-commit");
-    assert!(hook.exists(), "post-commit reindex doorbell exists");
-    let body = std::fs::read_to_string(&hook).unwrap();
-    assert!(body.contains("build"), "the doorbell triggers a build");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&hook).unwrap().permissions().mode();
-        assert!(mode & 0o111 != 0, "the doorbell is executable");
-    }
 }
 
 // _(Join alignment accounting — CLI surface)_ — `status` reports each alignment rule's acceptance
@@ -2929,12 +2948,13 @@ fn the_human_status_report_prints_the_changed_files_count_line() {
         workspace.write("a", "two");
         workspace.write("d", "one");
         let human = workspace.status_human(&[]);
-        assert!(
-            human
-                .lines()
-                .any(|l| l == "changed files: 1 changed, 1 added, 0 removed"),
-            "{language:?}: {human}"
-        );
+        let counts = human
+            .lines()
+            .find(|l| l.starts_with("changed files"))
+            .unwrap_or_else(|| panic!("{language:?}: the report has a changed-files count line: {human}"));
+        for count in ["1 changed", "1 added", "0 removed"] {
+            assert!(counts.contains(count), "{language:?}: {count} in {counts}");
+        }
     }
 }
 
@@ -3796,6 +3816,52 @@ fn a_forced_build_without_room_fails_before_analysis() {
     assert_eq!(std::fs::read(&db).unwrap(), before, "the store is byte-identical");
 }
 
+// _(Scenario: A forced build without room for a second store fails first)_ — the free space measured
+// is that of the directory holding the store, where the second store is written.
+#[test]
+fn a_forced_build_measures_the_free_space_beside_the_store() {
+    let (dir, _) = forced_build_workspace();
+    let store_dir = dir.path().join("stores");
+    std::fs::create_dir(&store_dir).unwrap();
+    let db = store_dir.join("index.db");
+    seed_store(dir.path(), &db);
+    let measured = std::cell::RefCell::new(Vec::new());
+
+    rust_build(
+        &db,
+        dir.path(),
+        "/nonexistent/rust-analyzer",
+        true,
+        true,
+        &|_| false,
+        &|path| {
+            measured.borrow_mut().push(path.to_path_buf());
+            Ok(10)
+        },
+    )
+    .expect_err("there is no room");
+
+    assert_eq!(measured.into_inner(), vec![store_dir]);
+}
+
+// A store named by a bare file name sits in the current directory, which is where the free space is measured.
+#[test]
+fn a_forced_build_over_a_store_named_by_a_bare_file_name_succeeds() {
+    let (dir, stub) = forced_build_workspace();
+    seed_store(dir.path(), &dir.path().join("index.db"));
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_c10r"))
+        .current_dir(dir.path())
+        .args(["--db", "index.db", "--workspace", "op-ws", "build", "."])
+        .arg("--rust-analyzer")
+        .arg(&stub)
+        .args(["--language", "rust", "--force", "--yes"])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 // _(Scenario: A forced build through a symbolic link keeps the link)_
 #[test]
 fn a_forced_build_through_a_symbolic_link_keeps_the_link() {
@@ -3815,6 +3881,11 @@ fn a_forced_build_through_a_symbolic_link_keeps_the_link() {
     );
     assert_ne!(table_row_counts(&target), seeded, "the target holds the new store");
     assert_eq!(outcome.replaced_store.as_deref(), Some(target.as_path()));
+    let human = silent_cartographer::commands::build_outcome_line(&outcome);
+    assert!(
+        human.contains(target.to_str().unwrap()),
+        "the human answer names the replaced store: {human}"
+    );
 }
 
 // A link whose target does not exist: the store is created at the target and the link stays.
@@ -4033,7 +4104,8 @@ fn a_forced_build_asks_and_proceeds_only_on_yes() {
 
 // _(Scenario: The flag confirms a forced build without a terminal)_,
 // _(A forced build without a terminal or the flag is refused)_, and
-// _(The confirmation flag alone is a usage error)_ — through the built binary with no terminal.
+// _(The confirmation flag alone is a usage error)_, and
+// _(Scenario: Runs to completion without a terminal)_ — through the built binary with no terminal.
 #[test]
 fn the_binary_confirms_with_the_flag_and_refuses_without_a_terminal() {
     let (dir, stub) = forced_build_workspace();

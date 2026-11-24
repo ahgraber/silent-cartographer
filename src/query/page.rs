@@ -729,30 +729,6 @@ mod tests {
         );
     }
 
-    // _(Dependents order selector: a continuation token binds its ordering)_ — two identities
-    // differing only in the order mode hash differently, so a token issued under one ordering can
-    // never validate against the other.
-    #[test]
-    fn identities_differing_only_in_order_mode_hash_differently() {
-        let mut ranked = identity(1);
-        ranked.ordering = Some(OrderingIdentity::with_version("ranked", 1));
-        let mut unranked = identity(1);
-        unranked.ordering = Some(OrderingIdentity::with_version("unranked", 1));
-        assert_ne!(ranked.hash(), unranked.hash());
-    }
-
-    // _(Dependents order selector: a continuation token does not outlive its ranking model)_ —
-    // two identities differing only in the rank version hash differently, so a token never
-    // outlives its ranking model.
-    #[test]
-    fn identities_differing_only_in_rank_version_hash_differently() {
-        let mut old = identity(1);
-        old.ordering = Some(OrderingIdentity::with_version("ranked", 1));
-        let mut new = identity(1);
-        new.ordering = Some(OrderingIdentity::with_version("ranked", 2));
-        assert_ne!(old.hash(), new.hash());
-    }
-
     // _(Bounded and resumable answers: mismatched continuation token refused)_ — every field of the
     // query identity affects the parameter hash, so a token issued under one value of any parameter
     // is refused rather than resumed under another.
@@ -952,5 +928,182 @@ mod tests {
             .err()
             .expect("an unadvanceable page index is refused");
         assert!(err.to_string().contains("malformed"), "{err}");
+    }
+
+    fn symbol_view(name: &str) -> crate::query::output::SymbolView {
+        crate::query::output::SymbolView {
+            canonical_id: CanonicalId::from_raw(format!("test-ws::{name}")),
+            name: name.to_string(),
+            kind: "function".to_string(),
+            external: false,
+        }
+    }
+
+    // _(Bounded and resumable answers: an ambiguity refusal is not a resumable result set)_ — a
+    // well-formed, hash-matching token naming a page past the first is refused against an ambiguous
+    // or non-found outcome, since only page 0 is in range for a set with no results; a page-0 token
+    // is accepted against the same outcomes.
+    #[test]
+    fn a_page_past_the_first_is_refused_against_an_ambiguous_or_non_found_outcome() {
+        let identity = identity(2);
+        let page_zero = encode_token(&identity.hash(), 0);
+        let page_one = encode_token(&identity.hash(), 1);
+        let answers = || {
+            vec![
+                (
+                    "ambiguous",
+                    Answer::<String>::ambiguous(
+                        vec![symbol_view("a"), symbol_view("b")],
+                        provenance(),
+                        Freshness::Fresh,
+                    ),
+                ),
+                ("absent", Answer::<String>::absent(provenance(), Freshness::Fresh)),
+                ("empty", Answer::<String>::empty(provenance(), Freshness::Fresh)),
+            ]
+        };
+
+        for (label, answer) in answers() {
+            apply_pagination(answer, Some(2), Some(&page_zero), &identity)
+                .unwrap_or_else(|err| panic!("{label}: a page-0 token is in range: {err}"));
+        }
+        for (label, answer) in answers() {
+            let err = apply_pagination(answer, Some(2), Some(&page_one), &identity)
+                .expect_err("a page past the first is out of range for a set with no results");
+            assert!(
+                err.to_string().contains("0..=0"),
+                "{label}: names the valid range: {err}"
+            );
+        }
+    }
+
+    // _(Bounded and resumable answers: an ambiguity refusal is capped at the limit)_ — a candidate
+    // list of exactly the limit is returned whole with no total; one more than the limit is capped
+    // and discloses the total.
+    #[test]
+    fn an_ambiguity_list_at_the_limit_discloses_no_total() {
+        let identity = identity(2);
+        let ambiguous = |names: &[&str]| {
+            let candidates = names.iter().map(|name| symbol_view(name)).collect();
+            Answer::<String>::ambiguous(candidates, provenance(), Freshness::Fresh)
+        };
+
+        let at_limit = apply_pagination(ambiguous(&["a", "b"]), Some(2), None, &identity).unwrap();
+        let Outcome::Ambiguous {
+            candidates,
+            candidates_total,
+        } = at_limit.outcome
+        else {
+            panic!("ambiguity stays ambiguous");
+        };
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates_total, None, "nothing was withheld, so no total is disclosed");
+
+        let over_limit = apply_pagination(ambiguous(&["a", "b", "c"]), Some(2), None, &identity).unwrap();
+        let Outcome::Ambiguous {
+            candidates,
+            candidates_total,
+        } = over_limit.outcome
+        else {
+            panic!("ambiguity stays ambiguous");
+        };
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates_total, Some(3), "the withheld candidate is disclosed");
+    }
+
+    // _(Bounded and resumable answers: reference groups are capped at the limit)_ — an
+    // unresolved-call or unconfirmed-use group of exactly the limit is not marked truncated; a group
+    // one longer is.
+    #[test]
+    fn a_reference_group_at_the_limit_is_not_truncated() {
+        use crate::query::output::{Location, UnconfirmedUse, UnconfirmedUses, UnresolvedCallView, UnresolvedCalls};
+
+        let call = || UnresolvedCallView {
+            receiver: None,
+            receiver_shortened: None,
+            location: Location {
+                document_path: "src/a.rs".to_string(),
+                span_start: 0,
+                span_end: 1,
+                line_column: crate::query::output::LineColumns::from(None),
+            },
+            enclosing: None,
+        };
+        let usage = || UnconfirmedUse {
+            document_path: "src/a.rs".to_string(),
+            location: None,
+            reason: "stale".to_string(),
+            candidates: None,
+            candidates_total: None,
+            candidates_shortened: None,
+            found_text: None,
+            found_text_shortened: None,
+        };
+        let answer_with = |count: usize| {
+            let mut answer = Answer::found(vec!["a".to_string()], provenance(), Freshness::Fresh);
+            answer.unresolved_calls = Some(UnresolvedCalls {
+                name: "f".to_string(),
+                total: count,
+                truncated: false,
+                calls: (0..count).map(|_| call()).collect(),
+            });
+            answer.unconfirmed_uses = Some(UnconfirmedUses {
+                total: count,
+                truncated: false,
+                uses: (0..count).map(|_| usage()).collect(),
+            });
+            answer
+        };
+        let identity = identity(2);
+
+        let at_limit = apply_pagination(answer_with(2), Some(2), None, &identity).unwrap();
+        let (calls, uses) = (at_limit.unresolved_calls.unwrap(), at_limit.unconfirmed_uses.unwrap());
+        assert!(
+            !calls.truncated && calls.calls.len() == 2,
+            "a group at the limit is whole"
+        );
+        assert!(!uses.truncated && uses.uses.len() == 2, "a group at the limit is whole");
+
+        let over_limit = apply_pagination(answer_with(3), Some(2), None, &identity).unwrap();
+        let (calls, uses) = (
+            over_limit.unresolved_calls.unwrap(),
+            over_limit.unconfirmed_uses.unwrap(),
+        );
+        assert!(
+            calls.truncated && calls.calls.len() == 2,
+            "a longer group is cut and disclosed"
+        );
+        assert!(
+            uses.truncated && uses.uses.len() == 2,
+            "a longer group is cut and disclosed"
+        );
+    }
+
+    // _(Similar mutual pairs: walk-paged answers)_ — a walk page that stopped with results remaining
+    // discloses truncation and a cursor that resumes at the next page index after the last visited
+    // symbol; the final resumed page keeps its page block without a cursor; a complete first page
+    // carries no page block.
+    #[test]
+    fn walk_pages_advance_the_page_index_and_the_last_page_keeps_its_block() {
+        let identity = identity(2);
+        let after = CanonicalId::from_raw("test-ws::last");
+
+        let first = walk_page(2, 0, Some(&after), &identity).expect("a stopped walk discloses a page");
+        assert!(first.truncated && first.page_index == 0 && first.returned == 2 && first.total.is_none());
+        let resume = resolve_walk_resume(first.cursor.as_deref(), Some(2), &identity).unwrap();
+        assert_eq!(resume.page_index, 1, "the cursor names the next page");
+        assert_eq!(
+            resume.after,
+            Some(after.clone()),
+            "the cursor resumes after the last visited symbol"
+        );
+
+        let last = walk_page(1, 2, None, &identity).expect("a resumed final page keeps its page block");
+        assert!(!last.truncated && last.page_index == 2 && last.returned == 1 && last.cursor.is_none());
+
+        assert!(
+            walk_page(1, 0, None, &identity).is_none(),
+            "a complete first page carries no block"
+        );
     }
 }

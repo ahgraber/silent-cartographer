@@ -551,6 +551,32 @@ rename to new_name.rs
         assert_eq!(changes[0].pre_path.as_deref(), Some("tab\there\u{e9}.rs"));
     }
 
+    // Each single-character C escape git emits unquotes to its own byte; an escape outside that set
+    // makes the whole value no path.
+    #[test]
+    fn each_named_c_escape_unquotes_to_its_byte() {
+        let table: [(&str, &str); 9] = [
+            (r"x\\y", "x\\y"),
+            (r#"x\"y"#, "x\"y"),
+            (r"x\ay", "x\u{07}y"),
+            (r"x\by", "x\u{08}y"),
+            (r"x\fy", "x\u{0c}y"),
+            (r"x\ny", "x\ny"),
+            (r"x\ry", "x\ry"),
+            (r"x\ty", "x\ty"),
+            (r"x\vy", "x\u{0b}y"),
+        ];
+        for (quoted, expected) in table {
+            let value = format!("\"{quoted}\"");
+            assert_eq!(parse_path_value(&value).as_deref(), Some(expected), "{quoted}");
+        }
+        assert_eq!(
+            parse_path_value(r#""x\qy""#),
+            None,
+            "an escape git never emits is no path"
+        );
+    }
+
     // A renamed file's change is kept when narrowing to its post-change directory and when narrowing
     // to its pre-change directory; an unrelated change is dropped; a directory-component prefix never
     // selects a sibling whose name merely shares the same characters (`src/net` must not select

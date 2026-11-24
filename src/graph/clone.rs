@@ -940,6 +940,18 @@ mod tests {
         assert_eq!(breaks(6), [false; 5]);
     }
 
+    /// A neighbour that holds data in one sequence only is not part of the stretch: three data tokens
+    /// followed by it fall short of a stretch of four, while a neighbour that is data in both reaches it.
+    #[test]
+    fn a_neighbour_that_is_data_in_one_sequence_only_does_not_extend_the_stretch() {
+        let a = spelled("1 , 2 ;");
+        let one_sided = spelled("9 , 2 +");
+        let both = spelled("9 , 2 ,");
+        assert!(a[3].data && !one_sided[3].data);
+        assert_eq!(data_breaks(&a, &one_sided, (0, 0), 3, 4), [false; 3]);
+        assert_eq!(data_breaks(&a, &both, (0, 0), 3, 4), [true, false, false]);
+    }
+
     /// A deterministic xorshift sequence for the generated cases.
     struct Generator(u64);
 
@@ -1156,6 +1168,219 @@ mod tests {
         assert_eq!(
             data_texts("f({\"a\": 1}, b=2)\n", Language::Python),
             ["(", "{", "\"a\"", ":", "1", "}", ",", "2", ")"]
+        );
+    }
+
+    /// Doc comments on a nested item inside the hashed span are not tokens, whatever their text.
+    #[test]
+    fn a_doc_comment_on_a_nested_item_is_disregarded() {
+        let plain = keys_of("fn f() -> u32 {\n    fn g() -> u32 { 1 }\n    g()\n}");
+        for doc in ["/// Inner helper.", "/// A different note.\n    /// Over two lines."] {
+            let documented = keys_of(&format!(
+                "fn f() -> u32 {{\n    {doc}\n    fn g() -> u32 {{ 1 }}\n    g()\n}}"
+            ));
+            assert_eq!(documented.formatting_key, plain.formatting_key, "{doc}");
+        }
+    }
+
+    /// The comparable tokens of `source` over its whole text, each `(name, text)` of `contained` being
+    /// a symbol whose span is the first occurrence of `text`; a boundary is shown as `|name`.|name` for a boundary and the
+    /// token text otherwise.
+    fn comparable_shape(source: &str, contained: &[(&str, &str)]) -> Vec<String> {
+        let tree = SyntaxTree::parse(source, Language::Rust).expect("fixture parses");
+        let ids: Vec<CanonicalId> = contained.iter().map(|(name, _)| CanonicalId::from_raw(*name)).collect();
+        let spans: Vec<(ByteSpan, &CanonicalId)> = contained
+            .iter()
+            .zip(&ids)
+            .map(|((_, text), id)| {
+                let start = source.find(text).expect("fixture holds the contained item");
+                (
+                    ByteSpan {
+                        start,
+                        end: start + text.len(),
+                    },
+                    id,
+                )
+            })
+            .collect();
+        let whole = ByteSpan {
+            start: 0,
+            end: source.len(),
+        };
+        comparable_tokens(&tree, whole, &spans)
+            .into_iter()
+            .map(|token| match token.class {
+                TokenClass::Boundary => format!("|{}", token.text),
+                _ => token.text,
+            })
+            .collect()
+    }
+
+    /// Contained spans that do not overlap stay separate boundaries; the tokens between them remain.
+    #[test]
+    fn disjoint_contained_spans_keep_the_tokens_between_them() {
+        let shape = comparable_shape(
+            "fn f() { a(); fn g() {} b(); fn h() {} c(); }",
+            &[("g", "fn g() {}"), ("h", "fn h() {}")],
+        );
+        assert_eq!(shape.join(" "), "fn f ( ) { a ( ) ; |g b ( ) ; |h c ( ) ; }");
+    }
+
+    /// Contained spans that touch with no gap are two boundaries, and the token that starts where
+    /// the last one ends is kept.
+    #[test]
+    fn touching_contained_spans_are_two_boundaries_and_the_token_after_is_kept() {
+        let shape = comparable_shape("fn f(){fn g(){}fn h(){}}", &[("g", "fn g(){}"), ("h", "fn h(){}")]);
+        assert_eq!(shape.join(" "), "fn f ( ) { |g |h }");
+    }
+
+    /// A sequence of exactly the guaranteed length holds one window, so it yields one fingerprint.
+    #[test]
+    fn a_sequence_of_exactly_the_guaranteed_length_yields_one_fingerprint() {
+        let input = tokens(TokenClass::Other, "t", guaranteed_fragment_length(K, W));
+        let selected = winnow(&input, K, W);
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].1 < W);
+    }
+
+    /// When every k-gram hashes alike, each window selects its rightmost k-gram: window `n` selects
+    /// k-gram `n + W - 1`.
+    #[test]
+    fn on_repetitive_input_each_window_selects_its_rightmost_kgram() {
+        let count = 40;
+        let input: Vec<SpelledToken> = (0..count)
+            .map(|start| SpelledToken {
+                class: TokenClass::Other,
+                text: "x".to_string(),
+                start,
+                data: false,
+            })
+            .collect();
+        let windows = (count - K + 1) - W + 1;
+        let positions: Vec<usize> = winnow(&input, K, W).into_iter().map(|(_, position)| position).collect();
+        assert_eq!(positions, (W - 1..W - 1 + windows).collect::<Vec<_>>());
+    }
+
+    /// Two copied blocks whose seeds share `i + j` but lie on different diagonals are both reported.
+    #[test]
+    fn seeds_on_different_diagonals_with_equal_sums_are_each_followed() {
+        let ten = "A0 A1 A2 A3 A4 A5 A6 A7 A8 A9";
+        // `a[5..10]` equals `b[0..5]` (diagonal +5) and `a[0..10]` equals `b[5..15]` (diagonal -5).
+        let a = spelled(ten);
+        let b = spelled(&format!("A5 A6 A7 A8 A9 {ten}"));
+        let runs = shared_runs(&a, &b, &[(0, 5), (5, 0)], 5, K);
+        assert_eq!(
+            runs,
+            vec![
+                SharedRun {
+                    a_start: 0,
+                    b_start: 5,
+                    length: 10,
+                    exact: true
+                },
+                SharedRun {
+                    a_start: 5,
+                    b_start: 0,
+                    length: 5,
+                    exact: true
+                },
+            ]
+        );
+    }
+
+    /// A seed out of range, or on tokens that differ, contributes nothing and does not panic; a
+    /// valid seed on the same sequences does report the run.
+    #[test]
+    fn an_out_of_range_seed_and_a_colliding_seed_contribute_nothing() {
+        let a = spelled("+ - * / %");
+        let b = spelled("+ - * / ^");
+        let shorter = spelled("+ - *");
+        let run = |length| SharedRun {
+            a_start: 0,
+            b_start: 0,
+            length,
+            exact: true,
+        };
+        assert_eq!(shared_runs(&a, &b, &[(0, 0)], 3, K), vec![run(4)]);
+        assert!(shared_runs(&a, &b, &[(4, 4)], 3, K).is_empty());
+        assert!(shared_runs(&a, &a, &[(a.len(), 0), (0, a.len()), (a.len() + 3, 1)], 3, K).is_empty());
+        assert!(shared_runs(&a, &shorter, &[(0, shorter.len()), (a.len() - 1, shorter.len())], 3, K).is_empty());
+        assert_eq!(shared_runs(&a, &shorter, &[(0, 0)], 3, K), vec![run(3)]);
+    }
+
+    /// A subject longer than the other sequence, sharing a run that ends at the other's last token,
+    /// reports the run.
+    #[test]
+    fn a_run_ending_at_the_shorter_sequences_end_is_reported() {
+        let a = spelled("+ - * / % ^ &");
+        let b = spelled("- * / %");
+        assert_eq!(
+            shared_runs(&a, &b, &[(1, 0)], 3, K),
+            vec![SharedRun {
+                a_start: 1,
+                b_start: 0,
+                length: 4,
+                exact: true
+            }]
+        );
+    }
+
+    /// The same holds for a run seeded away from the start of the shorter sequence.
+    #[test]
+    fn a_run_seeded_inside_the_shorter_sequence_and_ending_at_its_end_is_reported() {
+        let a = spelled("+ - * / % ^ &");
+        let b = spelled("^ - * / %");
+        assert_eq!(
+            shared_runs(&a, &b, &[(1, 1)], 3, K),
+            vec![SharedRun {
+                a_start: 1,
+                b_start: 1,
+                length: 4,
+                exact: true
+            }]
+        );
+    }
+
+    /// A data token following the run in the longer sequence, where the shorter one has ended, is
+    /// not a data stretch to measure and does not panic.
+    #[test]
+    fn a_data_token_after_the_run_where_the_other_sequence_ends_is_not_read() {
+        let a = spelled("x + y ,");
+        let b = spelled("x + y");
+        assert!(a[3].data);
+        assert_eq!(
+            shared_runs(&a, &b, &[(0, 0)], 3, K),
+            vec![SharedRun {
+                a_start: 0,
+                b_start: 0,
+                length: 3,
+                exact: true
+            }]
+        );
+    }
+
+    /// Two copied blocks on one diagonal, separated by a token spelled differently, are both reported.
+    #[test]
+    fn copied_blocks_on_one_diagonal_either_side_of_a_changed_token_are_both_reported() {
+        let a = spelled("P0 P1 P2 B0 B1 B2 B3 B4 C0 D0 D1 D2 D3 D4");
+        let b = spelled("Q0 Q1 Q2 B0 B1 B2 B3 B4 C1 D0 D1 D2 D3 D4");
+        let runs = shared_runs(&a, &b, &[(3, 3), (9, 9)], 5, K);
+        assert_eq!(
+            runs,
+            vec![
+                SharedRun {
+                    a_start: 3,
+                    b_start: 3,
+                    length: 5,
+                    exact: true
+                },
+                SharedRun {
+                    a_start: 9,
+                    b_start: 9,
+                    length: 5,
+                    exact: true
+                },
+            ]
         );
     }
 }

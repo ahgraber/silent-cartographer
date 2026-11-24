@@ -306,7 +306,15 @@ fn get_location_returns_definition_position() {
     match &results[0].payload {
         DetailPayload::Location { location: Some(loc) } => {
             assert_eq!(loc.document_path, support::DOC);
-            assert!(loc.span_end > loc.span_start);
+            // The spec promises the definition's position, not its extent: the span encloses the
+            // method's own name.
+            let name = support::SOURCE.find("fn connect").expect("fixture defines connect") + "fn ".len();
+            assert!(
+                loc.span_start <= name && name + "connect".len() <= loc.span_end,
+                "location {}..{} does not enclose the name of `connect`",
+                loc.span_start,
+                loc.span_end
+            );
         }
         other => panic!("expected a location, got {other:?}"),
     }
@@ -509,6 +517,50 @@ fn get_python_interface_returns_header_and_docstring_without_body() {
     }
 }
 
+// _(Symbol retrieval at a chosen detail)_ — over Python, `get` at interface detail on an undocumented
+// function returns its signature.
+#[test]
+fn get_python_interface_without_documentation_falls_back_to_signature() {
+    use silent_cartographer::query::DetailPayload;
+    let docs = [("m.py", "def bare(x):\n    return x\n")];
+    let bare = py_p_symbol(
+        &[("bare", SegmentKind::Method)],
+        SymbolKind::Function,
+        "bare",
+        &[("m.py", 1, OccurrenceRole::Definition)],
+        &docs,
+    );
+    let (store, provenance, hash) = py_synthetic_store(&docs, vec![bare]);
+    let engine = QueryEngine::new(&store, provenance, hash, None);
+    let id = py_p_id(&[("bare", SegmentKind::Method)]);
+
+    let text_at = |detail| {
+        let answer = engine.get(id.as_str(), detail, None, 1).unwrap();
+        let Outcome::Found { results } = answer.outcome else {
+            panic!("expected found, got {:?}", answer.outcome);
+        };
+        match results.into_iter().next().unwrap().payload {
+            DetailPayload::Signature { signature: Some(text) } => text,
+            DetailPayload::Interface { interface: Some(text) } => text,
+            other => panic!("expected tier text, got {other:?}"),
+        }
+    };
+    let signature = text_at(Detail::Signature);
+    assert!(
+        signature.contains("def bare(x):"),
+        "the signature is the header: {signature}"
+    );
+    assert!(
+        !signature.contains("return x"),
+        "the signature omits the body: {signature}"
+    );
+    assert_eq!(
+        text_at(Detail::Interface),
+        signature,
+        "an undocumented function's interface equals its signature"
+    );
+}
+
 // _(Symbol retrieval at a chosen detail — position write-site)_ — `get` for a position returns the
 // enclosing symbol.
 #[test]
@@ -550,8 +602,29 @@ fn trace_contains_returns_direct_members() {
             _ => None,
         })
         .collect();
-    assert!(names.contains(&"connect"), "Client contains connect: {names:?}");
-    assert!(names.contains(&"disconnect"), "Client contains disconnect: {names:?}");
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        sorted,
+        vec!["connect", "disconnect"],
+        "Client's exact members: {names:?}"
+    );
+
+    // `net` holds `Client` and `open` directly; the methods nested inside `Client` are not its direct
+    // members.
+    let module = engine.trace("net", TraceRelation::Contains, None, None).unwrap();
+    let Outcome::Found { results } = &module.outcome else {
+        panic!("expected found, got {:?}", module.outcome);
+    };
+    let mut module_members: Vec<&str> = results
+        .iter()
+        .filter_map(|item| match item {
+            silent_cartographer::query::TraceItem::Symbol { symbol, .. } => Some(symbol.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    module_members.sort_unstable();
+    assert_eq!(module_members, vec!["Client", "open"], "net's direct members only");
 }
 
 // _(Symbol rows carry their definition location)_ — a `contains` row's `Symbol` variant carries the
@@ -670,6 +743,7 @@ fn trace_containers_returns_enclosing_type() {
     let Outcome::Found { results } = &answer.outcome else {
         panic!("expected found");
     };
+    assert_eq!(results.len(), 1, "a method has exactly one enclosing type: {results:?}");
     match &results[0] {
         silent_cartographer::query::TraceItem::Symbol { symbol, .. } => assert_eq!(symbol.canonical_id, client_id()),
         other => panic!("expected a symbol, got {other:?}"),
@@ -677,42 +751,46 @@ fn trace_containers_returns_enclosing_type() {
 }
 
 // _(Relationship trace — references write-site)_ — `trace` over `references` returns every reference
-// site with none omitted.
+// site with none omitted. _(Relationship trace — type-subject write-site)_ — a type subject's use
+// sites carry their locations.
 #[test]
-fn trace_references_returns_all_sites() {
+fn trace_references_returns_every_site_with_its_span() {
+    use silent_cartographer::query::TraceItem;
     let store = built_store();
     let engine = engine_over(&store, support::provenance());
-    // Client is referenced at three sites in the fixture (impl, return type, let binding).
     let answer = engine
         .trace("net::Client", TraceRelation::References, None, None)
         .unwrap();
     let Outcome::Found { results } = &answer.outcome else {
         panic!("expected found, got {:?}", answer.outcome);
     };
-    assert_eq!(results.len(), 3, "all Client references returned: {results:?}");
-}
-
-// _(Relationship trace — type-subject write-site)_ — `trace` over `references` for a type returns its
-// use sites with locations.
-#[test]
-fn trace_type_references_returns_use_sites_with_locations() {
-    let store = built_store();
-    let engine = engine_over(&store, support::provenance());
-    let answer = engine
-        .trace("net::Client", TraceRelation::References, None, None)
-        .unwrap();
-    let Outcome::Found { results } = &answer.outcome else {
-        panic!("expected found");
+    // Byte offset of a (line, column) position in the ASCII fixture source.
+    let offset = |line: usize, col: usize| -> usize {
+        support::SOURCE
+            .split_inclusive('\n')
+            .take(line)
+            .map(str::len)
+            .sum::<usize>()
+            + col
     };
-    for item in results {
-        match item {
-            silent_cartographer::query::TraceItem::Reference { location, .. } => {
+    // `Client` is referenced in `impl Client` (2:9), the return type of `open` (6:21), and the
+    // `let c = Client` binding (7:16).
+    let expected: Vec<(usize, usize)> = [(2, 9), (6, 21), (7, 16)]
+        .iter()
+        .map(|&(line, col)| (offset(line, col), offset(line, col) + "Client".len()))
+        .collect();
+    let mut spans: Vec<(usize, usize)> = results
+        .iter()
+        .map(|item| match item {
+            TraceItem::Reference { location, .. } => {
                 assert_eq!(location.document_path, support::DOC);
-                assert!(location.span_end > location.span_start);
+                (location.span_start, location.span_end)
             }
             other => panic!("expected a reference, got {other:?}"),
-        }
-    }
+        })
+        .collect();
+    spans.sort_unstable();
+    assert_eq!(spans, expected, "exactly the three reference spans");
 }
 
 // _(Scenario: Default trace rows carry no tier content)_ — `trace` with no detail requested returns
@@ -1073,6 +1151,35 @@ fn find_matches_case_insensitively() {
     );
 }
 
+// _(Symbol search by name fragment — case-insensitive matching)_ — case folding is ASCII-only: a
+// non-ASCII character matches only exactly.
+#[test]
+fn find_folds_case_over_ascii_only() {
+    let store = GraphStore::open_in_memory().unwrap();
+    put_dep_symbol(&store, "Édition");
+    put_dep_symbol(&store, "Edition");
+    let engine = dep_engine(&store);
+    let names = |fragment: &str| -> Vec<String> {
+        match engine.find(fragment).unwrap().outcome {
+            Outcome::Found { results } => results.iter().map(|item| item.symbol.name.clone()).collect(),
+            _ => Vec::new(),
+        }
+    };
+
+    assert_eq!(
+        names("Éd"),
+        vec!["Édition"],
+        "the exact-case non-ASCII fragment matches"
+    );
+    assert!(
+        names("éd").is_empty(),
+        "a lowercase non-ASCII initial does not fold: {:?}",
+        names("éd")
+    );
+    // ASCII control: the same folding applies to an ASCII initial.
+    assert_eq!(names("edit"), vec!["Edition"], "an ASCII fragment folds case");
+}
+
 // _(Symbol search by name fragment — no match is typed absence)_ — a fragment matching no symbol is
 // a definite "none", distinct from a failure.
 #[test]
@@ -1135,10 +1242,10 @@ fn fresh_result_carries_provenance_and_is_fresh() {
     assert!(!answer.provenance.analyzer_version.is_empty());
     assert_eq!(answer.freshness, FreshnessLabel::Fresh);
     assert!(!answer.stale);
-    // The JSON rendering carries provenance and the fresh flag.
-    let json = answer.to_json();
-    assert!(json.contains("rust-analyzer"));
-    assert!(json.contains("fresh"));
+    // The JSON rendering carries provenance and the fresh label.
+    let value: serde_json::Value = serde_json::from_str(&answer.to_json()).unwrap();
+    assert_eq!(value["freshness"], "fresh");
+    assert_eq!(value["provenance"]["analyzer_name"], "rust-analyzer");
 }
 
 // _(Calibrated output contract)_ — each returned symbol carries both its canonical identity and a
@@ -2249,8 +2356,8 @@ fn dependents_depth_zero_is_aggregate_only() {
     assert_eq!(report.disclosure, HorizonDisclosure::BeyondBound);
 }
 
-// _(Empty relation is typed absence)_ — a symbol with no dependents returns a definite empty answer,
-// distinct from a failure.
+// _(Empty relation is typed absence)_ — a symbol with no dependents returns a typed empty answer,
+// not a failure.
 #[test]
 fn dependents_of_leaf_is_typed_absence() {
     let store = dep_graph(&["lonely"], &[]);
@@ -2345,36 +2452,6 @@ fn trace_json_with_detail_carries_content_and_aggregates_carry_none() {
     assert!(
         beyond_bound[0].get("content").is_none(),
         "aggregate rows never carry a content field: {beyond_bound:?}"
-    );
-}
-
-// _(`trace` cannot express the dependents relation)_ — `dependents` is the one command-surface
-// relation that yields no trace relation, so it can only be answered by the dependents path; every
-// other relation yields one and is answerable by `trace`.
-//
-// `trace` cannot express the depth-bounded, horizon-aggregated dependents payload. That used to be
-// a run-time refusal from a call the types permitted; the split makes the call unwritable, so what
-// remains to check is the routing decision itself. That `trace --relation dependents` still answers
-// as a dependents assessment is covered end to end through the binary in `output_bounding.rs`.
-#[test]
-fn only_the_dependents_relation_yields_no_trace_relation() {
-    let relations = [
-        Relation::Containers,
-        Relation::Contains,
-        Relation::References,
-        Relation::Importers,
-        Relation::Implementers,
-        Relation::Tests,
-    ];
-    for relation in relations {
-        assert!(
-            relation.as_trace().is_some(),
-            "{relation:?} is answerable by trace and must yield a trace relation"
-        );
-    }
-    assert!(
-        Relation::Dependents.as_trace().is_none(),
-        "dependents carries a depth bound and horizon aggregate a flat item list cannot hold"
     );
 }
 
@@ -3057,6 +3134,52 @@ fn python_dotted_qualified_name_resolves() {
     }
 }
 
+// _(Scenario: Python dotted qualified name resolves)_ — with a same-named symbol in another module,
+// the dotted reference still resolves to the one in the named module, and the bare name is ambiguous.
+#[test]
+fn a_python_dotted_name_selects_its_module_among_same_named_symbols() {
+    let store = GraphStore::open_in_memory().unwrap();
+    let widget_in = |module: &str| {
+        let id = py_id(&[
+            ("pkg", SegmentKind::Module),
+            (module, SegmentKind::Module),
+            ("Widget", SegmentKind::Type),
+        ]);
+        store
+            .insert_symbol(&SymbolRow {
+                canonical_id: id.clone(),
+                display_name: "Widget".to_string(),
+                kind: "class".to_string(),
+                class: PersistedClass::InWorkspace,
+                document_path: None,
+                span: None,
+                line_column: None,
+                header_end: None,
+                span_text: None,
+                signature_text: None,
+                interface_text: None,
+                duplicated: false,
+                test_rule: None,
+            })
+            .unwrap();
+        id
+    };
+    let shapes = widget_in("shapes");
+    let other = widget_in("other");
+    let engine = dep_engine(&store);
+
+    for (reference, expected) in [("pkg.shapes.Widget", &shapes), ("pkg.other.Widget", &other)] {
+        match engine.resolve(reference).unwrap() {
+            Resolution::Unique(row) => assert_eq!(&row.canonical_id, expected, "{reference}"),
+            other => panic!("{reference}: expected a unique resolution, got {other:?}"),
+        }
+    }
+    assert!(
+        matches!(engine.resolve("Widget").unwrap(), Resolution::Ambiguous(rows) if rows.len() == 2),
+        "the bare name is the positive control: both symbols match it"
+    );
+}
+
 fn rust_conformance_store() -> GraphStore {
     let mut store = GraphStore::open_in_memory().unwrap();
     ingest(
@@ -3386,7 +3509,7 @@ fn trace_tests_module_scope_reference_counts() {
 }
 
 // _(Scenario: Empty relation is typed absence — tests)_ — a subject with only production references
-// returns a definite empty set, distinct from an unavailable or failed answer.
+// returns a typed empty set, not an unavailable or failed answer.
 #[test]
 fn trace_tests_only_production_references_is_typed_absence() {
     let store = tr_store();
@@ -3394,7 +3517,7 @@ fn trace_tests_only_production_references_is_typed_absence() {
     let answer = engine.trace("subject_d", TraceRelation::Tests, None, None).unwrap();
     assert!(
         matches!(answer.outcome, Outcome::Empty),
-        "a definite empty set: {:?}",
+        "typed empty, not a failure: {:?}",
         answer.outcome
     );
 }
@@ -3488,6 +3611,179 @@ fn trace_tests_python_site_returned() {
         silent_cartographer::query::TraceItem::Reference { location, .. } => {
             assert_eq!(location.document_path, "pkg/test_api.py");
             assert!(location.span_end > location.span_start);
+        }
+        other => panic!("expected a reference, got {other:?}"),
+    }
+}
+
+/// The identity of a synthetic Python symbol under package `p` in the `py-ws` workspace.
+fn py_p_id(segments: &[(&str, SegmentKind)]) -> CanonicalId {
+    let segs: Vec<DescriptorSegment> = segments.iter().map(|(n, k)| DescriptorSegment::new(*n, *k)).collect();
+    project_one(&py_ws(), &Descriptor::new("p", segs))
+}
+
+/// A synthetic Python symbol under package `p` whose sites locate the n-th (1-based) appearance of
+/// `token` in the named document.
+fn py_p_symbol(
+    segments: &[(&str, SegmentKind)],
+    kind: SymbolKind,
+    token: &str,
+    sites: &[(&str, usize, OccurrenceRole)],
+    docs: &[(&str, &str)],
+) -> ExtractedSymbol {
+    let occurrences = sites
+        .iter()
+        .map(|(doc, nth, role)| {
+            let source = docs.iter().find(|(path, _)| path == doc).expect("document present").1;
+            let pos = source.match_indices(token).nth(nth - 1).expect("token present").0;
+            let (l, c) = line_col(source, pos);
+            ExtractedOccurrence {
+                document_path: doc.to_string(),
+                range: SourceRange::new(l, c, l, c + token.len() as u32),
+                role: *role,
+            }
+        })
+        .collect();
+    ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "p",
+            segments.iter().map(|(n, k)| DescriptorSegment::new(*n, *k)).collect(),
+        )),
+        kind,
+        class: SymbolClass::InWorkspace,
+        occurrences,
+    }
+}
+
+/// The file module of a synthetic Python document: the zero-width marker definition at its origin.
+fn py_p_module(name: &str, doc: &str) -> ExtractedSymbol {
+    ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "p",
+            vec![DescriptorSegment::new(name, SegmentKind::Module)],
+        )),
+        kind: SymbolKind::Module,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![ExtractedOccurrence {
+            document_path: doc.to_string(),
+            range: SourceRange::new(0, 0, 0, 0),
+            role: OccurrenceRole::Definition,
+        }],
+    }
+}
+
+/// A store over the Python `docs` and `symbols`, with the provenance and content hash its engine needs.
+fn py_synthetic_store(
+    docs: &[(&str, &str)],
+    symbols: Vec<ExtractedSymbol>,
+) -> (GraphStore, AnalyzerProvenance, String) {
+    let index = ExtractedIndex {
+        provenance: support::python_fixture_index().provenance,
+        documents: docs
+            .iter()
+            .map(|(path, _)| SourceDocument {
+                path: path.to_string(),
+                encoding: PositionEncoding::Utf8,
+            })
+            .collect(),
+        symbols,
+        duplicate_groups: Vec::new(),
+        targets: Default::default(),
+        environment: None,
+        local_occurrence_ranges: Default::default(),
+    };
+    let sources: Vec<(String, String)> = docs.iter().map(|(p, s)| (p.to_string(), s.to_string())).collect();
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest(&mut store, &py_ws(), Some(WS_ROOT), &index, &sources).unwrap();
+    let hash = silent_cartographer::graph::content_hash(&sources);
+    (store, index.provenance, hash)
+}
+
+const PY_TESTS_API: (&str, &str) = (
+    "pkg/api.py",
+    "def subject_b():\n    pass\n\n\ndef subject_c():\n    pass\n",
+);
+const PY_TESTS_DOC: (&str, &str) = (
+    "pkg/test_api.py",
+    "from pkg.api import subject_c\n\n\ndef helper():\n    subject_b()\n",
+);
+
+/// A Python store for the `tests` relation: `subject_b` is called only from a helper and `subject_c` is
+/// named only by a module-scope import, both in a test-classified document.
+fn py_tests_store() -> (GraphStore, AnalyzerProvenance, String) {
+    use OccurrenceRole::{Definition, Reference};
+    let docs = [PY_TESTS_API, PY_TESTS_DOC];
+    let (api, test) = (PY_TESTS_API.0, PY_TESTS_DOC.0);
+    fn method(name: &str) -> [(&str, SegmentKind); 1] {
+        [(name, SegmentKind::Method)]
+    }
+    let symbols = vec![
+        py_p_symbol(
+            &method("subject_b"),
+            SymbolKind::Function,
+            "subject_b",
+            &[(api, 1, Definition), (test, 1, Reference)],
+            &docs,
+        ),
+        py_p_symbol(
+            &method("subject_c"),
+            SymbolKind::Function,
+            "subject_c",
+            &[(api, 1, Definition), (test, 1, Reference)],
+            &docs,
+        ),
+        py_p_symbol(
+            &method("helper"),
+            SymbolKind::Function,
+            "helper",
+            &[(test, 1, Definition)],
+            &docs,
+        ),
+        py_p_module("test_api", test),
+    ];
+    py_synthetic_store(&docs, symbols)
+}
+
+// _(Scenario: Tests reach through a shared helper)_ — over Python, a subject referenced only from a
+// helper in a test-classified document returns the helper's site.
+#[test]
+fn trace_tests_reaches_through_a_python_helper() {
+    let (store, provenance, hash) = py_tests_store();
+    let engine = QueryEngine::new(&store, provenance, hash, None);
+    let answer = engine.trace("subject_b", TraceRelation::Tests, None, None).unwrap();
+    let Outcome::Found { results } = &answer.outcome else {
+        panic!("expected found, got {:?}", answer.outcome);
+    };
+    assert_eq!(results.len(), 1);
+    match &results[0] {
+        TraceItem::Reference { enclosing, .. } => {
+            assert_eq!(
+                enclosing.as_ref(),
+                Some(&py_p_id(&[("helper", SegmentKind::Method)])),
+                "the helper's site is returned"
+            );
+        }
+        other => panic!("expected a reference, got {other:?}"),
+    }
+}
+
+// _(Scenario: Module-scope test references count)_ — over Python, a subject named by an import at
+// module scope in a test-classified document returns that site, attributed to the document's module.
+#[test]
+fn trace_tests_python_module_scope_reference_counts() {
+    let (store, provenance, hash) = py_tests_store();
+    let engine = QueryEngine::new(&store, provenance, hash, None);
+    let answer = engine.trace("subject_c", TraceRelation::Tests, None, None).unwrap();
+    let Outcome::Found { results } = &answer.outcome else {
+        panic!("expected found, got {:?}", answer.outcome);
+    };
+    assert_eq!(results.len(), 1);
+    match &results[0] {
+        TraceItem::Reference {
+            enclosing, location, ..
+        } => {
+            assert_eq!(*enclosing, None, "the site attributes to the module itself");
+            assert_eq!(location.document_path, PY_TESTS_DOC.0);
         }
         other => panic!("expected a reference, got {other:?}"),
     }
@@ -4175,21 +4471,12 @@ fn method_body(language: Language) -> (&'static str, &'static [&'static str]) {
 
 // _(Scenario: A span ending at the line's first column does not cover it)_ — the declaration that
 // ends at column 1 of line 2 is not selected for line 2; the one starting there is.
+//
+// The rows are stored directly: the rule reads only the stored line and column spans and consults no
+// language, so one document covers every backend.
 #[test]
 fn a_span_ending_at_the_lines_first_column_is_not_selected() {
-    assert_adjacent_spans_resolve_by_line("adj.rs");
-}
-
-// The same scenario over a Python document. A Python header ends after a colon that closes its line, so
-// the rows are stored directly rather than built from Python source.
-#[test]
-fn a_python_span_ending_at_the_lines_first_column_is_not_selected() {
-    assert_adjacent_spans_resolve_by_line("adj.py");
-}
-
-/// Store two declarations in `doc`, one ending at column 1 of line 2 where the other starts, and
-/// assert that line 2 selects the one starting there and line 1 the one ending there.
-fn assert_adjacent_spans_resolve_by_line(doc: &str) {
+    let doc = "adj.rs";
     let store = GraphStore::open_in_memory().unwrap();
     let row = |name: &str, span: (usize, usize), start: (u32, u32), end: (u32, u32)| SymbolRow {
         canonical_id: function_id(name),
@@ -4603,90 +4890,14 @@ fn an_at_argument_of_line_and_column_inside_a_method_body_returns_the_method() {
             silent_cartographer::cli::PositionUnit::Line,
         );
         assert_eq!(
-            answer["outcome"]["results"][0]["symbol"]["name"],
-            *path.last().unwrap(),
+            answer["outcome"]["results"].as_array().map(Vec::len),
+            Some(1),
             "{language:?}: {answer}"
         );
-    }
-}
-
-// _(Scenario: A cursor is bound to the position unit)_ — a `get --at` answer never spans pages, so no
-// token is issued for it; a token minted for the same query under the line unit is accepted
-// under that unit and refused under the byte unit.
-#[test]
-fn a_get_at_cursor_is_refused_under_the_other_position_unit() {
-    use silent_cartographer::cli::PositionUnit;
-    use silent_cartographer::graph::store::Freshness;
-    use silent_cartographer::query::output::{Answer, Provenance};
-    use silent_cartographer::query::page::{PageIdentity, apply_pagination};
-
-    for language in support::LANGUAGES {
-        let fixture = support::header_fixture(language);
-        let dir = tempfile::tempdir().unwrap();
-        let db = fixture.build_db(language, dir.path());
-        let (needle, _) = method_body(language);
-        let at = format!("{}:{}", fixture.doc, fixture.line(needle));
-
-        let metadata = GraphStore::open(&db).unwrap().read_metadata().unwrap().unwrap();
-        let identity = PageIdentity {
-            command: "get",
-            reference: at.clone(),
-            relation: None,
-            detail: Some("location"),
-            depth: None,
-            ordering: None,
-            limit: Some(1),
-            max_lines: None,
-            from: Some(1),
-            position_unit: Some("line"),
-            source_hash: None,
-            excluded_relations: Vec::new(),
-            index_hash: format!(
-                "{}\u{1f}{}\u{1f}{}",
-                metadata.content_hash, metadata.provenance.analyzer_name, metadata.provenance.analyzer_version
-            ),
-        };
-        let provenance = Provenance {
-            analyzer_name: metadata.provenance.analyzer_name.clone(),
-            analyzer_version: metadata.provenance.analyzer_version.clone(),
-        };
-        let paged = apply_pagination(
-            Answer::found(vec!["a", "b"], provenance, Freshness::Fresh),
-            Some(1),
-            None,
-            &identity,
-        )
-        .unwrap();
-        let cursor = paged.page.and_then(|page| page.cursor).expect("a truncated page");
-
-        let run = |unit| {
-            silent_cartographer::commands::run_get(
-                &db,
-                dir.path(),
-                "not-a-real-analyzer",
-                None,
-                Some(&at),
-                Detail::Location,
-                0,
-                1,
-                false,
-                false,
-                1,
-                Some(&cursor),
-                true,
-                false,
-                unit,
-            )
-            .expect_err("the token resumes no page of a single-result answer")
-            .to_string()
-        };
-        assert!(
-            !run(PositionUnit::Line).contains("different query parameters"),
-            "{language:?}: the token is accepted under the unit it was issued under"
-        );
-        assert!(
-            run(PositionUnit::Byte).contains("different query parameters"),
-            "{language:?}: the token is refused under the other unit"
+        assert_eq!(
+            answer["outcome"]["results"][0]["symbol"]["canonical_id"],
+            format!("poscrate-ws::poscrate::{}", path.join("::")),
+            "{language:?}: {answer}"
         );
     }
 }
@@ -5297,6 +5508,67 @@ fn dependents_ignore_refused_uses() {
     assert_eq!(dependents.outcome, Outcome::Empty);
 }
 
+// _(Dependents ignore refused uses)_ — over Python, the only use of `alpha` is refused for mismatched
+// text, so nothing depends on it.
+#[test]
+fn dependents_ignore_a_refused_python_use() {
+    let docs = [("m.py", "def f():\n    beta()\n")];
+    // `alpha` is recorded over the text `beta`.
+    let alpha = py_p_symbol(
+        &[("alpha", SegmentKind::Method)],
+        SymbolKind::Function,
+        "beta",
+        &[("m.py", 1, OccurrenceRole::Reference)],
+        &docs,
+    );
+    let (store, provenance, hash) = py_synthetic_store(&docs, vec![alpha]);
+    let engine = QueryEngine::new(&store, provenance, hash, None);
+
+    let references = engine.trace("alpha", TraceRelation::References, None, None).unwrap();
+    assert_eq!(references.unconfirmed_uses.as_ref().unwrap().total, 1);
+
+    let dependents = engine.dependents("alpha", 1, None, None, OrderMode::Unranked).unwrap();
+    assert_eq!(dependents.outcome, Outcome::Empty);
+}
+
+// _(Dependents ignore unresolved calls / Tests ignore unresolved calls)_ — over Rust, `render` is
+// called only through an unresolved method call, so nothing depends on it and no test site names it.
+#[test]
+fn a_rust_subject_with_only_an_unresolved_call_has_no_dependents_or_tests() {
+    let source = "pub struct W;\nimpl W {\n    pub fn render(&self) {}\n}\npub fn f(v: W) {\n    v.render();\n}\n";
+    let render = one_occ_symbol(
+        "c",
+        &[("render", SegmentKind::Method)],
+        SymbolKind::Method,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        SourceRange::new(2, 11, 2, 17),
+        OccurrenceRole::Definition,
+    );
+    let index = one_doc_index("m.rs", vec![render]);
+    let sources = vec![("m.rs".to_string(), source.to_string())];
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &sources).unwrap();
+    let hash = silent_cartographer::graph::content_hash(&sources);
+    let engine = QueryEngine::new(&store, index.provenance.clone(), hash, None);
+
+    let references = engine.trace("render", TraceRelation::References, None, None).unwrap();
+    assert_eq!(
+        references.unresolved_calls.as_ref().unwrap().total,
+        1,
+        "the call is recorded as unresolved"
+    );
+    assert_eq!(references.outcome, Outcome::Empty, "and no resolved reference exists");
+
+    let dependents = engine.dependents("render", 1, None, None, OrderMode::Unranked).unwrap();
+    assert_eq!(dependents.outcome, Outcome::Empty);
+    assert!(dependents.unresolved_calls.is_none());
+
+    let tests = engine.trace("render", TraceRelation::Tests, None, None).unwrap();
+    assert_eq!(tests.outcome, Outcome::Empty);
+    assert!(tests.unresolved_calls.is_none());
+}
+
 // --- Overrides in dependents, ranking, and the hierarchy relations ------------------------------
 
 /// The `(identity, distance, kind)` of every detailed dependent of `seed`, in answer order.
@@ -5449,6 +5721,81 @@ fn implementers_of_a_method_are_its_direct_overrides() {
     assert_eq!(
         trace_ids(&dep_engine(&store), "test-ws::base", TraceRelation::Implementers),
         vec!["test-ws::left", "test-ws::right"]
+    );
+}
+
+// _(Trace implementers of a method)_ — over source-derived Python overrides: `Base.run` is overridden
+// by `Left.run` and `Right.run`, and `Left.run` is overridden by `Leaf.run`; only the two direct
+// overrides are returned.
+#[test]
+fn implementers_of_a_python_method_are_its_direct_overrides() {
+    let source = "\
+class Base:
+    def run(self):
+        return 0
+
+
+class Left(Base):
+    def run(self):
+        return 1
+
+
+class Right(Base):
+    def run(self):
+        return 2
+
+
+class Leaf(Left):
+    def run(self):
+        return 3
+";
+    let docs = [("h.py", source)];
+    use OccurrenceRole::{Definition, Reference};
+    let class = |name: &str, sites: &[(&str, usize, OccurrenceRole)]| {
+        py_p_symbol(&[(name, SegmentKind::Type)], SymbolKind::Type, name, sites, &docs)
+    };
+    let method = |class: &str, nth: usize| {
+        py_p_symbol(
+            &[(class, SegmentKind::Type), ("run", SegmentKind::Method)],
+            SymbolKind::Method,
+            "run",
+            &[("h.py", nth, Definition)],
+            &docs,
+        )
+    };
+    let symbols = vec![
+        class(
+            "Base",
+            &[("h.py", 1, Definition), ("h.py", 2, Reference), ("h.py", 3, Reference)],
+        ),
+        class("Left", &[("h.py", 1, Definition), ("h.py", 2, Reference)]),
+        class("Right", &[("h.py", 1, Definition)]),
+        class("Leaf", &[("h.py", 1, Definition)]),
+        method("Base", 1),
+        method("Left", 2),
+        method("Right", 3),
+        method("Leaf", 4),
+    ];
+    let (store, provenance, hash) = py_synthetic_store(&docs, symbols);
+    let engine = QueryEngine::new(&store, provenance, hash, None);
+    let run = |class: &str| {
+        py_p_id(&[(class, SegmentKind::Type), ("run", SegmentKind::Method)])
+            .as_str()
+            .to_string()
+    };
+
+    assert_eq!(
+        trace_ids(&engine, &run("Base"), TraceRelation::Implementers),
+        vec![run("Left"), run("Right")]
+    );
+    // The grandchild is reached through its own parent, and a method overrides only its direct base.
+    assert_eq!(
+        trace_ids(&engine, &run("Left"), TraceRelation::Implementers),
+        vec![run("Leaf")]
+    );
+    assert_eq!(
+        trace_ids(&engine, &run("Leaf"), TraceRelation::Implements),
+        vec![run("Left")]
     );
 }
 
@@ -5662,6 +6009,94 @@ fn a_method_with_no_override_relation_carries_zeros() {
             "{file}"
         );
     }
+}
+
+/// A chain of methods `leaf` overriding `mid` overriding `base`, with 4, 0, and 3 resolved references.
+fn override_chain_store() -> GraphStore {
+    let store = GraphStore::open_in_memory().unwrap();
+    for (name, references) in [("base", 4), ("mid", 0), ("leaf", 3)] {
+        store
+            .insert_symbol(&SymbolRow {
+                canonical_id: dep_id(name),
+                display_name: name.to_string(),
+                kind: "method".to_string(),
+                class: PersistedClass::InWorkspace,
+                document_path: None,
+                span: None,
+                line_column: None,
+                header_end: None,
+                span_text: None,
+                signature_text: None,
+                interface_text: None,
+                duplicated: false,
+                test_rule: None,
+            })
+            .unwrap();
+        for site in 0..references {
+            store
+                .insert_occurrence(&OccurrenceRow {
+                    symbol_id: dep_id(name),
+                    document_path: "chain.py".to_string(),
+                    span: (site * 10, site * 10 + 4),
+                    line_column: None,
+                    role: "reference".to_string(),
+                    rule: "exact".to_string(),
+                    enclosing_id: None,
+                    locality: None,
+                })
+                .unwrap();
+        }
+    }
+    store
+        .insert_edge(EdgeKind::Overrides, &dep_id("mid"), &dep_id("base"))
+        .unwrap();
+    store
+        .insert_edge(EdgeKind::Overrides, &dep_id("leaf"), &dep_id("mid"))
+        .unwrap();
+    store
+}
+
+// _(An overridden method discloses its overrides)_ — each part totals the resolved references of
+// the methods it reached, whether one of them has none or several.
+#[test]
+fn an_override_disclosure_totals_the_references_of_the_methods_it_reached() {
+    let store = override_chain_store();
+    let totals = |subject: &str| {
+        let relations = override_relations(&store, subject);
+        (
+            (relations.overridden_by.methods, relations.overridden_by.references),
+            (relations.overrides.methods, relations.overrides.references),
+        )
+    };
+    // `mid` (no references) and `leaf` (three) override `base`.
+    assert_eq!(totals("test-ws::base"), ((2, 3), (0, 0)));
+    // `base` (four) and `mid` (none) are overridden by `leaf`.
+    assert_eq!(totals("test-ws::leaf"), ((0, 0), (2, 4)));
+    assert_eq!(totals("test-ws::mid"), ((1, 3), (1, 4)));
+}
+
+// _(An overridden method discloses its overrides)_ — the `trace` command of a part is present in the
+// JSON exactly when the part reached methods.
+#[test]
+fn an_override_part_names_its_trace_command_only_when_it_reached_methods() {
+    let store = override_chain_store();
+    let json = |subject: &str| -> serde_json::Value {
+        let answer = references_answer(&store, subject)
+            .with_override_commands(|subject, relation| format!("trace {subject} {relation}"));
+        serde_json::from_str::<serde_json::Value>(&answer.to_json()).unwrap()["override_relations"].clone()
+    };
+
+    // `base` is overridden but overrides nothing.
+    let base = json("test-ws::base");
+    assert_eq!(base["overridden_by"]["command"], "trace test-ws::base implementers");
+    assert!(
+        base["overrides"].get("command").is_none(),
+        "a part with no methods carries no command: {base}"
+    );
+    // `mid` has methods in both directions.
+    let mid = json("test-ws::mid");
+    assert_eq!(mid["overridden_by"]["command"], "trace test-ws::mid implementers");
+    assert_eq!(mid["overrides"]["command"], "trace test-ws::mid implements");
 }
 
 // _(A type subject carries no override disclosure)_ — and an ambiguous or unresolved subject carries

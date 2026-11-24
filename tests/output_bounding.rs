@@ -1194,6 +1194,178 @@ fn dependents_detail_row_content_is_capped_and_disclosed() {
     }
 }
 
+/// The human rendering of `args` over `db`, asserting success.
+fn human_output(dir: &Path, db: &Path, args: &[&str]) -> String {
+    let out = c10r(dir)
+        .arg("--db")
+        .arg(db)
+        .args(["--color", "never"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("the human render is UTF-8")
+}
+
+// _(Content bounded with truncation disclosed)_ — human half: a `trace` or `dependents` row whose
+// content `--max-lines` capped carries a truncation note under it, and an uncapped row carries none.
+#[test]
+fn capped_content_rows_carry_a_truncation_note_in_the_human_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_dependents_db(dir.path(), 3);
+    let notes = |text: &str| text.lines().filter(|l| l.contains("truncated")).count();
+
+    let capped = human_output(
+        dir.path(),
+        &db,
+        &[
+            "trace",
+            "bound-ws::sub",
+            "--relation",
+            "dependents",
+            "--detail",
+            "body",
+            "--max-lines",
+            "2",
+        ],
+    );
+    assert_eq!(notes(&capped), 3, "each of the three capped rows is noted: {capped}");
+    assert!(capped.contains("--max-lines"), "the note names the bound: {capped}");
+
+    let whole = human_output(
+        dir.path(),
+        &db,
+        &[
+            "trace",
+            "bound-ws::sub",
+            "--relation",
+            "dependents",
+            "--detail",
+            "body",
+            "--max-lines",
+            "0",
+        ],
+    );
+    assert_eq!(notes(&whole), 0, "whole content carries no note: {whole}");
+
+    let fixture = build_fixture_db(dir.path());
+    let trace = human_output(
+        dir.path(),
+        &fixture,
+        &[
+            "trace",
+            "net::Client",
+            "--relation",
+            "references",
+            "--detail",
+            "body",
+            "--max-lines",
+            "1",
+            "--limit",
+            "0",
+        ],
+    );
+    assert!(notes(&trace) >= 1, "a capped trace row is noted: {trace}");
+}
+
+// _(Windowed content access on `get`)_ — human half: a window past the end says so and names the total;
+// a window starting on the last line is a normal window, not past the end; a window ending at the total
+// points to the full text rather than to a next window.
+#[test]
+fn get_content_windows_disclose_their_position_and_recovery_in_the_human_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    {
+        let store = GraphStore::open_or_replace(&db).unwrap();
+        put_symbol(&store, "win", "win", Some(&lines_body(10)));
+        support::stamp_metadata(&store, "bound-ws", dir.path());
+    }
+    let window = |extra: &[&str]| {
+        let mut args = vec!["get", "bound-ws::win", "--detail", "body"];
+        args.extend_from_slice(extra);
+        human_output(dir.path(), &db, &args)
+    };
+
+    let past = window(&["--from", "50"]);
+    assert!(past.contains("past the end"), "{past}");
+    assert!(past.contains("10 lines"), "the total is named: {past}");
+
+    let last = window(&["--from", "10"]);
+    assert!(last.contains("line10"), "the last line is shown: {last}");
+    assert!(
+        !last.contains("past the end"),
+        "the last line is inside the text: {last}"
+    );
+
+    let tail = window(&["--from", "6", "--max-lines", "5"]);
+    assert!(tail.contains("line10"), "the window reaches the end: {tail}");
+    assert!(tail.contains("--max-lines 0"), "the full text is the recovery: {tail}");
+    assert!(!tail.contains("--from 11"), "no next window follows the end: {tail}");
+}
+
+/// A store at `dir/index.db` holding a chain `link00 <- link01 <- ...` of `len` symbols, each using the
+/// one before it, so the dependents of `link00` reach `len - 1` hops.
+fn build_chain_db(dir: &Path, len: usize) -> PathBuf {
+    let db = dir.join("index.db");
+    let store = GraphStore::open_or_replace(&db).unwrap();
+    for i in 0..len {
+        let name = format!("link{i:02}");
+        put_symbol(&store, &name, &name, None);
+        if i > 0 {
+            store
+                .insert_edge(EdgeKind::Uses, &ws_id(&name), &ws_id(&format!("link{:02}", i - 1)))
+                .unwrap();
+        }
+    }
+    support::stamp_metadata(&store, "bound-ws", dir);
+    db
+}
+
+// _(Depth-bounded impact answer with an honest horizon)_ — human half: the `dependents` header says
+// whether the reach ends within the bound, extends beyond it, or was cut at the internal horizon.
+#[test]
+fn the_dependents_header_states_how_the_reach_ends() {
+    use silent_cartographer::graph::store::DEPENDENTS_HORIZON;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_dependents_db(dir.path(), 3);
+    let header = |dir: &Path, db: &Path, subject: &str, depth: &str| {
+        let text = human_output(
+            dir,
+            db,
+            &["trace", subject, "--relation", "dependents", "--depth", depth],
+        );
+        text.lines()
+            .find(|l| l.starts_with("dependents:"))
+            .unwrap_or_else(|| panic!("no dependents header: {text}"))
+            .to_string()
+    };
+
+    let within = header(dir.path(), &db, "bound-ws::sub", "2");
+    assert!(within.contains("ends within bound"), "{within}");
+    let beyond = header(dir.path(), &db, "bound-ws::sub", "1");
+    assert!(beyond.contains("extends beyond bound"), "{beyond}");
+
+    let chain_dir = tempfile::tempdir().unwrap();
+    let chain = build_chain_db(chain_dir.path(), DEPENDENTS_HORIZON as usize + 3);
+    let cut = header(chain_dir.path(), &chain, "bound-ws::link00", "1");
+    assert!(cut.contains("cut at horizon"), "{cut}");
+
+    for header in [&within, &beyond, &cut] {
+        let labels = ["ends within bound", "extends beyond bound", "cut at horizon"];
+        assert_eq!(
+            labels.iter().filter(|l| header.contains(**l)).count(),
+            1,
+            "exactly one label: {header}"
+        );
+    }
+}
+
 // _(Windowed content arithmetic does not overflow)_ — a `--max-lines` near `usize::MAX` combined with
 // a `--from` past line 1 must not overflow the window's end computation: the window simply runs to the
 // end of the content, exit 0.

@@ -168,18 +168,43 @@ fn human_and_json_present_the_same_results_in_the_same_order() {
     assert!(ids.len() >= 2, "the query returns several results: {ids:?}");
 
     let human_text = String::from_utf8_lossy(&human.stdout);
-    // Each identity appears in the human render, and their first appearances follow the JSON order.
-    let mut last = 0usize;
-    for id in &ids {
-        let at = human_text
-            .find(id.as_str())
-            .unwrap_or_else(|| panic!("human render is missing `{id}`: {human_text}"));
-        assert!(
-            at >= last,
-            "human render presents `{id}` out of the JSON order: {human_text}"
-        );
-        last = at;
-    }
+    // A result row is a two-space-indented line led by its identity; the identities in row order equal
+    // the JSON list element by element, so no row is missing, extra, duplicated, or reordered.
+    let human_ids: Vec<&str> = human_text
+        .lines()
+        .filter(|l| l.starts_with("  ") && !l[2..].starts_with(' '))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert_eq!(human_ids, ids, "human rows differ from the JSON results: {human_text}");
+}
+
+// _(Output stream discipline: human render matches the JSON answer)_ — the results header counts the
+// rows, reading "1 result" for one and "N results" for several.
+#[test]
+fn the_results_header_counts_rows_in_singular_and_plural() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_fixture_db(dir.path());
+    let json = c10r(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["--json", "trace", "net::Client", "--relation", "contains"])
+        .output()
+        .unwrap();
+    let count = json_result_ids(&json.stdout).len();
+    assert!(count >= 2, "the plural case needs several results: {count}");
+    let plural = human_trace(dir.path(), &db, "net::Client", "contains", &[]);
+    assert!(
+        plural.lines().any(|l| l == format!("{count} results")),
+        "the header counts {count} results: {plural}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_unresolved_calls_python_db(dir.path());
+    let singular = human_trace(dir.path(), &db, "fetch", "references", &[]);
+    assert!(
+        singular.lines().any(|l| l == "1 result"),
+        "the header reads `1 result`: {singular}"
+    );
 }
 
 // _(Source-faithful content rendering: no styling to a redirected stream)_ — piped (non-terminal)
@@ -247,7 +272,7 @@ fn forced_styling_marks_structure_but_never_source_text() {
 }
 
 // _(Source-faithful content rendering: no styling under JSON)_ — the machine answer carries no color
-// or styling control sequences.
+// or styling control sequences, even when styling is forced.
 #[test]
 fn json_output_carries_no_styling() {
     let dir = tempfile::tempdir().unwrap();
@@ -256,7 +281,7 @@ fn json_output_carries_no_styling() {
     let out = c10r(dir.path())
         .arg("--db")
         .arg(&db)
-        .args(["--json", "get", "net::open", "--detail", "body"])
+        .args(["--color", "always", "--json", "get", "net::open", "--detail", "body"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -521,6 +546,10 @@ fn body_content_sanitizes_terminal_controls_but_json_round_trips_exactly() {
     assert!(
         !stdout.contains('\u{1b}'),
         "the body's ANSI escape is made visible, not executed: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains('\u{9b}') && !stdout.contains('\u{202e}'),
+        "the body's C1 CSI and bidirectional override are neutralized too: {stdout:?}"
     );
     assert!(
         stdout.contains('\u{FFFD}'),
@@ -1369,6 +1398,11 @@ fn json_references(dir: &Path, db: &Path, subject: &str, extra: &[&str]) -> serd
 /// uses, two methods that override it with one resolved reference each, and one base method it
 /// overrides with one resolved reference.
 fn build_override_composite_db(dir: &Path) -> PathBuf {
+    build_override_db(dir, &["leaf_a", "leaf_b"])
+}
+
+/// [`build_override_composite_db`] with the given methods overriding `target`.
+fn build_override_db(dir: &Path, overriders: &[&str]) -> PathBuf {
     use silent_cartographer::semantic::model::SymbolKind;
 
     let (mut index, sources) = support::grouped_references(0);
@@ -1412,7 +1446,7 @@ fn build_override_composite_db(dir: &Path) -> PathBuf {
     };
     let base = method("base");
     store.insert_edge(EdgeKind::Overrides, &target, &base).unwrap();
-    for leaf in ["leaf_a", "leaf_b"] {
+    for leaf in overriders {
         store.insert_edge(EdgeKind::Overrides, &method(leaf), &target).unwrap();
     }
     db
@@ -1623,4 +1657,149 @@ fn an_ambiguous_subject_carries_no_override_disclosure() {
 
     assert_eq!(json["outcome"]["outcome"], "ambiguous", "{json}");
     assert!(json.get("override_relations").is_none(), "{json}");
+}
+
+// _(An overriding method discloses what it overrides)_ — a part with no methods adds no clause to the
+// scoped empty line: a method that only overrides states that, and says nothing of being overridden.
+#[test]
+fn the_empty_line_names_only_the_override_parts_that_reached_methods() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_override_db(dir.path(), &[]);
+
+    let stdout = human_trace(dir.path(), &db, "target", "references", &[]);
+    let empty = line_starting(&stdout, "empty:");
+    assert!(
+        empty.contains("; it overrides 1 method with 1 resolved reference"),
+        "{empty}"
+    );
+    assert!(
+        !empty.contains("overridden by") && !empty.contains(" 0 methods"),
+        "a part with no methods adds no clause: {empty}"
+    );
+}
+
+/// Insert a bare symbol with the given identity, name, and class.
+fn put_plain_symbol(store: &GraphStore, id: &str, name: &str, class: PersistedClass) {
+    store
+        .insert_symbol(&SymbolRow {
+            canonical_id: CanonicalId::from_raw(id.to_string()),
+            display_name: name.to_string(),
+            kind: "function".to_string(),
+            class,
+            document_path: None,
+            span: None,
+            line_column: None,
+            header_end: None,
+            span_text: None,
+            signature_text: None,
+            interface_text: None,
+            duplicated: false,
+            test_rule: None,
+        })
+        .unwrap();
+}
+
+// _(Output stream discipline: human render matches the JSON answer)_ — the first line of a `get` result
+// carries the symbol's canonical identity, name, and kind, as the machine answer reports them.
+#[test]
+fn a_get_result_opens_with_the_identity_name_and_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_fixture_db(dir.path());
+    let json = c10r(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["--json", "get", "net::open"])
+        .output()
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let symbol = &answer["outcome"]["results"][0]["symbol"];
+    let id = symbol["canonical_id"].as_str().unwrap();
+    let name = symbol["name"].as_str().unwrap();
+    let kind = symbol["kind"].as_str().unwrap();
+
+    let out = c10r(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["--color", "never", "get", "net::open"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let line = stdout
+        .lines()
+        .find(|l| l.contains(id))
+        .unwrap_or_else(|| panic!("no line names `{id}`: {stdout}"));
+    assert!(line.contains(name) && line.contains(kind), "{line:?}");
+}
+
+// _(Output stream discipline: human render matches the JSON answer)_ — an ambiguous subject lists each
+// candidate on its own row with its identity and kind, and marks an external candidate as external
+// while leaving an in-workspace one unmarked.
+#[test]
+fn ambiguity_candidates_and_get_results_mark_external_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    {
+        let store = GraphStore::open_or_replace(&db).unwrap();
+        put_plain_symbol(&store, "amb-ws::local_dup", "dup", PersistedClass::InWorkspace);
+        put_plain_symbol(&store, "amb-ws::outside_dup", "dup", PersistedClass::External);
+        support::stamp_fresh_metadata(&store, "amb-ws", dir.path());
+    }
+
+    let get = |subject: &str| {
+        let out = c10r(dir.path())
+            .arg("--db")
+            .arg(&db)
+            .args(["--color", "never", "get", subject])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let row = |text: &str, id: &str| {
+        text.lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| panic!("no row names `{id}`: {text}"))
+            .to_string()
+    };
+    let ambiguous = get("dup");
+    let local = row(&ambiguous, "amb-ws::local_dup");
+    let outside = row(&ambiguous, "amb-ws::outside_dup");
+    assert!(local.contains("dup") && local.contains("function"), "{local:?}");
+    assert!(outside.contains("(external)"), "{outside:?}");
+    assert!(!local.contains("(external)"), "{local:?}");
+
+    let resolved = row(&get("amb-ws::outside_dup"), "amb-ws::outside_dup");
+    assert!(resolved.contains("(external)"), "{resolved:?}");
+}
+
+// _(The unconfirmed-use group renders with its reasons)_ — a duplicate-ambiguous use names each
+// definition it could mean; a definition whose identity carries a `#` followed by something other than
+// a duplicate index is named by its whole identity.
+#[test]
+fn an_unconfirmed_use_names_a_candidate_with_a_non_numeric_hash_suffix_by_its_whole_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, sources) = support::duplicate_widgets(3);
+    let db = build_db(dir.path(), "dup-ws", &index, &sources);
+    let odd_id = "dup-ws::Widget#new().";
+    let subject = {
+        let store = GraphStore::open_or_replace(&db).unwrap();
+        let subject = store.symbols_by_shortname("Widget").unwrap().remove(0).canonical_id;
+        put_plain_symbol(&store, odd_id, "Widget", PersistedClass::InWorkspace);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let discrepancy: i64 = conn
+            .query_row("SELECT discrepancy_id FROM discrepancy_symbols LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        store
+            .insert_discrepancy_symbols(&[(discrepancy, CanonicalId::from_raw(odd_id.to_string()))])
+            .unwrap();
+        subject
+    };
+    let stdout = human_trace(dir.path(), &db, subject.as_str(), "references", &[]);
+    let line = line_starting(&stdout, "  at ref.rs:");
+    assert!(line.contains(odd_id), "the whole identity is named: {line}");
+    assert!(
+        line.contains("#0") && line.contains("#2"),
+        "duplicates keep their index tags: {line}"
+    );
 }

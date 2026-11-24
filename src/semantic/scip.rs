@@ -256,7 +256,8 @@ mod tests {
         let mut def = Occurrence::new();
         def.symbol = "rust-analyzer cargo mycrate 0.1.0 f().".to_string();
         def.range = vec![0, 3, 4];
-        def.symbol_roles = super::DEFINITION_ROLE_BIT;
+        // The protocol's own definition role, not the constant under test.
+        def.symbol_roles = scip::types::SymbolRole::Definition as i32;
 
         let mut ext = Occurrence::new();
         ext.symbol = "rust-analyzer cargo other 0.1.0 g().".to_string();
@@ -283,6 +284,7 @@ mod tests {
             .find(|s| s.terminal_name() == Some("f"))
             .unwrap();
         assert_eq!(f.class, SymbolClass::InWorkspace, "a defined symbol is in-workspace");
+        assert_eq!(f.occurrences[0].role, OccurrenceRole::Definition);
         let g = translated
             .symbols
             .iter()
@@ -294,6 +296,53 @@ mod tests {
             translated.encoding_for("m.rs"),
             Some(crate::semantic::model::PositionEncoding::Utf8)
         );
+    }
+
+    // Each declared position encoding maps a range on a line with a multi-unit character to the same
+    // byte span: the range `bc` after `a😀` starts at a different character offset per encoding.
+    #[test]
+    fn each_position_encoding_maps_ranges_on_non_ascii_lines_to_the_same_bytes() {
+        use crate::graph::range::{ByteSpan, LineIndex, range_to_span};
+        use scip::types::{Document, Index, Occurrence, PositionEncoding as Declared};
+
+        let source = "a\u{1F600}bc\n";
+        let cases = [
+            ("utf8.py", Declared::UTF8CodeUnitOffsetFromLineStart, [5, 7]),
+            ("utf16.py", Declared::UTF16CodeUnitOffsetFromLineStart, [3, 5]),
+            ("utf32.py", Declared::UTF32CodeUnitOffsetFromLineStart, [2, 4]),
+        ];
+        let mut index = Index::new();
+        for (path, encoding, [start, end]) in cases {
+            let mut occ = Occurrence::new();
+            occ.symbol = "scip-python python p 0 f().".to_string();
+            occ.range = vec![0, start, end];
+            let mut doc = Document::new();
+            doc.relative_path = path.to_string();
+            doc.position_encoding = encoding.into();
+            doc.occurrences = vec![occ];
+            index.documents.push(doc);
+        }
+        let provenance = AnalyzerProvenance {
+            analyzer_name: "scip-python".to_string(),
+            analyzer_version: "test".to_string(),
+        };
+        let translated = translate_index(&index, &provenance);
+
+        let lines = LineIndex::new(source);
+        assert_eq!(translated.symbols.len(), 1);
+        for (path, _, _) in cases {
+            let occurrence = translated.symbols[0]
+                .occurrences
+                .iter()
+                .find(|o| o.document_path == path)
+                .unwrap();
+            let encoding = translated.encoding_for(path).unwrap();
+            assert_eq!(
+                range_to_span(source, &lines, occurrence.range, encoding),
+                Some(ByteSpan { start: 5, end: 7 }),
+                "{path}"
+            );
+        }
     }
 
     #[test]

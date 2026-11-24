@@ -738,6 +738,7 @@ mod tests {
         let report = &results[0];
         assert_eq!(report.seeds.len(), 1, "{:?}", report.seeds);
         assert_eq!(report.seeds[0].symbol.canonical_id.as_str(), "ws::doc::m::T::one");
+        assert_eq!(report.seed_outcome, SeedOutcome::Seeded);
     }
 
     // A hunk straddling two methods seeds both.
@@ -1432,31 +1433,32 @@ mod tests {
             recipe.db, "path with space/index.db",
             "the recipe never names the queried index path: {recipe:?}"
         );
-        assert!(recipe.steps.iter().any(|s| s.starts_with("for f in")));
-        assert!(recipe.steps.iter().any(|s| s.contains("'has space/file.rs'")));
+    }
 
-        let req_no_untracked = ImpactRequest {
-            untracked_sources: &[],
-            ..ImpactRequest {
-                mode: &SeedMode::WorkingTree,
-                paths: &[],
-                base_revision: "0123456789abcdef",
-                changes: &changes,
-                pre_contents: &pre_contents,
-                pre_change_hash: "different",
-                index_hash: "h",
-                db: "index.db",
-                workspace: "ws",
-                prefix: "",
-                reconstructible: true,
-                untracked_sources: &untracked,
-                range_head: None,
-                depth: 1,
-                order: OrderMode::Unranked,
-            }
+    // The re-run line appends ` -- <paths>` (each shell-quoted) exactly when paths were given.
+    #[test]
+    fn recipe_rerun_appends_paths_exactly_when_given() {
+        let changes: Vec<FileChange> = vec![];
+        let pre_contents = BTreeMap::new();
+        let rerun_for = |paths: &[PathBuf]| {
+            let req = ImpactRequest {
+                paths,
+                ..request(&changes, &pre_contents, "different", "h")
+            };
+            recovery_recipe(&req)
+                .steps
+                .into_iter()
+                .find(|s| s.starts_with("c10r impact"))
+                .expect("the recipe carries a re-run step")
         };
-        let recipe = recovery_recipe(&req_no_untracked);
-        assert!(!recipe.steps.iter().any(|s| s.starts_with("for f in")));
+
+        let with_paths = rerun_for(&[PathBuf::from("src/a.rs"), PathBuf::from("has space/b.rs")]);
+        assert!(
+            with_paths.ends_with(" -- 'src/a.rs' 'has space/b.rs'"),
+            "the given paths follow `--`: {with_paths}"
+        );
+        let without_paths = rerun_for(&[]);
+        assert!(!without_paths.contains(" -- "), "no paths, no `--`: {without_paths}");
     }
 
     // The recipe never names the queried index in its build step, and its cleanup removes the
@@ -1808,33 +1810,13 @@ mod tests {
         assert!(status.success(), "the range recipe is not valid shell:\n{script}");
     }
 
-    // `SeedOutcome` is `NoIndexedSymbolTouched` for a change touching no declaration,
-    // `NoneResolvable` when only unmappable regions were produced, and `Seeded` otherwise —
-    // exercised above via the dedicated scenarios; this test pins the plain `Seeded` case alongside
-    // its siblings for a single point of comparison.
+    // The exactness grade alone: an exact answer is not approximate, one carrying a recovery recipe is.
     #[test]
-    fn seed_outcome_seeded_when_a_seed_resolves() {
-        let fixture = build_fixture();
-        let hash = "h";
-        write_metadata(&fixture.store, hash);
-        let engine = engine(&fixture.store, hash);
-        let body1_line = fixture.text.lines().position(|l| l.contains("body1")).unwrap() as u32 + 1;
-        let change = modified_change(
-            "doc.rs",
-            vec![LineRange {
-                start: body1_line,
-                count: 1,
-            }],
-        );
-        let changes = vec![change];
-        let mut pre_contents = BTreeMap::new();
-        pre_contents.insert("doc.rs".to_string(), fixture.text.clone());
-        let req = request(&changes, &pre_contents, hash, hash);
-
-        let answer = engine.impact(&req).unwrap();
-        let Outcome::Found { results } = answer.outcome else {
-            panic!("expected found");
-        };
-        assert_eq!(results[0].seed_outcome, SeedOutcome::Seeded);
+    fn only_an_approximate_exactness_is_approximate() {
+        let changes: Vec<FileChange> = vec![];
+        let pre_contents = BTreeMap::new();
+        let recovery = recovery_recipe(&request(&changes, &pre_contents, "different", "h"));
+        assert!(!Exactness::Exact.is_approximate());
+        assert!(Exactness::Approximate { recovery }.is_approximate());
     }
 }

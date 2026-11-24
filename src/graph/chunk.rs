@@ -537,25 +537,110 @@ mod tests {
         }
     }
 
+    /// A parsed document whose content span starts at a nonzero offset behind a non-ASCII prefix
+    /// and holds multi-line declarations, blank lines inside a declaration, and several
+    /// declarations on one line.
+    struct DeclarationFixture {
+        tree: SyntaxTree,
+        span: ByteSpan,
+        content: String,
+        /// The content-local start of every declaration.
+        starts: Vec<usize>,
+    }
+
+    fn declaration_fixture(language: Language) -> DeclarationFixture {
+        let (prefix, suffix) = match language {
+            Language::Rust => ("// naïve prefix 世界\n", "\n// tail\n"),
+            Language::Python => ("# naïve prefix 世界\n", "\n# tail\n"),
+        };
+        let mut pieces: Vec<(String, &str)> = Vec::new();
+        for i in 0..6 {
+            match language {
+                Language::Rust => {
+                    pieces.push((
+                        format!("fn alpha{i}(a: u32) -> u32 {{\n    let b = a + {i};\n\n    b * 2\n}}"),
+                        "\n",
+                    ));
+                    pieces.push((format!("fn beta{i}() {{}}"), " "));
+                    pieces.push((format!("fn gamma{i}() {{}}"), " "));
+                    pieces.push((format!("fn delta{i}() -> &'static str {{ \"naïve 世界\" }}"), "\n"));
+                }
+                Language::Python => {
+                    pieces.push((format!("def alpha{i}(a):\n    b = a + {i}\n\n    return b * 2"), "\n"));
+                    pieces.push((format!("x{i} = 1"), "; "));
+                    pieces.push((format!("y{i} = 2"), "; "));
+                    pieces.push((format!("z{i} = 3"), "\n"));
+                    pieces.push((format!("def beta{i}():\n    return \"naïve 世界\""), "\n"));
+                }
+            }
+        }
+        let mut content = String::new();
+        let mut starts = Vec::new();
+        for (text, separator) in &pieces {
+            starts.push(content.len());
+            content.push_str(text);
+            content.push_str(separator);
+        }
+        let document = format!("{prefix}{content}{suffix}");
+        let span = ByteSpan {
+            start: prefix.len(),
+            end: prefix.len() + content.len(),
+        };
+        DeclarationFixture {
+            tree: SyntaxTree::parse(&document, language).unwrap(),
+            span,
+            content,
+            starts,
+        }
+    }
+
+    /// Every chunk begins and ends at a declaration boundary (or the content end), and its text
+    /// carries exactly the content bytes its range names.
+    fn assert_chunks_sit_at_declarations(fixture: &DeclarationFixture, chunks: &[Chunk]) {
+        let end = fixture.content.len();
+        for chunk in chunks {
+            let (from, to) = chunk.content_range;
+            assert!(
+                fixture.starts.contains(&from),
+                "chunk begins at {from}, not at a declaration start"
+            );
+            assert!(
+                to == end || fixture.starts.contains(&to),
+                "chunk ends at {to}, not at a declaration boundary"
+            );
+            assert!(
+                chunk.text.ends_with(&fixture.content[from..to]),
+                "the chunk text carries the bytes of its range"
+            );
+        }
+    }
+
     /// With a syntax tree available, chunk boundaries fall at declaration starts: no chunk begins
-    /// or ends part-way through a declaration.
+    /// or ends part-way through a declaration, in either language, over multi-line declarations,
+    /// several declarations per line, and content at a nonzero document offset.
+    // _(Scenario: Chunks divide at structural boundaries)_
     #[test]
     fn chunks_divide_at_declaration_boundaries() {
-        let (content, decl_starts) = decl_content(12);
-        let tree = SyntaxTree::parse(&content, Language::Rust).unwrap();
-        let span = ByteSpan {
-            start: 0,
-            end: content.len(),
-        };
-        let chunks = split_passage(&header(), &content, Some((&tree, span)), &params(64, 0));
-        assert!(chunks.len() > 1, "several declarations over the size must split");
-        assert_covers(&chunks, content.len());
-        for pair in chunks.windows(2) {
-            let boundary = pair[1].content_range.0;
-            assert!(
-                decl_starts.contains(&boundary),
-                "chunk boundary {boundary} must sit at a declaration start"
+        for language in [Language::Rust, Language::Python] {
+            let fixture = declaration_fixture(language);
+            let chunks = split_passage(
+                &header(),
+                &fixture.content,
+                Some((&fixture.tree, fixture.span)),
+                &params(64, 0),
             );
+            assert!(chunks.len() > 2, "{language:?}: declarations over the size must split");
+            assert_covers(&chunks, fixture.content.len());
+            assert_chunks_sit_at_declarations(&fixture, &chunks);
+            // At overlap none the ranges tile the content.
+            assert_eq!(chunks[0].content_range.0, 0);
+            assert_eq!(chunks.last().unwrap().content_range.1, fixture.content.len());
+            for pair in chunks.windows(2) {
+                assert_eq!(
+                    pair[0].content_range.1, pair[1].content_range.0,
+                    "{language:?}: ranges tile the content at overlap none"
+                );
+            }
         }
     }
 
@@ -615,33 +700,37 @@ mod tests {
     /// With an overlap set, each chunk after the first begins with whole trailing units of its
     /// predecessor: its start lies inside the predecessor's range, at a unit boundary, within the
     /// overlap budget.
+    // _(Scenario: Overlap carries whole units)_
     #[test]
     fn overlap_carries_whole_units() {
-        let (content, decl_starts) = decl_content(12);
-        let tree = SyntaxTree::parse(&content, Language::Rust).unwrap();
-        let span = ByteSpan {
-            start: 0,
-            end: content.len(),
-        };
-        let chunks = split_passage(&header(), &content, Some((&tree, span)), &params(96, 24));
-        assert!(chunks.len() > 1);
-        let mut overlapped = 0;
-        for pair in chunks.windows(2) {
-            let (prev, next) = (&pair[0], &pair[1]);
-            assert!(
-                decl_starts.contains(&next.content_range.0),
-                "an overlapped start must still sit at a unit boundary"
+        for language in [Language::Rust, Language::Python] {
+            let fixture = declaration_fixture(language);
+            let chunks = split_passage(
+                &header(),
+                &fixture.content,
+                Some((&fixture.tree, fixture.span)),
+                &params(96, 24),
             );
-            if next.content_range.0 < prev.content_range.1 {
-                overlapped += 1;
-                let carried = &content[next.content_range.0..prev.content_range.1];
-                assert!(
-                    embed::count_tokens(carried) <= 24,
-                    "carried content must stay within the overlap budget"
-                );
+            assert!(chunks.len() > 1);
+            assert_covers(&chunks, fixture.content.len());
+            assert_chunks_sit_at_declarations(&fixture, &chunks);
+            let mut overlapped = 0;
+            for pair in chunks.windows(2) {
+                let (prev, next) = (&pair[0], &pair[1]);
+                if next.content_range.0 < prev.content_range.1 {
+                    overlapped += 1;
+                    let carried = &fixture.content[next.content_range.0..prev.content_range.1];
+                    assert!(
+                        embed::count_tokens(carried) <= 24,
+                        "{language:?}: carried content must stay within the overlap budget"
+                    );
+                }
             }
+            assert!(
+                overlapped > 0,
+                "{language:?}: an overlap of 24 must carry some trailing unit"
+            );
         }
-        assert!(overlapped > 0, "an overlap of 24 must carry some trailing unit");
     }
 
     /// An oversized header is trimmed to the budget with its identity-bearing head intact, and the
@@ -824,5 +913,427 @@ mod tests {
             a_vectors, b_vectors,
             "the differing tail changes the representation set"
         );
+    }
+
+    /// The text of a chunk with the content run and its joining newline removed: the header.
+    fn header_of<'a>(chunk: &'a Chunk, content: &str) -> &'a str {
+        let run = &content[chunk.content_range.0..chunk.content_range.1];
+        chunk
+            .text
+            .strip_suffix(run)
+            .and_then(|head| head.strip_suffix('\n'))
+            .expect("a chunk is its header, a newline, and its content run")
+    }
+
+    /// A symbol's documentation stays in the header when header plus documentation fit the budget,
+    /// whether the passage is a single chunk or several.
+    #[test]
+    fn documentation_that_fits_stays_in_the_chunk_header() {
+        let header = PassageHeader {
+            identity: "with backoff function app retry\nfn with_backoff(tries: u32)",
+            documentation: Some("Retries with exponential backoff."),
+        };
+        let expected = format!("{}\n{}", header.identity, "Retries with exponential backoff.");
+
+        let single = split_passage(&header, "sleep(tries)", None, &params(128, 0));
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].text, format!("{expected}\nsleep(tries)"));
+
+        let content: String = (0..120).map(|i| format!("Sentence {i} is content. ")).collect();
+        let several = split_passage(&header, &content, None, &params(128, 0));
+        assert!(several.len() > 1);
+        for chunk in &several {
+            assert_eq!(header_of(chunk, &content), expected);
+        }
+    }
+
+    /// Documentation longer than the room beside the identity is cut to a non-empty prefix, not
+    /// dropped.
+    #[test]
+    fn documentation_beyond_the_room_is_trimmed_to_a_prefix() {
+        let docs: String = (0..300).map(|i| format!("docword{i} ")).collect();
+        let header = PassageHeader {
+            identity: "gamma ray function physics\nfn gamma_ray(x: u32) -> u32",
+            documentation: Some(&docs),
+        };
+        let content = "x";
+        let chunks = split_passage(&header, content, None, &params(64, 0));
+        assert_eq!(chunks.len(), 1);
+        let head = header_of(&chunks[0], content);
+        let kept = head
+            .strip_prefix(header.identity)
+            .and_then(|rest| rest.strip_prefix('\n'))
+            .expect("the identity leads, then a newline, then the documentation prefix");
+        assert!(!kept.is_empty(), "the documentation is trimmed, not dropped");
+        assert!(docs.starts_with(kept) && kept.len() < docs.len());
+        assert!(embed::count_tokens(head) <= 32, "the header stays within half the size");
+    }
+
+    /// An identity exactly as long as the header budget leaves no room for documentation: the
+    /// header is the identity alone.
+    #[test]
+    fn an_identity_filling_the_header_budget_drops_the_documentation() {
+        let size = 16;
+        let budget = size / 2;
+        let mut identity = String::new();
+        for word in [
+            "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
+        ] {
+            if embed::count_tokens(&identity) == budget {
+                break;
+            }
+            identity.push_str(word);
+            identity.push(' ');
+        }
+        assert_eq!(embed::count_tokens(&identity), budget, "the identity fills the budget");
+        let header = PassageHeader {
+            identity: &identity,
+            documentation: Some("zebra quantum waterfall"),
+        };
+        let chunks = split_passage(&header, "x", None, &params(size, 0));
+        assert_eq!(chunks[0].text, format!("{identity}\nx"));
+    }
+
+    /// Several statements on one line inside an oversized declaration are cut at statement
+    /// boundaries: the declaration descends into its body, and the body into its statements.
+    #[test]
+    fn an_oversized_declaration_is_cut_at_its_statements() {
+        let statements: Vec<String> = (0..40).map(|i| format!("let value{i} = {i};")).collect();
+        let content = format!("fn big() {{ {} }}", statements.join(" "));
+        let tree = SyntaxTree::parse(&content, Language::Rust).unwrap();
+        let span = ByteSpan {
+            start: 0,
+            end: content.len(),
+        };
+        let mut boundaries: Vec<usize> = statements
+            .iter()
+            .map(|statement| content.find(statement.as_str()).unwrap())
+            .collect();
+        boundaries.push(content.find('{').unwrap());
+        let chunks = split_passage(&header(), &content, Some((&tree, span)), &params(64, 0));
+        assert!(chunks.len() > 2);
+        assert_covers(&chunks, content.len());
+        for pair in chunks.windows(2) {
+            assert!(
+                boundaries.contains(&pair[1].content_range.0),
+                "chunk boundary {} must sit at a statement start",
+                pair[1].content_range.0
+            );
+        }
+    }
+
+    /// Boundary-less content with runs of whitespace between words, divided at overlap none, is
+    /// tiled exactly: a window that ends after trailing whitespace does not share it with the next.
+    #[test]
+    fn windowed_runs_without_overlap_share_no_content() {
+        let content: String = (0..300).map(|i| format!("datum{i}    ")).collect();
+        let chunks = split_passage(&header(), &content, None, &params(48, 0));
+        assert!(chunks.len() > 2);
+        assert_covers(&chunks, content.len());
+        for pair in chunks.windows(2) {
+            assert_eq!(
+                pair[0].content_range.1, pair[1].content_range.0,
+                "windows tile the content at overlap none"
+            );
+        }
+    }
+
+    /// An overlap beyond half the window carries at most half of the preceding window, so every
+    /// window advances and the chunk count stays within twice the no-overlap count.
+    #[test]
+    fn an_overlap_beyond_half_the_window_carries_at_most_half() {
+        let content: String = (0..300)
+            .map(|i| format!("datum{i} "))
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        let size = 64;
+        let bare = split_passage(&header(), &content, None, &params(size, 0));
+        let chunks = split_passage(&header(), &content, None, &params(size, size - 1));
+        assert_covers(&chunks, content.len());
+        for pair in chunks.windows(2) {
+            let window = pair[0].content_range.1 - pair[0].content_range.0;
+            let carried = pair[0].content_range.1.saturating_sub(pair[1].content_range.0);
+            assert!(
+                carried <= window - window / 2,
+                "carried {carried} bytes of a {window}-byte window"
+            );
+        }
+        assert!(
+            chunks.len() <= 2 * bare.len() + 2,
+            "{} chunks against {} without overlap",
+            chunks.len(),
+            bare.len()
+        );
+    }
+
+    /// A small overlap against a much larger window carries at most the overlap in tokens, and
+    /// does carry something.
+    #[test]
+    fn a_small_overlap_carries_at_most_the_overlap_in_tokens() {
+        let content: String = (0..300)
+            .map(|i| format!("datum{i} "))
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        let overlap = 8;
+        let chunks = split_passage(&header(), &content, None, &params(64, overlap));
+        assert!(chunks.len() > 2);
+        let mut overlapped = 0;
+        for pair in chunks.windows(2) {
+            if pair[1].content_range.0 < pair[0].content_range.1 {
+                overlapped += 1;
+                let carried = &content[pair[1].content_range.0..pair[0].content_range.1];
+                assert!(
+                    embed::count_tokens(carried) <= overlap,
+                    "carried {} tokens against an overlap of {overlap}",
+                    embed::count_tokens(carried)
+                );
+            }
+        }
+        assert!(overlapped > 0, "the overlap carries content");
+    }
+
+    /// With an overlap of none, a whitespace-only unit between two paragraphs is not carried into
+    /// the following chunk.
+    #[test]
+    fn a_whitespace_only_unit_is_not_carried_at_overlap_none() {
+        let paragraph = |tag: &str| -> String { (0..14).map(|i| format!("{tag}word{i} ")).collect() };
+        let content = format!("{}\n\n\n\n{}", paragraph("first"), paragraph("second"));
+        let chunks = split_passage(&header(), &content, None, &params(64, 0));
+        assert!(chunks.len() > 1);
+        assert_covers(&chunks, content.len());
+        for pair in chunks.windows(2) {
+            assert!(
+                pair[0].content_range.1 <= pair[1].content_range.0,
+                "no content appears in two chunks"
+            );
+        }
+    }
+
+    /// `count` words sharing a tag, each followed by a space and with no sentence terminator.
+    fn words(tag: &str, first: usize, count: usize) -> String {
+        (first..first + count).map(|i| format!("{tag}{i} ")).collect()
+    }
+
+    /// Every chunk is within the size, header included, and the chunks cover the content.
+    fn assert_bounded_and_covered(chunks: &[Chunk], content: &str, size: usize) {
+        assert_covers(chunks, content.len());
+        for chunk in chunks {
+            assert!(embed::count_tokens(&chunk.text) <= size);
+        }
+    }
+    /// Whitespace followed by single-character words, divided at an overlap just under the size:
+    /// the next window starts inside the previous one and the fit ends where the previous ended.
+    fn dense_tail_after_whitespace() -> String {
+        let dense: String = (0..400)
+            .map(|i| format!("{} ", (b'a' + (i % 26) as u8) as char))
+            .collect();
+        format!("{}{}", " ".repeat(1000), dense)
+    }
+
+    /// Every window of boundary-less content reaches past the end of the window before it, so no
+    /// chunk repeats a predecessor's range wholly.
+    #[test]
+    fn a_window_always_extends_past_its_predecessor() {
+        let content = dense_tail_after_whitespace();
+        let chunks = split_passage(&header(), &content, None, &params(64, 63));
+        assert_covers(&chunks, content.len());
+        for pair in chunks.windows(2) {
+            assert!(
+                pair[1].content_range.1 > pair[0].content_range.1,
+                "chunk {:?} lies within its predecessor {:?}",
+                pair[1].content_range,
+                pair[0].content_range
+            );
+        }
+    }
+
+    /// A windowed (partial) run is never carried as overlap into the chunk that follows it, even
+    /// when the window is small enough that the carry would otherwise fit.
+    #[test]
+    fn a_windowed_run_is_not_carried_into_the_following_unit() {
+        let size = 64;
+        let overlap = size - 1;
+        let tail = words("tail", 0, 3);
+        // Choose a run whose final window leaves room beside the following unit.
+        let room = size - embed::count_tokens(&bounded_header(&header(), size));
+        let run = (150..400)
+            .map(|n| words("datum", 0, n))
+            .find(|run| {
+                let alone = split_passage(&header(), &format!("{run}\n"), None, &params(size, overlap));
+                let last = alone.last().unwrap();
+                let last_run = &run[last.content_range.0..];
+                embed::count_tokens(last_run) + embed::count_tokens(&tail) <= room
+            })
+            .expect("some run length leaves a small final window");
+        let content = format!("{run}\n\n{tail}");
+        let chunks = split_passage(&header(), &content, None, &params(size, overlap));
+        assert_bounded_and_covered(&chunks, &content, size);
+        let run_end = run.len() + 1;
+        for chunk in chunks.iter().filter(|chunk| chunk.content_range.1 > run_end + 1) {
+            assert!(
+                chunk.content_range.0 >= run_end,
+                "the chunk reaching the unit after the run starts at {}, inside the run",
+                chunk.content_range.0
+            );
+        }
+    }
+
+    /// A unit whose token count equals the overlap exactly is carried, including past an earlier
+    /// windowed run: the overlap is "up to" its budget.
+    #[test]
+    fn a_unit_of_exactly_the_overlap_is_carried() {
+        let size = 128;
+        let room = size - embed::count_tokens(&bounded_header(&header(), size));
+        let unit = |n: usize| words("w", 10, n);
+        let n = (1..)
+            .take_while(|n| 2 * embed::count_tokens(&unit(*n)) <= room)
+            .last()
+            .unwrap();
+        let block = format!("{}\n\n", unit(n));
+        let overlap = embed::count_tokens(&block);
+        assert!(3 * overlap > room, "three units never share a chunk");
+        let run = words("datum", 0, 300);
+        let content = format!("{run}\n\n{block}{block}{block}");
+        let second = run.len() + 2 + block.len();
+        let third = second + block.len();
+        let chunks = split_passage(&header(), &content, None, &params(size, overlap));
+        assert_bounded_and_covered(&chunks, &content, size);
+        let last = chunks.last().unwrap();
+        assert_eq!(
+            last.content_range,
+            (second, content.len()),
+            "the final chunk carries the preceding unit and no more"
+        );
+        assert_eq!(chunks[chunks.len() - 2].content_range.1, third);
+    }
+
+    /// Greedy packing: an oversized passage of many small units packs several units into each
+    /// chunk, and no non-final chunk leaves room for the unit that follows it.
+    #[test]
+    fn small_units_are_packed_until_the_next_unit_would_overflow() {
+        let size = 64;
+        let content: String = (10..70).map(|i| format!("item{i} value{i}\n\n")).collect();
+        let chunks = split_passage(&header(), &content, None, &params(size, 12));
+        assert_bounded_and_covered(&chunks, &content, size);
+        assert!(chunks.len() > 2);
+        for chunk in &chunks[..chunks.len() - 1] {
+            let slice = &content[chunk.content_range.0..chunk.content_range.1];
+            assert!(slice.matches("\n\n").count() >= 2, "several units per chunk");
+            let rest = &content[chunk.content_range.1..];
+            let next = &rest[..rest.find("\n\n").unwrap() + 2];
+            assert!(
+                embed::count_tokens(&chunk.text) + embed::count_tokens(next) > size,
+                "a chunk ending at {} had room for the next unit",
+                chunk.content_range.1
+            );
+        }
+    }
+
+    /// Blank-line-separated prose with no sentence terminators or inner line breaks is divided at
+    /// paragraph boundaries.
+    // _(Scenario: Prose divides at prose boundaries)_
+    #[test]
+    fn prose_divides_at_paragraph_boundaries() {
+        let mut starts = Vec::new();
+        let mut content = String::new();
+        for i in 0..24 {
+            starts.push(content.len());
+            content.push_str(&words("naïve", i * 10, 3 + i % 7));
+            content.push_str("\n\n");
+        }
+        let chunks = split_passage(&header(), &content, None, &params(64, 0));
+        assert!(chunks.len() > 2);
+        assert_covers(&chunks, content.len());
+        for chunk in &chunks {
+            assert!(
+                starts.contains(&chunk.content_range.0),
+                "start {}",
+                chunk.content_range.0
+            );
+            assert!(
+                chunk.content_range.1 == content.len() || starts.contains(&chunk.content_range.1),
+                "end {}",
+                chunk.content_range.1
+            );
+        }
+    }
+
+    /// An oversized range whose last byte is a newline is divided without reading past its end.
+    #[test]
+    fn an_oversized_range_ending_in_a_newline_is_split() {
+        let content = format!("{}\n", words("datum", 0, 300));
+        let chunks = split_passage(&header(), &content, None, &params(48, 0));
+        assert!(chunks.len() > 2);
+        assert_bounded_and_covered(&chunks, &content, 48);
+    }
+
+    /// An oversized range ending in a blank line, with no interior blank line, terminates.
+    #[test]
+    fn an_oversized_range_ending_in_a_blank_line_terminates() {
+        let content = format!("{}\n\n", words("datum", 0, 300));
+        let chunks = split_passage(&header(), &content, None, &params(48, 0));
+        assert!(chunks.len() > 2);
+        assert_bounded_and_covered(&chunks, &content, 48);
+    }
+
+    /// Sentence cuts fall after the terminator and its whitespace in a range that starts part-way
+    /// into the content.
+    #[test]
+    fn sentences_divide_after_the_terminator_inside_a_later_paragraph() {
+        let lead = "A short opening paragraph.\n\n";
+        let prose: String = (0..60)
+            .map(|i| format!("Naïve sentence {i} says something distinctive. "))
+            .collect();
+        let content = format!("{lead}{prose}");
+        let chunks = split_passage(&header(), &content, None, &params(64, 0));
+        assert!(chunks.len() > 2);
+        assert_covers(&chunks, content.len());
+        for chunk in chunks.iter().skip(1) {
+            let start = chunk.content_range.0;
+            assert!(
+                start == lead.len() || content[..start].ends_with(". "),
+                "chunk begins at {start}, not after a sentence"
+            );
+        }
+    }
+
+    /// One oversized sentence, whose only terminator ends the range, terminates and is windowed.
+    #[test]
+    fn an_oversized_sentence_is_windowed() {
+        let content = format!("{}end. ", words("datum", 0, 300));
+        let chunks = split_passage(&header(), &content, None, &params(48, 0));
+        assert!(chunks.len() > 2);
+        assert_bounded_and_covered(&chunks, &content, 48);
+    }
+
+    /// Text with line breaks and neither sentence terminators nor blank lines is divided at line
+    /// breaks, never mid-line.
+    #[test]
+    fn lines_divide_at_line_breaks() {
+        let content: String = (0..40)
+            .map(|i| format!("naïve line {i} {}\n", words("tok", i, 1 + i % 5)))
+            .collect();
+        let chunks = split_passage(&header(), &content, None, &params(64, 0));
+        assert!(chunks.len() > 2);
+        assert_covers(&chunks, content.len());
+        for chunk in &chunks {
+            let (from, to) = chunk.content_range;
+            assert!(from == 0 || content[..from].ends_with('\n'), "start {from} is mid-line");
+            assert!(
+                to == content.len() || content[..to].ends_with('\n'),
+                "end {to} is mid-line"
+            );
+        }
+    }
+
+    /// One oversized line ending in a newline, after a short line, terminates and is windowed.
+    #[test]
+    fn an_oversized_line_is_windowed() {
+        let content = format!("short line\n{}\n", words("datum", 0, 300));
+        let chunks = split_passage(&header(), &content, None, &params(48, 0));
+        assert!(chunks.len() > 2);
+        assert_bounded_and_covered(&chunks, &content, 48);
     }
 }

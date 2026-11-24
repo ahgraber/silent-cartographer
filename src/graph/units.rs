@@ -691,6 +691,33 @@ mod tests {
         assert!(declared.is_empty(), "{declared:?}");
     }
 
+    // A declaring file that is a target root under a non-conventional name keeps its `mod` children
+    // beside it, so the duplicate module declared from it is matched to the file next to the root.
+    #[test]
+    fn a_declaring_target_root_with_an_unconventional_name_resolves_beside_itself() {
+        let mut index = duplicate_util_modules(
+            &["src/bin/util.rs", "tests/util.rs"],
+            &[("src/bin/x.rs", 0, 4), ("tests/it.rs", 0, 4)],
+        );
+        index.targets = TargetInventory::Available {
+            targets: vec![target("bin", "x", "src/bin/x.rs"), target("test", "it", "tests/it.rs")],
+            manifests: Default::default(),
+        };
+        let declared = declared_from_sources(
+            &index,
+            &[
+                ("src/bin/x.rs", "mod util;\n"),
+                ("tests/it.rs", "mod util;\n"),
+                ("src/bin/util.rs", ""),
+                ("tests/util.rs", ""),
+            ],
+        );
+        assert_eq!(
+            declared,
+            self::declared(&[("src/bin/util.rs", "src/bin/x.rs"), ("tests/util.rs", "tests/it.rs")])
+        );
+    }
+
     // A module loaded from a non-root file looks in that file's own directory.
     #[test]
     fn requested_files_follow_the_declaring_file() {

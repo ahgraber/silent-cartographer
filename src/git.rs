@@ -928,6 +928,28 @@ mod tests {
         assert!(paths.contains(&"unstaged.txt".to_string()), "{paths:?}");
     }
 
+    // A rebase's to-do list counts only its commands: blank lines and `#` comments are not steps left.
+    #[test]
+    fn rebase_todo_blank_and_comment_lines_are_not_steps_left() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repo(dir.path());
+        let repo = GitRepo::discover(dir.path()).unwrap();
+        assert_eq!(repo.read_rebase_state().unwrap(), RebaseState::None);
+
+        let rebase_dir = dir.path().join(".git/rebase-merge");
+        std::fs::create_dir_all(&rebase_dir).unwrap();
+        std::fs::write(
+            rebase_dir.join("git-rebase-todo"),
+            "pick 1111111 first\n\n   \npick 2222222 second\n# Rebase 3333333..4444444 onto 5555555\n  # indented comment\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            repo.read_rebase_state().unwrap(),
+            RebaseState::InProgress { todo_entries: 2 }
+        );
+    }
+
     // `range_head` resolves a two-dot and a three-dot range's right-hand endpoint, and reports
     // `None` for a bare single-revision spec.
     #[test]

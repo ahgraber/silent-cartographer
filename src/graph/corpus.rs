@@ -450,4 +450,70 @@ mod tests {
         assert_eq!(split_words("sha256_digest"), ["sha256", "digest"]);
         assert_eq!(split_words("Client"), ["client"]);
     }
+
+    /// An acronym or uppercase run at the end of a name is its own word.
+    #[test]
+    fn split_words_separates_a_trailing_acronym_run() {
+        assert_eq!(split_words("userID"), ["user", "id"]);
+        assert_eq!(split_words("getHTTP"), ["get", "http"]);
+        assert_eq!(split_words("fooBAR"), ["foo", "bar"]);
+    }
+
+    /// A passage header carries the module-path words as their own line between the kind and the
+    /// signature when the symbol sits in a module, and no line at all when it does not.
+    #[test]
+    fn header_identity_carries_module_path_words_only_when_present() {
+        let nested_id = id("ws::app::retry::with_backoff");
+        let top_id = id("ws::main");
+        let source = |canonical_id, name, signature| CorpusSource {
+            canonical_id,
+            document_path: None,
+            span: None,
+            display_name: name,
+            kind: "function",
+            signature_text: Some(signature),
+            interface_text: Some(signature),
+            span_text: Some("body"),
+            contains_persisted: false,
+        };
+        let corpus = assemble(&[
+            source(&nested_id, "with_backoff", "fn with_backoff(tries: u32)"),
+            source(&top_id, "main", "fn main()"),
+        ]);
+        let header = |symbol: &CanonicalId| {
+            corpus
+                .iter()
+                .find(|passage| &passage.symbol_id == symbol)
+                .unwrap()
+                .header_identity
+                .as_str()
+        };
+        assert_eq!(
+            header(&nested_id),
+            "with backoff\nfunction\napp retry\nfn with_backoff(tries: u32)"
+        );
+        assert_eq!(header(&top_id), "main\nfunction\nfn main()");
+    }
+
+    /// Documentation is the interface tier minus the signature, whichever end the signature
+    /// occupies, and absent when the tiers are equal.
+    #[test]
+    fn own_documentation_is_found_before_or_after_the_signature() {
+        // A Rust doc run precedes the signature.
+        assert_eq!(
+            own_documentation(Some("fn f()"), Some("/// Doc.\nfn f()")).as_deref(),
+            Some("/// Doc.")
+        );
+        // A Python docstring follows it.
+        assert_eq!(
+            own_documentation(Some("def f(x)"), Some("def f(x)\n\"\"\"Doc.\"\"\"")).as_deref(),
+            Some("\"\"\"Doc.\"\"\"")
+        );
+        // A module's documentation follows its qualified name.
+        assert_eq!(
+            own_documentation(Some("app::retry"), Some("app::retry\nRetry policies.")).as_deref(),
+            Some("Retry policies.")
+        );
+        assert_eq!(own_documentation(Some("def f(x)"), Some("def f(x)")), None);
+    }
 }

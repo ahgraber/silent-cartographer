@@ -318,6 +318,35 @@ mod tests {
         }
     }
 
+    // A cap that is not a multiple of the read size is filled exactly: the final read that crosses it
+    // is cut at the cap.
+    #[test]
+    fn capture_stops_exactly_at_a_cap_that_is_not_a_multiple_of_the_read_size() {
+        let cap = 10_000;
+        let drain = spawn_drain(std::io::Cursor::new(vec![7u8; 20_000]), Some(cap));
+        assert_eq!(drain.collect(Duration::from_secs(5)), vec![7u8; cap]);
+    }
+
+    // After the child exits, a reader that has not yet reached EOF is waited for within the join
+    // grace, so a late reader is not truncated.
+    #[test]
+    fn collect_waits_for_a_reader_that_finishes_late() {
+        struct LateReader(bool);
+        impl Read for LateReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 {
+                    return Ok(0);
+                }
+                self.0 = true;
+                thread::sleep(Duration::from_millis(300));
+                buf[..4].copy_from_slice(b"late");
+                Ok(4)
+            }
+        }
+        let drain = spawn_drain(LateReader(false), None);
+        assert_eq!(drain.collect(Duration::from_secs(5)), b"late");
+    }
+
     // A child that floods stdout well past the capped variant's cap is captured in full, byte-for-byte,
     // under `run_bounded_full` — the cap-side behavior is pinned by `flooded_output_is_capped_not_unbounded`.
     #[test]

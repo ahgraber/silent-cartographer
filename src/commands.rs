@@ -4093,6 +4093,17 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmation_answered_other_than_yes_at_a_terminal_is_no() {
+        for answer in [&b"n\n"[..], b"\n", b"yep\n"] {
+            let mut output = Vec::new();
+            assert!(
+                !ask_confirmation("Proceed?", true, true, &mut { answer }, &mut output),
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_confirmation_at_end_of_input_is_no() {
         let mut output = Vec::new();
         assert!(!ask_confirmation("Proceed?", true, true, &mut &b""[..], &mut output));

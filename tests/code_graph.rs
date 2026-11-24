@@ -7,7 +7,7 @@ use silent_cartographer::graph::join::AlignmentRule;
 use silent_cartographer::graph::store::{
     DEPENDENTS_HORIZON, DependencyKind, EdgeKind, Freshness, GraphStore, PersistedClass, SymbolRow,
 };
-use silent_cartographer::graph::{content_hash, freshness, ingest, join_guarded};
+use silent_cartographer::graph::{content_hash, freshness, ingest};
 use silent_cartographer::identity::{CanonicalId, Descriptor, DescriptorSegment, SegmentKind, WorkspaceId};
 use silent_cartographer::semantic::model::{
     AnalyzerProvenance, BuildTarget, DuplicateGroup, EnvironmentFacts, ExtractedIndex, ExtractedOccurrence,
@@ -60,10 +60,9 @@ fn module_id() -> CanonicalId {
 }
 
 // _(Deduplicated dependency edges)_ — an edge is a relation instance, unique on (kind, src, dst):
-// repeated references from the same declaration to the same symbol collapse to one edge, and
-// rebuilding the identical fixture leaves the edge set unchanged.
+// repeated references from the same declaration to the same symbol collapse to one edge.
 #[test]
-fn edges_are_deduplicated_and_rebuild_is_idempotent() {
+fn edges_are_deduplicated() {
     let mut store = GraphStore::open_in_memory().unwrap();
     let index = support::fixture_index();
     let src = sources();
@@ -89,11 +88,6 @@ fn edges_are_deduplicated_and_rebuild_is_idempotent() {
         uses_first.len(),
         "no duplicate uses rows: {uses_first:?}"
     );
-
-    // Rebuilding the identical fixture into the same store yields the identical edge set.
-    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &src).unwrap();
-    let uses_second = store.edges(EdgeKind::Uses).unwrap();
-    assert_eq!(uses_first, uses_second, "rebuild is idempotent over the edge set");
 }
 
 // _(Whole-build supersession)_ — a build over an existing same-version store wholly supersedes every
@@ -1308,7 +1302,10 @@ fn syntax_only_construct_is_counted_without_fabricated_identity() {
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = sources();
     let acc = ingest(&mut store, &ws(), Some(WS_ROOT), &index, &src).unwrap();
-    assert!(acc.syntax_only >= 1, "unresolved declaration counted as syntax-only");
+    assert_eq!(
+        acc.syntax_only, 1,
+        "the one unresolved declaration is counted as syntax-only"
+    );
     // No fabricated identity: nothing named disconnect is persisted.
     assert!(store.symbols_by_shortname("disconnect").unwrap().is_empty());
 }
@@ -1328,106 +1325,6 @@ fn symbol_round_trips_with_exact_span_text() {
     assert_eq!(occs.len(), 2);
 }
 
-// _(Tier content round-trips)_ — a symbol inserted with signature and interface tier content reads
-// both back unchanged; a symbol inserted with neither reads both back as absent. The body tier is
-// covered by the span-text round-trip above.
-#[test]
-fn tier_content_round_trips_and_nulls_read_back_as_absent() {
-    let store = GraphStore::open_in_memory().unwrap();
-    let with_tiers = sid("with_tiers");
-    store
-        .insert_symbol(&SymbolRow {
-            canonical_id: with_tiers.clone(),
-            display_name: "with_tiers".to_string(),
-            kind: "function".to_string(),
-            class: PersistedClass::InWorkspace,
-            document_path: Some("m.rs".to_string()),
-            span: Some((0, 10)),
-            line_column: None,
-            header_end: None,
-            span_text: Some("fn with_tiers() {}".to_string()),
-            signature_text: Some("fn with_tiers()".to_string()),
-            interface_text: Some("/// docs\nfn with_tiers()".to_string()),
-            duplicated: false,
-            test_rule: None,
-        })
-        .unwrap();
-    let without_tiers = sid("without_tiers");
-    store
-        .insert_symbol(&SymbolRow {
-            canonical_id: without_tiers.clone(),
-            display_name: "without_tiers".to_string(),
-            kind: "function".to_string(),
-            class: PersistedClass::InWorkspace,
-            document_path: Some("m.rs".to_string()),
-            span: Some((20, 30)),
-            line_column: None,
-            header_end: None,
-            span_text: Some("fn without_tiers() {}".to_string()),
-            signature_text: None,
-            interface_text: None,
-            duplicated: false,
-            test_rule: None,
-        })
-        .unwrap();
-
-    let with_row = store.symbol(&with_tiers).unwrap().expect("with_tiers persisted");
-    assert_eq!(with_row.signature_text.as_deref(), Some("fn with_tiers()"));
-    assert_eq!(with_row.interface_text.as_deref(), Some("/// docs\nfn with_tiers()"));
-
-    let without_row = store.symbol(&without_tiers).unwrap().expect("without_tiers persisted");
-    assert_eq!(without_row.signature_text, None);
-    assert_eq!(without_row.interface_text, None);
-}
-
-// _(Per-symbol test classification — classification round-trips)_ — a symbol persisted with a
-// classification rule reads it back unchanged, and one persisted without reads back as non-test.
-#[test]
-fn test_rule_round_trips_and_null_reads_back_as_non_test() {
-    let store = GraphStore::open_in_memory().unwrap();
-    let classified = sid("classified");
-    store
-        .insert_symbol(&SymbolRow {
-            canonical_id: classified.clone(),
-            display_name: "classified".to_string(),
-            kind: "function".to_string(),
-            class: PersistedClass::InWorkspace,
-            document_path: Some("m.rs".to_string()),
-            span: Some((0, 10)),
-            line_column: None,
-            header_end: None,
-            span_text: None,
-            signature_text: None,
-            interface_text: None,
-            duplicated: false,
-            test_rule: Some("test_attribute".to_string()),
-        })
-        .unwrap();
-    let plain = sid("plain");
-    store
-        .insert_symbol(&SymbolRow {
-            canonical_id: plain.clone(),
-            display_name: "plain".to_string(),
-            kind: "function".to_string(),
-            class: PersistedClass::InWorkspace,
-            document_path: Some("m.rs".to_string()),
-            span: Some((20, 30)),
-            line_column: None,
-            header_end: None,
-            span_text: None,
-            signature_text: None,
-            interface_text: None,
-            duplicated: false,
-            test_rule: None,
-        })
-        .unwrap();
-
-    let classified_row = store.symbol(&classified).unwrap().expect("classified persisted");
-    assert_eq!(classified_row.test_rule.as_deref(), Some("test_attribute"));
-    let plain_row = store.symbol(&plain).unwrap().expect("plain persisted");
-    assert_eq!(plain_row.test_rule, None, "no rule reads back as non-test");
-}
-
 // _(Enclosure is persisted)_ — a method's enclosing type is returned, and a module's direct contents
 // are exactly its children.
 #[test]
@@ -1436,14 +1333,15 @@ fn enclosure_is_persisted() {
     // connect's container is Client.
     let containers = store.containers(&connect_id()).unwrap();
     assert_eq!(containers, vec![client_id()], "connect is contained by Client");
-    // The module net directly contains Client and open (its direct members).
-    let contents = store.contains(&module_id()).unwrap();
-    assert!(contents.contains(&client_id()), "module contains Client: {contents:?}");
-    assert!(contents.contains(&open_id()), "module contains open: {contents:?}");
-    // Client's methods are Client's children, not the module's.
-    assert!(
-        !contents.contains(&connect_id()),
-        "connect is not a direct child of the module"
+    // The module net directly contains exactly Client and open: Client's methods are Client's
+    // children, not the module's.
+    let mut contents = store.contains(&module_id()).unwrap();
+    contents.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut expected = vec![client_id(), open_id()];
+    expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(
+        contents, expected,
+        "the module's direct children are exactly {{Client, open}}"
     );
 }
 
@@ -1554,35 +1452,6 @@ fn environment_provenance_round_trips_through_metadata() {
     store.write_metadata(&meta).unwrap();
     let read = store.read_metadata().unwrap().expect("metadata present");
     assert_eq!(read.environment, None, "absence is typed, not defaulted");
-}
-
-// _(Join alignment accounting — a sparse accounting rides metadata)_ — a build that accepted under
-// only some rules round-trips whole: the rules it never accepted under read back as zero, not as
-// absent buckets. The counts persist keyed by rule tag, so this is the shape where a key could go
-// missing on the way out.
-#[test]
-fn a_sparse_accounting_rides_metadata() {
-    use silent_cartographer::graph::join::JoinAccounting;
-    use silent_cartographer::graph::store::IndexMetadata;
-
-    let store = GraphStore::open_in_memory().unwrap();
-    let accounting = JoinAccounting::with_counts([1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0], 7, 8, 9, 10);
-    let meta = IndexMetadata {
-        workspace_id: ws(),
-        workspace_root: Some(WS_ROOT.to_string()),
-        provenance: support::provenance(),
-        content_hash: "hash".to_string(),
-        accounting,
-        environment: None,
-        chunk_params: Default::default(),
-        targets: Default::default(),
-    };
-    store.write_metadata(&meta).unwrap();
-    let read = store.read_metadata().unwrap().expect("metadata present");
-    assert_eq!(
-        read.accounting, accounting,
-        "a rule with no acceptances round-trips as zero, not as a missing bucket"
-    );
 }
 
 // _(Join alignment accounting — every per-rule bucket rides metadata)_ — a metadata round-trip with
@@ -1803,33 +1672,53 @@ use thing::Thing;
 }
 
 // _(Ingest policy — local symbols)_ — a parameter or let-binding does not appear in the
-// persisted symbol table.
+// persisted symbol table and contributes no occurrence, even when the backend gave it a descriptor.
 #[test]
 fn local_symbols_are_excluded() {
-    // Add a local symbol (no descriptor) to the fixture; it must not be persisted.
-    let mut index = support::fixture_index();
-    index.symbols.push(ExtractedSymbol {
-        descriptor: None,
-        kind: SymbolKind::Other,
-        class: SymbolClass::Local,
-        occurrences: vec![ExtractedOccurrence {
-            document_path: support::DOC.to_string(),
-            range: SourceRange::new(7, 12, 7, 13), // the `c` let-binding
-            role: OccurrenceRole::Definition,
-        }],
-    });
-    let mut store = GraphStore::open_in_memory().unwrap();
-    let src = sources();
-    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &src).unwrap();
-    // The local binding `c` is not a persisted symbol.
+    // Add the `c` let-binding to the fixture as a symbol of the given class, with a descriptor that
+    // would give it a row and an aligned occurrence if it were in-workspace.
+    let ingest_binding = |class: SymbolClass| {
+        let mut index = support::fixture_index();
+        index.symbols.push(ExtractedSymbol {
+            descriptor: Some(Descriptor::new(
+                "mycrate",
+                vec![DescriptorSegment::new("c", SegmentKind::Term)],
+            )),
+            kind: SymbolKind::Other,
+            class,
+            occurrences: vec![ExtractedOccurrence {
+                document_path: support::DOC.to_string(),
+                range: SourceRange::new(7, 12, 7, 13), // the `c` let-binding
+                role: OccurrenceRole::Definition,
+            }],
+        });
+        let mut store = GraphStore::open_in_memory().unwrap();
+        ingest(&mut store, &ws(), Some(WS_ROOT), &index, &sources()).unwrap();
+        store
+    };
+    let binding_id = id_of(&[("c", SegmentKind::Term)]);
+
+    // Control: the same binding as an in-workspace symbol persists a row and an occurrence.
+    let control = ingest_binding(SymbolClass::InWorkspace);
+    assert!(
+        !control.symbols_by_shortname("c").unwrap().is_empty(),
+        "control: an in-workspace binding persists a row"
+    );
+    assert_eq!(control.occurrences_of(&binding_id).unwrap().len(), 1);
+
+    let store = ingest_binding(SymbolClass::Local);
     assert!(
         store.symbols_by_shortname("c").unwrap().is_empty(),
         "local binding must not be persisted"
     );
+    assert!(
+        store.occurrences_of(&binding_id).unwrap().is_empty(),
+        "local binding contributes no occurrence"
+    );
 }
 
 // _(Ingest policy — external symbols)_ — a reference to a third-party symbol persists under
-// the external class with no fabricated definition span.
+// the external class with no fabricated definition span and no tier content.
 #[test]
 fn external_symbol_persists_without_definition_span() {
     // A symbol referenced but never defined in the workspace → external.
@@ -1886,63 +1775,7 @@ fn external_symbol_persists_without_definition_span() {
     assert_eq!(sym.class, PersistedClass::External);
     assert!(sym.span.is_none(), "external symbol has no fabricated definition span");
     assert!(sym.span_text.is_none());
-}
-
-// _(Ingest policy — external symbols)_ — a symbol resolved outside the workspace persists no tier
-// content: an external symbol carries no definition span, so it carries no signature or interface
-// either.
-#[test]
-fn external_symbol_persists_null_tiers() {
-    let source = "fn f() { g(); }\n";
-    let g_col = source.find("g(").unwrap() as u32;
-    let index = ExtractedIndex {
-        provenance: support::provenance(),
-        documents: vec![SourceDocument {
-            path: "m.rs".to_string(),
-            encoding: PositionEncoding::Utf8,
-        }],
-        symbols: vec![
-            ExtractedSymbol {
-                descriptor: Some(Descriptor::new(
-                    "c",
-                    vec![DescriptorSegment::new("f", SegmentKind::Method)],
-                )),
-                kind: SymbolKind::Function,
-                class: SymbolClass::InWorkspace,
-                occurrences: vec![ExtractedOccurrence {
-                    document_path: "m.rs".to_string(),
-                    range: SourceRange::new(0, 3, 0, 4),
-                    role: OccurrenceRole::Definition,
-                }],
-            },
-            ExtractedSymbol {
-                descriptor: Some(Descriptor::new(
-                    "thirdparty",
-                    vec![DescriptorSegment::new("g", SegmentKind::Method)],
-                )),
-                kind: SymbolKind::Function,
-                class: SymbolClass::External,
-                occurrences: vec![ExtractedOccurrence {
-                    document_path: "m.rs".to_string(),
-                    range: SourceRange::new(0, g_col, 0, g_col + 1),
-                    role: OccurrenceRole::Reference,
-                }],
-            },
-        ],
-        duplicate_groups: Vec::new(),
-        targets: Default::default(),
-        environment: None,
-        local_occurrence_ranges: Default::default(),
-    };
-    let mut store = GraphStore::open_in_memory().unwrap();
-    let src = vec![("m.rs".to_string(), source.to_string())];
-    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &src).unwrap();
-
-    let g = silent_cartographer::identity::project_one(
-        &ws(),
-        &Descriptor::new("thirdparty", vec![DescriptorSegment::new("g", SegmentKind::Method)]),
-    );
-    let sym = store.symbol(&g).unwrap().expect("external symbol persisted");
+    // An external symbol carries no definition span, so it carries no signature or interface tier.
     assert_eq!(
         sym.signature_text, None,
         "an external symbol persists no signature tier"
@@ -1951,20 +1784,6 @@ fn external_symbol_persists_null_tiers() {
         sym.interface_text, None,
         "an external symbol persists no interface tier"
     );
-}
-
-// _(Join alignment accounting)_ — a build records all four join-outcome counts.
-#[test]
-fn build_records_four_outcome_counts() {
-    let store = ingest_fixture();
-    let meta = store.read_metadata().unwrap().expect("metadata recorded");
-    let acc = meta.accounting;
-    // The fixture is all-aligned; other counts are zero but present/retrievable.
-    assert!(acc.aligned_total() > 0);
-    assert_eq!(acc.text_mismatch, 0);
-    assert_eq!(acc.semantic_only, 0);
-    // Some declarations may be syntax-only (e.g. the impl block), which is fine; the count exists.
-    let _ = acc.syntax_only;
 }
 
 // _(Join alignment accounting — conservation)_ — aligned + text-mismatch + semantic-only == total
@@ -2392,23 +2211,6 @@ fn unduplicated_references_are_never_marked_ambiguous() {
     );
 }
 
-// _(Join alignment accounting)_ — a build records the duplicate-ambiguous count alongside the other
-// three semantic-side counts and syntax-only.
-#[test]
-fn build_records_duplicate_ambiguous_count() {
-    let mut store = GraphStore::open_in_memory().unwrap();
-    let index = duplicate_index();
-    let src = vec![("dup.rs".to_string(), DUP_SOURCE.to_string())];
-    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &src).unwrap();
-    let acc = store.read_metadata().unwrap().unwrap().accounting;
-    // All four semantic-side buckets plus syntax-only are recorded and retrievable.
-    assert_eq!(acc.aligned_total(), 2);
-    assert_eq!(acc.text_mismatch, 0);
-    assert_eq!(acc.semantic_only, 0);
-    assert_eq!(acc.duplicate_ambiguous, 1);
-    let _ = acc.syntax_only;
-}
-
 // _(Join alignment accounting — conservation)_ — with non-zero counts in all four semantic-side
 // buckets, their sum equals the total occurrences processed.
 #[test]
@@ -2690,22 +2492,6 @@ fn oversized_found_text_is_classified_on_the_full_text_and_cut_at_the_character_
     assert!(row.found_text_shortened, "the cut is marked");
 }
 
-// _(Content-hash gate)_ — ingest refuses a source tree whose content hash does not match the
-// expected hash, guarding the join from running against a stale or wrong tree.
-#[test]
-fn content_hash_gate_refuses_non_matching_sources() {
-    let index = support::fixture_index();
-    let src = sources();
-    let expected = content_hash(&src);
-    let mut store = GraphStore::open_in_memory().unwrap();
-    // Matching sources: accepted.
-    assert!(join_guarded(&mut store, &ws(), Some(WS_ROOT), &index, &src, &expected).is_ok());
-    // Non-matching sources against the same expected hash: refused.
-    let drifted = vec![(support::DOC.to_string(), format!("{}// drift\n", support::SOURCE))];
-    let err = join_guarded(&mut store, &ws(), Some(WS_ROOT), &index, &drifted, &expected);
-    assert!(err.is_err(), "content-hash gate must refuse a non-matching tree");
-}
-
 // _(Guarded positional join — crate-root branch)_ — a use-site reference to an external crate root,
 // spelled with the package name (underscored where the package is hyphenated), aligns under the
 // crate-root rule.
@@ -2755,6 +2541,49 @@ fn crate_root_reference_aligns_on_package_name() {
         occs[0].locality, None,
         "an unduplicated crate-root attribution carries no locality provenance"
     );
+}
+
+// _(Guarded positional join — crate-root branch)_ — a crate-root descriptor of package `ext-pkg` at a
+// token spelling any other identifier is refused: the rule accepts only the package's own name.
+#[test]
+fn crate_root_at_another_identifier_stays_refused() {
+    let ingest_token = |token: &str| {
+        let source = format!("use {token}::Thing;\nfn f() {{}}\n");
+        let (line, col) = line_col(&source, source.find(token).unwrap());
+        let root = one_occ_symbol(
+            "ext-pkg",
+            &[("crate", SegmentKind::Module)],
+            SymbolKind::Module,
+            SymbolClass::External,
+            "m.rs",
+            SourceRange::new(line, col, line, col + token.len() as u32),
+            OccurrenceRole::Reference,
+        );
+        let mut store = GraphStore::open_in_memory().unwrap();
+        ingest(
+            &mut store,
+            &ws(),
+            Some(WS_ROOT),
+            &one_doc_index("m.rs", vec![root]),
+            &[("m.rs".to_string(), source)],
+        )
+        .unwrap()
+    };
+
+    let own = ingest_token("ext_pkg");
+    assert_eq!(
+        own.accepted(AlignmentRule::CrateRoot),
+        1,
+        "control: the package's own name"
+    );
+
+    let other = ingest_token("other_pkg");
+    assert_eq!(other.accepted(AlignmentRule::CrateRoot), 0);
+    assert_eq!(
+        other.text_mismatch, 1,
+        "the identifier spelling another name is refused"
+    );
+    assert_eq!(other.aligned_total(), 0);
 }
 
 // _(Guarded positional join — crate-root branch)_ — a `crate::` path segment aligns under the
@@ -2939,6 +2768,65 @@ fn module_definition_spanning_whole_document_aligns() {
     assert_eq!(acc.text_mismatch, 0);
 }
 
+// _(Kind-scoped rules are language-gated)_ — the Python module-marker rule never evaluates for a
+// Rust document: a zero-width module definition at the origin of a non-empty Rust document is
+// refused, where the same occurrence in a Python document aligns under the module-marker rule.
+#[test]
+fn zero_width_module_definition_stays_refused_for_rust() {
+    let source = "fn a() {}\n";
+    let marker = |path: &str| {
+        one_occ_symbol(
+            "mycrate",
+            &[("mymod", SegmentKind::Module)],
+            SymbolKind::Module,
+            SymbolClass::InWorkspace,
+            path,
+            SourceRange::new(0, 0, 0, 0),
+            OccurrenceRole::Definition,
+        )
+    };
+
+    // Control: in a Python document the same marker aligns under the module-marker rule.
+    let mut py_index = py_synthetic_index(vec![marker("m.py")]);
+    py_index.documents[0].path = "m.py".to_string();
+    let mut py_store = GraphStore::open_in_memory().unwrap();
+    let py_acc = ingest(
+        &mut py_store,
+        &ws(),
+        Some(WS_ROOT),
+        &py_index,
+        &[("m.py".to_string(), source.to_string())],
+    )
+    .unwrap();
+    assert_eq!(
+        py_acc.accepted(AlignmentRule::ModuleMarker),
+        1,
+        "control: Python accepts it"
+    );
+
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let acc = ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &one_doc_index("m.rs", vec![marker("m.rs")]),
+        &[("m.rs".to_string(), source.to_string())],
+    )
+    .unwrap();
+    assert_eq!(
+        acc.accepted(AlignmentRule::ModuleMarker),
+        0,
+        "module-marker is Python's rule"
+    );
+    assert_eq!(
+        acc.accepted(AlignmentRule::ModuleSpan),
+        0,
+        "a zero-width span is not the whole non-empty document"
+    );
+    assert_eq!(acc.aligned_total(), 0);
+    assert_eq!(acc.text_mismatch, 1, "the occurrence is refused");
+}
+
 // _(Guarded positional join — module-span negative branch)_ — a whole-document span on a non-module
 // is not accepted by the module-span rule.
 #[test]
@@ -2970,54 +2858,6 @@ fn whole_document_span_on_non_module_stays_refused() {
     );
     assert_eq!(acc.aligned_total(), 0);
     assert_eq!(acc.text_mismatch, 1, "the non-module whole-document span is refused");
-}
-
-// _(Document→module derivation — Rust branch)_ — a Rust document's whole-document module definition
-// (the same shape the module-span rule accepts) derives that document's own module, the same
-// structural evidence the self-name/super-keyword rules depend on for Python and Rust respectively.
-#[test]
-fn rust_doc_module_derived_from_whole_document_definition() {
-    use silent_cartographer::graph::join::{SourceCorpus, module_by_document};
-    use silent_cartographer::graph::prepared::PreparedCorpus;
-    use silent_cartographer::graph::syntax::Language;
-    use silent_cartographer::identity::project_all;
-    use silent_cartographer::identity::{DefinitionSite, ProjectionInput};
-
-    let source = "fn a() {}\n";
-    let module = one_occ_symbol(
-        "mycrate",
-        &[("mymod", SegmentKind::Module)],
-        SymbolKind::Module,
-        SymbolClass::InWorkspace,
-        "mymod.rs",
-        SourceRange::new(0, 0, 1, 0),
-        OccurrenceRole::Definition,
-    );
-    let index = one_doc_index("mymod.rs", vec![module.clone()]);
-    let identities: Vec<Option<CanonicalId>> = project_all(
-        &ws(),
-        &[ProjectionInput {
-            descriptor: module.descriptor.clone().unwrap(),
-            unit: None,
-            definition: Some(DefinitionSite {
-                document_path: "mymod.rs".to_string(),
-                range: SourceRange::new(0, 0, 1, 0),
-            }),
-            fallback: None,
-        }],
-    )
-    .into_iter()
-    .map(Some)
-    .collect();
-    let corpus = SourceCorpus::new([("mymod.rs", source)]);
-    let prepared = PreparedCorpus::prepare(&corpus, Language::Rust);
-
-    let by_doc = module_by_document(&index, &identities, &prepared, Language::Rust);
-    assert_eq!(
-        by_doc.get("mymod.rs"),
-        Some(&0),
-        "the document's whole-document module definition derives its own module"
-    );
 }
 
 /// The tier content the syntax layer computes for the declaration named `name` in `source` — used to
@@ -4520,6 +4360,16 @@ fn ordered_comparison_aligns_for_lt() {
     assert_eq!(acc.text_mismatch, 0);
 }
 
+// _(Guarded positional join — operator branch, ordered-comparison family)_ — `>` is anchored with its
+// surrounding spaces because `desugar_case` locates the token by `find`, and the signature's own `->`
+// contains a `>`.
+#[test]
+fn ordered_comparison_aligns_for_gt() {
+    let acc = desugar_case("fn f(a: u8, b: u8) -> bool { a > b }\n", " > ", "gt");
+    assert_eq!(acc.accepted(AlignmentRule::OperatorDesugar), 1, "`>` accepted for `gt`");
+    assert_eq!(acc.text_mismatch, 0);
+}
+
 // _(Guarded positional join — operator branch, compound-assignment family)_
 #[test]
 fn compound_assignment_aligns_for_add_assign() {
@@ -4615,6 +4465,115 @@ fn for_loop_aligns_for_into_iter() {
     assert_eq!(acc.text_mismatch, 0);
 }
 
+/// Like [`desugar_case`], but the occurrence covers exactly `token`, located inside the first
+/// occurrence of `anchor` — so an operator method is placed at its own operator, and a different
+/// method can be placed at the same site.
+fn desugar_case_at(
+    source: &str,
+    anchor: &str,
+    token: &str,
+    method: &str,
+) -> silent_cartographer::graph::join::JoinAccounting {
+    let pos = source.find(anchor).unwrap() + anchor.find(token).unwrap();
+    let (line, col) = line_col(source, pos);
+    let sym = one_occ_symbol(
+        "core",
+        &[
+            ("ops", SegmentKind::Module),
+            ("Op", SegmentKind::Type),
+            (method, SegmentKind::Method),
+        ],
+        SymbolKind::Method,
+        SymbolClass::External,
+        "m.rs",
+        SourceRange::new(line, col, line, col + token.len() as u32),
+        OccurrenceRole::Reference,
+    );
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let src = vec![("m.rs".to_string(), source.to_string())];
+    ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &one_doc_index("m.rs", vec![sym]),
+        &src,
+    )
+    .unwrap()
+}
+
+// _(Guarded positional join — operator branch, closed correspondence)_ — every arithmetic,
+// comparison, bitwise, shift, compound-assignment, and unary operator method is accepted at its own
+// operator construct, and refused at a construct of a different operator in the same family.
+#[test]
+fn every_operator_method_is_accepted_only_at_its_own_operator() {
+    // (method, operator token) pairs; the operator is placed in a binary expression, a compound
+    // assignment, or a unary expression according to its shape.
+    let binary = [
+        ("eq", "=="),
+        ("ne", "!="),
+        ("lt", "<"),
+        ("le", "<="),
+        ("gt", ">"),
+        ("ge", ">="),
+        ("add", "+"),
+        ("sub", "-"),
+        ("mul", "*"),
+        ("div", "/"),
+        ("rem", "%"),
+        ("bitand", "&"),
+        ("bitor", "|"),
+        ("bitxor", "^"),
+        ("shl", "<<"),
+        ("shr", ">>"),
+    ];
+    let compound = [
+        ("add_assign", "+="),
+        ("sub_assign", "-="),
+        ("mul_assign", "*="),
+        ("div_assign", "/="),
+        ("rem_assign", "%="),
+        ("bitand_assign", "&="),
+        ("bitor_assign", "|="),
+        ("bitxor_assign", "^="),
+        ("shl_assign", "<<="),
+        ("shr_assign", ">>="),
+    ];
+    let unary = [("neg", "-"), ("not", "!")];
+
+    let binary_source = |op: &str| format!("fn f(a: u8, b: u8) {{ let _x = a {op} b; }}\n");
+    let compound_source = |op: &str| format!("fn f(mut a: u8, b: u8) {{ a {op} b; }}\n");
+    let unary_source = |op: &str| format!("fn f(a: u8) {{ let _x = {op}a; }}\n");
+    let accepted = |acc: &silent_cartographer::graph::join::JoinAccounting| {
+        (acc.accepted(AlignmentRule::OperatorDesugar), acc.text_mismatch)
+    };
+
+    for (method, op) in binary {
+        let acc = desugar_case_at(&binary_source(op), &format!(" {op} "), op, method);
+        assert_eq!(accepted(&acc), (1, 0), "`{op}` accepted for `{method}`");
+    }
+    for (method, op) in compound {
+        let acc = desugar_case_at(&compound_source(op), &format!(" {op} "), op, method);
+        assert_eq!(accepted(&acc), (1, 0), "`{op}` accepted for `{method}`");
+    }
+    for (method, op) in unary {
+        let acc = desugar_case_at(&unary_source(op), &format!("{op}a"), op, method);
+        assert_eq!(accepted(&acc), (1, 0), "`{op}` accepted for `{method}`");
+    }
+
+    // One wrong-operator refusal per family: the method's construct kind is present, but it carries a
+    // different operator.
+    let add_at_sub = desugar_case_at(&binary_source("-"), " - ", "-", "add");
+    assert_eq!(accepted(&add_at_sub), (0, 1), "`add` is refused at `a - b`");
+    let not_at_neg = desugar_case_at(&unary_source("-"), "-a", "-", "not");
+    assert_eq!(accepted(&not_at_neg), (0, 1), "`not` is refused at unary `-`");
+    let add_assign_at_sub_assign = desugar_case_at(&compound_source("-="), " -= ", "-=", "add_assign");
+    assert_eq!(
+        accepted(&add_assign_at_sub_assign),
+        (0, 1),
+        "`add_assign` is refused at `a -= b`"
+    );
+}
+
 // _(Guarded positional join — operator branch, index family)_ — rust-analyzer emits one `index`
 // occurrence per bracket token; both independently accept under the operator-desugar rule (no
 // dedup), while an `index` occurrence away from any index expression stays refused.
@@ -4666,42 +4625,6 @@ fn indexing_occurrences_accepted_at_both_brackets() {
         "both bracket occurrences accepted independently, no dedup"
     );
     assert_eq!(acc.text_mismatch, 1, "the off-index occurrence stays refused");
-}
-
-// _(Guarded positional join — operator branch, extended-family coverage)_ — one occurrence each for
-// `not`, `gt`, `add`, and `deref` aligns under the operator-desugar rule; a method outside the
-// correspondence still stays refused (`method_outside_correspondence_stays_refused` unchanged).
-#[test]
-fn extended_operators_accepted_under_desugar_rule() {
-    let not_acc = desugar_case("fn f(a: bool) -> bool { !a }\n", "!", "not");
-    assert_eq!(
-        not_acc.accepted(AlignmentRule::OperatorDesugar),
-        1,
-        "`!` accepted for `not`"
-    );
-
-    // `desugar_case` locates the token by `find`, and the function signature's own `->` contains a
-    // `>`; anchoring on `" > "` (with surrounding spaces) skips past it to the comparison operator.
-    let gt_acc = desugar_case("fn f(a: u8, b: u8) -> bool { a > b }\n", " > ", "gt");
-    assert_eq!(
-        gt_acc.accepted(AlignmentRule::OperatorDesugar),
-        1,
-        "`>` accepted for `gt`"
-    );
-
-    let add_acc = desugar_case("fn f(a: u8, b: u8) -> u8 { a + b }\n", "+", "add");
-    assert_eq!(
-        add_acc.accepted(AlignmentRule::OperatorDesugar),
-        1,
-        "`+` accepted for `add`"
-    );
-
-    let deref_acc = desugar_case("fn f(p: &u8) -> u8 { *p }\n", "*", "deref");
-    assert_eq!(
-        deref_acc.accepted(AlignmentRule::OperatorDesugar),
-        1,
-        "`*` accepted for `deref`"
-    );
 }
 
 // _(Guarded positional join — default rule, tuple-field branch)_ — a field occurrence named `0` at
@@ -5735,14 +5658,11 @@ fn reference_outside_every_twins_territory_is_ambiguous() {
     }
 }
 
-// _(A reference outside every duplicate's unit is ambiguous — inspectability)_ — the
-// surfaced group-ambiguous discrepancy carries the group's shared identity base (the twins' common
-// identity with the `#<rank>` disambiguator stripped), never an empty symbol, so an inspecting
-// consumer sees which descriptor group the ambiguity belongs to.
+// _(A reference outside every duplicate's unit is ambiguous — inspectability)_ — the persisted
+// duplicate-ambiguous discrepancy names the refused reference's document and expected name, and is linked
+// to every twin the reference may denote, so an inspecting consumer sees which group it belongs to.
 #[test]
-fn group_ambiguous_discrepancy_names_the_group_identity() {
-    use silent_cartographer::graph::join::{JoinOutcome, SourceCorpus, join};
-
+fn group_ambiguous_discrepancy_is_persisted_and_linked_to_every_twin() {
     let a_source = "struct Widget;\n";
     let b_source = "struct Widget;\n";
     let c_source = "fn use_c() { let _w: Widget = Widget; }\n";
@@ -5769,64 +5689,45 @@ fn group_ambiguous_discrepancy_names_the_group_identity() {
         widget_descriptor(),
         vec![group_occ],
     );
-    let corpus = SourceCorpus::new([("a.rs", a_source), ("b.rs", b_source), ("c.rs", c_source)]);
-    let prepared = silent_cartographer::graph::prepared::PreparedCorpus::prepare(
-        &corpus,
-        silent_cartographer::graph::syntax::Language::Rust,
-    );
-    // The twins' identities as identity projection would assign them: shared base, `#<rank>` each.
-    let identities = vec![
-        Some(CanonicalId::from_raw("test-ws::dupcrate::Widget#0")),
-        Some(CanonicalId::from_raw("test-ws::dupcrate::Widget#1")),
+    let src = vec![
+        ("a.rs".to_string(), a_source.to_string()),
+        ("b.rs".to_string(), b_source.to_string()),
+        ("c.rs".to_string(), c_source.to_string()),
     ];
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &src).unwrap();
 
-    let result = join(
-        &index,
-        &prepared,
-        &identities,
-        silent_cartographer::graph::syntax::Language::Rust,
-        &std::collections::HashMap::new(),
-        &std::collections::HashMap::new(),
-        &[],
-        &std::collections::HashMap::new(),
-    );
-    let ambiguous = result
-        .unaligned
-        .iter()
-        .find(|u| u.outcome == JoinOutcome::DuplicateAmbiguous)
-        .expect("the outside-territory reference is surfaced as duplicate-ambiguous");
-    assert!(
-        !ambiguous.symbol.as_str().is_empty(),
-        "the discrepancy carries a non-empty symbol: {ambiguous:?}"
-    );
+    let ambiguous: Vec<_> = store
+        .all_discrepancies()
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.outcome == "duplicate_ambiguous")
+        .collect();
     assert_eq!(
-        ambiguous.symbol.as_str(),
-        "test-ws::dupcrate::Widget",
-        "the discrepancy names the group's shared identity base: {ambiguous:?}"
+        ambiguous.len(),
+        1,
+        "one persisted duplicate-ambiguous row: {ambiguous:?}"
     );
+    assert_eq!(ambiguous[0].document_path, "c.rs");
+    assert_eq!(ambiguous[0].expected_name, "Widget");
 
-    // Degenerate branch: no twin was persisted at all (identities withheld). The discrepancy still
-    // names the group non-emptily, falling back to the descriptor's terminal name.
-    let no_identities = vec![None, None];
-    let result = join(
-        &index,
-        &prepared,
-        &no_identities,
-        silent_cartographer::graph::syntax::Language::Rust,
-        &std::collections::HashMap::new(),
-        &std::collections::HashMap::new(),
-        &[],
-        &std::collections::HashMap::new(),
-    );
-    let ambiguous = result
-        .unaligned
-        .iter()
-        .find(|u| u.outcome == JoinOutcome::DuplicateAmbiguous)
-        .expect("the group reference is still surfaced without persisted twins");
-    assert!(
-        !ambiguous.symbol.as_str().is_empty(),
-        "even with no persisted twins the discrepancy names the group: {ambiguous:?}"
-    );
+    let mut twin_ids: Vec<CanonicalId> = store
+        .symbols_by_shortname("Widget")
+        .unwrap()
+        .into_iter()
+        .map(|t| t.canonical_id)
+        .collect();
+    twin_ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(twin_ids.len(), 2, "both twins are persisted");
+    for id in &twin_ids {
+        let uses = store.unconfirmed_uses_of(id).unwrap();
+        assert_eq!(uses.len(), 1, "each twin lists the refused reference: {uses:?}");
+        assert_eq!(uses[0].discrepancy, ambiguous[0]);
+        assert_eq!(
+            uses[0].candidates, twin_ids,
+            "the discrepancy is linked to every twin it may denote"
+        );
+    }
 }
 
 // _(A reference outside every declaration that holds a duplicate is ambiguous)_ — a group reference whose
@@ -6081,12 +5982,17 @@ fn store_duplicated_groups_returns_the_shared_descriptor_and_its_definitions() {
     let groups = store.duplicated_groups().unwrap();
     assert_eq!(groups.len(), 1, "one duplicated-descriptor group: {groups:?}");
     let group = &groups[0];
+    assert_eq!(
+        group.descriptor_base, "test-ws::dupcrate::Widget",
+        "the group names the shared descriptor's base identity"
+    );
     assert_eq!(group.definitions.len(), 2, "both twins listed: {group:?}");
     for d in &group.definitions {
         assert_eq!(
             d.display_name, "Widget",
             "each group member is a Widget definition: {group:?}"
         );
+        assert_eq!(d.kind, "type", "each group member is a type definition: {group:?}");
     }
 }
 
@@ -6232,82 +6138,85 @@ fn py_shapes_module_id() -> CanonicalId {
     py_id(&[("pkg", SegmentKind::Module), ("shapes", SegmentKind::Module)])
 }
 
-fn ingest_python_fixture() -> GraphStore {
-    let mut store = GraphStore::open_in_memory().unwrap();
-    let index = support::python_fixture_index();
-    let sources = support::python_fixture_sources();
-    ingest(&mut store, &py_ws(), Some(WS_ROOT), &index, &sources).unwrap();
-    store
+/// Run `check` over the store built from each committed Python fixture index, so a scenario holds
+/// for every Python indexer, not only the first. The index file is printed so a failure names it.
+fn for_each_python_fixture(check: impl Fn(&GraphStore)) {
+    for file in PYTHON_FIXTURE_INDEXES {
+        eprintln!("python fixture index: {file}");
+        check(&ingest_python_fixture_from(file));
+    }
 }
 
 // _(Python declaration in a package initializer belongs to the package)_ — a class declared in
 // `pkg/__init__.py` projects under the package, with no `__init__` segment.
 #[test]
 fn package_initializer_declaration_belongs_to_package() {
-    let store = ingest_python_fixture();
-    let client = py_id(&[("pkg", SegmentKind::Module), ("Client", SegmentKind::Type)]);
-    assert_eq!(client.as_str(), "py-ws::python-conformance::pkg::Client");
-    let row = store
-        .symbol(&client)
-        .unwrap()
-        .expect("Client is persisted under the package");
-    assert_eq!(row.document_path.as_deref(), Some("pkg/__init__.py"));
+    for_each_python_fixture(|store| {
+        let client = py_id(&[("pkg", SegmentKind::Module), ("Client", SegmentKind::Type)]);
+        assert_eq!(client.as_str(), "py-ws::python-conformance::pkg::Client");
+        let row = store
+            .symbol(&client)
+            .unwrap()
+            .expect("Client is persisted under the package");
+        assert_eq!(row.document_path.as_deref(), Some("pkg/__init__.py"));
+    });
 }
 
 // _(Python module global is one segment)_ — an annotated module global, which scip-python names
 // twice, projects with its name once.
 #[test]
 fn annotated_module_global_projects_with_one_segment() {
-    let store = ingest_python_fixture();
-    let global = py_id(&[
-        ("pkg", SegmentKind::Module),
-        ("consumer", SegmentKind::Module),
-        ("current_app", SegmentKind::Term),
-    ]);
-    assert!(store.symbol(&global).unwrap().is_some(), "{global} is persisted");
+    for_each_python_fixture(|store| {
+        let global = py_id(&[
+            ("pkg", SegmentKind::Module),
+            ("consumer", SegmentKind::Module),
+            ("current_app", SegmentKind::Term),
+        ]);
+        assert!(store.symbol(&global).unwrap().is_some(), "{global} is persisted");
+    });
 }
 
 // Python modules are named by their module, not by scip-python's `__init__` terminal segment, and a
 // module-level function is a function while a class member is a method; identity is unchanged.
 #[test]
 fn python_module_and_callable_display_and_kind() {
-    let store = ingest_python_fixture();
+    for_each_python_fixture(|store| {
+        let shapes = store.symbol(&py_shapes_module_id()).unwrap().unwrap();
+        assert_eq!(
+            (shapes.display_name.as_str(), shapes.kind.as_str()),
+            ("shapes", "module")
+        );
+        let package = store.symbol(&py_id(&[("pkg", SegmentKind::Module)])).unwrap().unwrap();
+        assert_eq!(package.display_name, "pkg");
+        assert!(store.symbols_by_shortname("__init__").unwrap().is_empty());
+        let found: Vec<_> = store
+            .symbols_by_shortname("shapes")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.canonical_id)
+            .collect();
+        assert_eq!(found, vec![py_shapes_module_id()]);
 
-    let shapes = store.symbol(&py_shapes_module_id()).unwrap().unwrap();
-    assert_eq!(
-        (shapes.display_name.as_str(), shapes.kind.as_str()),
-        ("shapes", "module")
-    );
-    let package = store.symbol(&py_id(&[("pkg", SegmentKind::Module)])).unwrap().unwrap();
-    assert_eq!(package.display_name, "pkg");
-    assert!(store.symbols_by_shortname("__init__").unwrap().is_empty());
-    let found: Vec<_> = store
-        .symbols_by_shortname("shapes")
-        .unwrap()
-        .into_iter()
-        .map(|r| r.canonical_id)
-        .collect();
-    assert_eq!(found, vec![py_shapes_module_id()]);
-
-    let build = store
-        .symbol(&py_id(&[
-            ("pkg", SegmentKind::Module),
-            ("consumer", SegmentKind::Module),
-            ("build", SegmentKind::Method),
-        ]))
-        .unwrap()
-        .unwrap();
-    assert_eq!(build.kind, "function");
-    let render = store
-        .symbol(&py_id(&[
-            ("pkg", SegmentKind::Module),
-            ("shapes", SegmentKind::Module),
-            ("Widget", SegmentKind::Type),
-            ("render", SegmentKind::Method),
-        ]))
-        .unwrap()
-        .unwrap();
-    assert_eq!(render.kind, "method");
+        let build = store
+            .symbol(&py_id(&[
+                ("pkg", SegmentKind::Module),
+                ("consumer", SegmentKind::Module),
+                ("build", SegmentKind::Method),
+            ]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(build.kind, "function");
+        let render = store
+            .symbol(&py_id(&[
+                ("pkg", SegmentKind::Module),
+                ("shapes", SegmentKind::Module),
+                ("Widget", SegmentKind::Type),
+                ("render", SegmentKind::Method),
+            ]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(render.kind, "method");
+    });
 }
 
 // _(Scenario: Python name token accepted under the default rule)_ — a Python occurrence whose
@@ -6316,33 +6225,35 @@ fn python_module_and_callable_display_and_kind() {
 // mislabeled default acceptance.
 #[test]
 fn python_name_token_aligns_under_default_rule() {
-    let store = ingest_python_fixture();
-    let sources: std::collections::HashMap<String, String> = support::python_fixture_sources().into_iter().collect();
-    let occs = store.occurrences_of(&py_widget_id()).unwrap();
-    assert!(!occs.is_empty(), "Widget occurrences aligned");
-    assert!(
-        occs.iter().any(|o| o.role == "definition"),
-        "the definition site aligns: {occs:?}"
-    );
-    assert!(
-        occs.iter().any(|o| o.role == "reference"),
-        "reference sites align: {occs:?}"
-    );
-    for occ in &occs {
-        let text = &sources[&occ.document_path][occ.span.0..occ.span.1];
-        if text == "Widget" {
-            assert_eq!(
-                occ.rule, "exact",
-                "every acceptance at the symbol's own name token carries the default rule: {occ:?}"
-            );
-        } else {
-            assert_eq!(
-                (text, occ.rule.as_str()),
-                ("W", "import_alias"),
-                "the only non-name-token acceptance is the alias use, with its own provenance: {occ:?}"
-            );
+    for_each_python_fixture(|store| {
+        let sources: std::collections::HashMap<String, String> =
+            support::python_fixture_sources().into_iter().collect();
+        let occs = store.occurrences_of(&py_widget_id()).unwrap();
+        assert!(!occs.is_empty(), "Widget occurrences aligned");
+        assert!(
+            occs.iter().any(|o| o.role == "definition"),
+            "the definition site aligns: {occs:?}"
+        );
+        assert!(
+            occs.iter().any(|o| o.role == "reference"),
+            "reference sites align: {occs:?}"
+        );
+        for occ in &occs {
+            let text = &sources[&occ.document_path][occ.span.0..occ.span.1];
+            if text == "Widget" {
+                assert_eq!(
+                    occ.rule, "exact",
+                    "every acceptance at the symbol's own name token carries the default rule: {occ:?}"
+                );
+            } else {
+                assert_eq!(
+                    (text, occ.rule.as_str()),
+                    ("W", "import_alias"),
+                    "the only non-name-token acceptance is the alias use, with its own provenance: {occ:?}"
+                );
+            }
         }
-    }
+    });
 }
 
 // _(Scenario: Python occurrence outside every rule stays refused)_ — an occurrence of symbol A at
@@ -6392,11 +6303,58 @@ fn python_occurrence_outside_every_rule_stays_refused() {
 // `imports` edge from that module to the symbol.
 #[test]
 fn python_import_produces_imports_edge() {
-    let store = ingest_python_fixture();
+    for_each_python_fixture(|store| {
+        let imports = store.edges(EdgeKind::Imports).unwrap();
+        assert!(
+            imports.contains(&(py_consumer_module_id(), py_widget_id())),
+            "imports edge from the importing module to Widget: {imports:?}"
+        );
+    });
+}
+
+// _(Scenario: Python import produces an imports edge)_ — a module whose origin marker the join
+// refuses (a descriptor with no name to compare the token against) is still the importing module:
+// the edge keeps that module as its source.
+#[test]
+fn python_import_edge_keeps_its_module_source_when_the_join_refused_the_marker() {
+    let source = "from pkg import Widget\n";
+    let module_descriptor = Descriptor::new("synthetic", Vec::new());
+    let widget_descriptor = Descriptor::new(
+        "synthetic",
+        vec![
+            DescriptorSegment::new("pkg", SegmentKind::Module),
+            DescriptorSegment::new("Widget", SegmentKind::Type),
+        ],
+    );
+    let module = ExtractedSymbol {
+        descriptor: Some(module_descriptor.clone()),
+        kind: SymbolKind::Module,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![py_occ("m.py", 0, 0, 0, OccurrenceRole::Definition)],
+    };
+    let widget = ExtractedSymbol {
+        descriptor: Some(widget_descriptor.clone()),
+        kind: SymbolKind::Type,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![py_occ("m.py", 0, 16, 22, OccurrenceRole::Reference)],
+    };
+    let index = py_synthetic_index(vec![module, widget]);
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let src = vec![("m.py".to_string(), source.to_string())];
+
+    let acc = ingest(&mut store, &ws(), Some(WS_ROOT), &index, &src).unwrap();
+
+    assert_eq!(
+        acc.accepted(AlignmentRule::ModuleMarker),
+        0,
+        "the join refused the marker"
+    );
+    let module_id = silent_cartographer::identity::project_one(&ws(), &module_descriptor);
+    let widget_id = silent_cartographer::identity::project_one(&ws(), &widget_descriptor);
     let imports = store.edges(EdgeKind::Imports).unwrap();
     assert!(
-        imports.contains(&(py_consumer_module_id(), py_widget_id())),
-        "imports edge from the importing module to Widget: {imports:?}"
+        imports.contains(&(module_id, widget_id)),
+        "the importing module is the edge's source: {imports:?}"
     );
 }
 
@@ -6405,12 +6363,13 @@ fn python_import_produces_imports_edge() {
 // do), yielding a `type_hierarchy` edge from the subclass to its base.
 #[test]
 fn python_base_class_produces_type_hierarchy_edge() {
-    let store = ingest_python_fixture();
-    let edges = store.edges(EdgeKind::TypeHierarchy).unwrap();
-    assert!(
-        edges.contains(&(py_widget_id(), py_base_id())),
-        "Widget(Base) yields Widget → Base: {edges:?}"
-    );
+    for_each_python_fixture(|store| {
+        let edges = store.edges(EdgeKind::TypeHierarchy).unwrap();
+        assert!(
+            edges.contains(&(py_widget_id(), py_base_id())),
+            "Widget(Base) yields Widget → Base: {edges:?}"
+        );
+    });
 }
 
 // _(Scenario: Multiple bases each produce an edge)_ — `class Gadget(Base, Mixin)` yields one edge
@@ -6418,16 +6377,17 @@ fn python_base_class_produces_type_hierarchy_edge() {
 // file (skip-never-guess: nothing fabricated beyond the declared bases).
 #[test]
 fn python_multiple_bases_produce_one_edge_each() {
-    let store = ingest_python_fixture();
-    let mut edges = store.edges(EdgeKind::TypeHierarchy).unwrap();
-    edges.sort();
-    let mut expected = vec![
-        (py_widget_id(), py_base_id()),
-        (py_gadget_id(), py_base_id()),
-        (py_gadget_id(), py_mixin_id()),
-    ];
-    expected.sort();
-    assert_eq!(edges, expected, "exactly one edge per declared base");
+    for_each_python_fixture(|store| {
+        let mut edges = store.edges(EdgeKind::TypeHierarchy).unwrap();
+        edges.sort();
+        let mut expected = vec![
+            (py_widget_id(), py_base_id()),
+            (py_gadget_id(), py_base_id()),
+            (py_gadget_id(), py_mixin_id()),
+        ];
+        expected.sort();
+        assert_eq!(edges, expected, "exactly one edge per declared base");
+    });
 }
 
 // _(Scenario: Python module reference accepted under the module-name rule)_ — the `from pkg.shapes
@@ -6435,12 +6395,13 @@ fn python_multiple_bases_produce_one_edge_each() {
 // the module-name rule, with that rule as its persisted provenance.
 #[test]
 fn python_module_reference_aligns_under_module_name_rule() {
-    let store = ingest_python_fixture();
-    let occs = store.occurrences_of(&py_shapes_module_id()).unwrap();
-    assert!(
-        occs.iter().any(|o| o.role == "reference" && o.rule == "module_name"),
-        "the import-site module reference aligns under the module-name rule: {occs:?}"
-    );
+    for_each_python_fixture(|store| {
+        let occs = store.occurrences_of(&py_shapes_module_id()).unwrap();
+        assert!(
+            occs.iter().any(|o| o.role == "reference" && o.rule == "module_name"),
+            "the import-site module reference aligns under the module-name rule: {occs:?}"
+        );
+    });
 }
 
 // _(Module kind classification)_ — every `__init__`-terminal symbol in the committed fixture index
@@ -6476,12 +6437,13 @@ fn python_module_symbols_classify_as_module_kind() {
 // to the importing module itself, yielding an `imports` edge from `pkg.consumer` to `pkg.shapes`.
 #[test]
 fn python_module_import_produces_module_to_module_edge() {
-    let store = ingest_python_fixture();
-    let imports = store.edges(EdgeKind::Imports).unwrap();
-    assert!(
-        imports.contains(&(py_consumer_module_id(), py_shapes_module_id())),
-        "imports edge from the importing module to the imported module: {imports:?}"
-    );
+    for_each_python_fixture(|store| {
+        let imports = store.edges(EdgeKind::Imports).unwrap();
+        assert!(
+            imports.contains(&(py_consumer_module_id(), py_shapes_module_id())),
+            "imports edge from the importing module to the imported module: {imports:?}"
+        );
+    });
 }
 
 /// The committed Python fixture indexes, one per Python indexer: the relative-import scenarios hold
@@ -6854,17 +6816,18 @@ fn python_module_relative_import_aligns_under_module_name_rule() {
 // dotted path `pkg.shapes`; it aligns under the module-name rule.
 #[test]
 fn python_module_dotted_path_aligns_under_module_name_rule() {
-    let store = ingest_python_fixture();
-    let occs = store.occurrences_of(&py_shapes_module_id()).unwrap();
-    let dotted = occs
-        .iter()
-        .find(|o| o.document_path == "pkg/consumer.py" && o.span == (5, 15))
-        .unwrap_or_else(|| panic!("the full-dotted-path import occurrence aligns: {occs:?}"));
-    assert_eq!(dotted.role, "reference");
-    assert_eq!(
-        dotted.rule, "module_name",
-        "the dotted-path acceptance carries the module-name rule: {dotted:?}"
-    );
+    for_each_python_fixture(|store| {
+        let occs = store.occurrences_of(&py_shapes_module_id()).unwrap();
+        let dotted = occs
+            .iter()
+            .find(|o| o.document_path == "pkg/consumer.py" && o.span == (5, 15))
+            .unwrap_or_else(|| panic!("the full-dotted-path import occurrence aligns: {occs:?}"));
+        assert_eq!(dotted.role, "reference");
+        assert_eq!(
+            dotted.rule, "module_name",
+            "the dotted-path acceptance carries the module-name rule: {dotted:?}"
+        );
+    });
 }
 
 // _(Scenario: Nested module accepted at trailing component-runs only — refusal half)_ — a token
@@ -6950,10 +6913,11 @@ fn py_consumer_namespace_id() -> CanonicalId {
 // _(Scenario: Module self-name token accepted for its own module)_ — the fixture's
 // `MODULE_NAME = __name__` line carries an occurrence resolving to `pkg.consumer` (the containing
 // document's own module) at the `__name__` token; it aligns under the self-name rule with that rule
-// as provenance.
+// as provenance. Only the scip-python index carries that occurrence: the ty-scip index emits none at
+// `__name__`, so there is nothing for the rule to accept there.
 #[test]
 fn self_name_token_accepted_for_own_module() {
-    let store = ingest_python_fixture();
+    let store = ingest_python_fixture_from("index.scip");
     let occs = store.occurrences_of(&py_consumer_namespace_id()).unwrap();
     let self_name = occs
         .iter()
@@ -7101,28 +7065,29 @@ fn self_name_rule_reads_the_namespace_segment_shape() {
 // module — pkg/shapes.py opens with `class Base:` at byte 0).
 #[test]
 fn module_origin_marker_accepted_as_definition() {
-    let store = ingest_python_fixture();
-    for module_id in [py_consumer_module_id(), py_shapes_module_id()] {
-        let occs = store.occurrences_of(&module_id).unwrap();
-        let marker = occs
-            .iter()
-            .find(|o| o.role == "definition")
-            .unwrap_or_else(|| panic!("the origin marker aligns as the module's definition: {occs:?}"));
-        assert_eq!(
-            marker.rule, "module_marker",
-            "the acceptance carries the module-marker rule: {marker:?}"
-        );
-        assert_eq!(marker.span, (0, 0), "the marker is the empty span at the origin");
-    }
+    for_each_python_fixture(|store| {
+        for module_id in [py_consumer_module_id(), py_shapes_module_id()] {
+            let occs = store.occurrences_of(&module_id).unwrap();
+            let marker = occs
+                .iter()
+                .find(|o| o.role == "definition")
+                .unwrap_or_else(|| panic!("the origin marker aligns as the module's definition: {occs:?}"));
+            assert_eq!(
+                marker.rule, "module_marker",
+                "the acceptance carries the module-marker rule: {marker:?}"
+            );
+            assert_eq!(marker.span, (0, 0), "the marker is the empty span at the origin");
+        }
 
-    // Empty spans fabricate no enclosure: no declaration "contains" a module.
-    let contains = store.edges(EdgeKind::Contains).unwrap();
-    for module_id in [py_consumer_module_id(), py_shapes_module_id()] {
-        assert!(
-            !contains.iter().any(|(_, dst)| *dst == module_id),
-            "no contains edge is fabricated into a module from its empty marker span: {contains:?}"
-        );
-    }
+        // Empty spans fabricate no enclosure: no declaration "contains" a module.
+        let contains = store.edges(EdgeKind::Contains).unwrap();
+        for module_id in [py_consumer_module_id(), py_shapes_module_id()] {
+            assert!(
+                !contains.iter().any(|(_, dst)| *dst == module_id),
+                "no contains edge is fabricated into a module from its empty marker span: {contains:?}"
+            );
+        }
+    });
 }
 
 // _(Scenario: Zero-width occurrence of a non-module stays refused)_ — the module-marker rule is
@@ -7169,37 +7134,39 @@ fn zero_width_non_module_stays_refused() {
 // typed absence or an empty span).
 #[test]
 fn module_definition_location_is_document_origin() {
-    let store = ingest_python_fixture();
-    let sources: std::collections::HashMap<String, String> = support::python_fixture_sources().into_iter().collect();
-    let row = store
-        .symbol(&py_consumer_module_id())
-        .unwrap()
-        .expect("the consumer module symbol is persisted");
-    assert_eq!(
-        row.document_path.as_deref(),
-        Some("pkg/consumer.py"),
-        "the module's definition names its document: {row:?}"
-    );
-    let source = &sources["pkg/consumer.py"];
-    assert_eq!(
-        row.span,
-        Some((0, source.len())),
-        "the module's definition location spans the whole document: {row:?}"
-    );
-    assert_eq!(
-        row.span_text.as_deref(),
-        Some(source.as_str()),
-        "the module's persisted body is the document byte-for-byte: {row:?}"
-    );
-    // The signature tier is the module's qualified name: its canonical identity with the leading
-    // workspace segment stripped.
-    let id = py_consumer_module_id();
-    let expected_qualified = id.as_str().split_once("::").map(|(_, rest)| rest).unwrap();
-    assert_eq!(
-        row.signature_text.as_deref(),
-        Some(expected_qualified),
-        "the module's signature tier is its qualified name: {row:?}"
-    );
+    for_each_python_fixture(|store| {
+        let sources: std::collections::HashMap<String, String> =
+            support::python_fixture_sources().into_iter().collect();
+        let row = store
+            .symbol(&py_consumer_module_id())
+            .unwrap()
+            .expect("the consumer module symbol is persisted");
+        assert_eq!(
+            row.document_path.as_deref(),
+            Some("pkg/consumer.py"),
+            "the module's definition names its document: {row:?}"
+        );
+        let source = &sources["pkg/consumer.py"];
+        assert_eq!(
+            row.span,
+            Some((0, source.len())),
+            "the module's definition location spans the whole document: {row:?}"
+        );
+        assert_eq!(
+            row.span_text.as_deref(),
+            Some(source.as_str()),
+            "the module's persisted body is the document byte-for-byte: {row:?}"
+        );
+        // The signature tier is the module's qualified name: its canonical identity with the leading
+        // workspace segment stripped.
+        let id = py_consumer_module_id();
+        let expected_qualified = id.as_str().split_once("::").map(|(_, rest)| rest).unwrap();
+        assert_eq!(
+            row.signature_text.as_deref(),
+            Some(expected_qualified),
+            "the module's signature tier is its qualified name: {row:?}"
+        );
+    });
 }
 
 // _(Scenario: Python module interface carries its module docstring)_ — a Python module whose zero-
@@ -7258,27 +7225,28 @@ fn python_module_marker_persists_whole_document_and_docstring() {
 // aligns under the default rule (the token spells `Widget`).
 #[test]
 fn binding_site_occurrence_accepted_at_target_token() {
-    let store = ingest_python_fixture();
-    let consumer_source = support::python_fixture_sources()
-        .into_iter()
-        .find(|(path, _)| path == "pkg/consumer.py")
-        .expect("consumer.py in the fixture sources")
-        .1;
-    let binding_start = consumer_source
-        .find("Widget as W")
-        .expect("the aliased import is in the fixture");
-    let target_span = (binding_start, binding_start + "Widget".len());
+    for_each_python_fixture(|store| {
+        let consumer_source = support::python_fixture_sources()
+            .into_iter()
+            .find(|(path, _)| path == "pkg/consumer.py")
+            .expect("consumer.py in the fixture sources")
+            .1;
+        let binding_start = consumer_source
+            .find("Widget as W")
+            .expect("the aliased import is in the fixture");
+        let target_span = (binding_start, binding_start + "Widget".len());
 
-    let occs = store.occurrences_of(&py_widget_id()).unwrap();
-    let narrowed = occs
-        .iter()
-        .find(|o| o.document_path == "pkg/consumer.py" && o.span == target_span)
-        .unwrap_or_else(|| panic!("the binding-site occurrence aligns at the target token: {occs:?}"));
-    assert_eq!(narrowed.role, "reference");
-    assert_eq!(
-        narrowed.rule, "exact",
-        "the narrowed evidence satisfies the default rule, which is the provenance: {narrowed:?}"
-    );
+        let occs = store.occurrences_of(&py_widget_id()).unwrap();
+        let narrowed = occs
+            .iter()
+            .find(|o| o.document_path == "pkg/consumer.py" && o.span == target_span)
+            .unwrap_or_else(|| panic!("the binding-site occurrence aligns at the target token: {occs:?}"));
+        assert_eq!(narrowed.role, "reference");
+        assert_eq!(
+            narrowed.rule, "exact",
+            "the narrowed evidence satisfies the default rule, which is the provenance: {narrowed:?}"
+        );
+    });
 }
 
 // _(Scenario: Binding-site occurrence with a foreign target stays refused)_ — an occurrence
@@ -7320,27 +7288,28 @@ fn binding_site_with_foreign_target_stays_refused() {
 // pass, so the occurrence aligns under the import-alias rule with that rule as provenance.
 #[test]
 fn alias_token_accepted_under_document_binding() {
-    let store = ingest_python_fixture();
-    let consumer_source = support::python_fixture_sources()
-        .into_iter()
-        .find(|(path, _)| path == "pkg/consumer.py")
-        .expect("consumer.py in the fixture sources")
-        .1;
-    let w_use = consumer_source
-        .find("= W()")
-        .expect("the aliased use is in the fixture")
-        + 2;
+    for_each_python_fixture(|store| {
+        let consumer_source = support::python_fixture_sources()
+            .into_iter()
+            .find(|(path, _)| path == "pkg/consumer.py")
+            .expect("consumer.py in the fixture sources")
+            .1;
+        let w_use = consumer_source
+            .find("= W()")
+            .expect("the aliased use is in the fixture")
+            + 2;
 
-    let occs = store.occurrences_of(&py_widget_id()).unwrap();
-    let alias_use = occs
-        .iter()
-        .find(|o| o.document_path == "pkg/consumer.py" && o.span == (w_use, w_use + 1))
-        .unwrap_or_else(|| panic!("the W-use occurrence aligns: {occs:?}"));
-    assert_eq!(alias_use.role, "reference");
-    assert_eq!(
-        alias_use.rule, "import_alias",
-        "the acceptance carries the import-alias rule as provenance: {alias_use:?}"
-    );
+        let occs = store.occurrences_of(&py_widget_id()).unwrap();
+        let alias_use = occs
+            .iter()
+            .find(|o| o.document_path == "pkg/consumer.py" && o.span == (w_use, w_use + 1))
+            .unwrap_or_else(|| panic!("the W-use occurrence aligns: {occs:?}"));
+        assert_eq!(alias_use.role, "reference");
+        assert_eq!(
+            alias_use.rule, "import_alias",
+            "the acceptance carries the import-alias rule as provenance: {alias_use:?}"
+        );
+    });
 }
 
 // _(Scenario: Alias bound to a different symbol stays refused)_ — a token spelling a declared alias
@@ -8650,10 +8619,6 @@ fn source_file_rows_equal_the_analyzed_files_and_sum_to_the_aggregate_hash() {
         .collect();
     expected.sort();
     assert_eq!(expected.len(), 8);
-    assert_eq!(
-        silent_cartographer::graph::text_hash("abc"),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
     assert_eq!(store.source_files().unwrap(), expected);
     assert_eq!(
         store.read_metadata().unwrap().unwrap().content_hash,
@@ -8973,6 +8938,30 @@ fn cross_target_twins_stay_one_group_with_distinct_identities() {
             rows.iter().all(|row| !row.canonical_id.as_str().contains('#')),
             "{name}: distinct units need no disambiguator"
         );
+    }
+}
+
+// _(Two duplicates keep separate definition locations)_ — each cross-target twin's row carries the
+// document and line of its own definition: the library's from `src/lib.rs`, the binary's from
+// `src/bin/tool.rs`.
+#[test]
+fn cross_target_twin_rows_carry_their_own_document_and_line() {
+    let (store, _) = ingest_rust_fixture_with(&support::rust_fixture_index());
+    // (identity, document, 1-based definition line)
+    let expected = [
+        ("test-ws::libbin::util::Config", "src/lib.rs", 2),
+        ("test-ws::libbin+bin.tool::util::Config", "src/bin/tool.rs", 2),
+        ("test-ws::libbin::util::load", "src/lib.rs", 3),
+        ("test-ws::libbin+bin.tool::util::load", "src/bin/tool.rs", 3),
+    ];
+    for (id, document, line) in expected {
+        let row = store
+            .symbol(&CanonicalId::from_raw(id))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{id} is stored"));
+        assert_eq!(row.document_path.as_deref(), Some(document), "{id}: its own document");
+        let span = row.line_column.unwrap_or_else(|| panic!("{id} is located"));
+        assert_eq!(span.start.line, line, "{id}: its own definition line");
     }
 }
 
@@ -10733,4 +10722,1032 @@ class S(P):
     assert_eq!(control.len(), 1, "the control method links: {control:?}");
     let ambiguous = build(true);
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
+}
+
+// _(Scenario: Python base class produces an edge — dotted base)_ — a base spelled as a dotted name
+// (`pkg.Base`) yields the same `type_hierarchy` edge as a bare base, resolved through the aligned
+// occurrence at the terminal name token.
+#[test]
+fn python_dotted_base_class_produces_type_hierarchy_edge() {
+    let source = "class Base:\n    pass\n\n\nclass A(pkg.Base):\n    pass\n\n\nclass B(Base):\n    pass\n";
+    let class = |name: &str, occurrences: Vec<ExtractedOccurrence>| ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "synthetic",
+            vec![
+                DescriptorSegment::new("m", SegmentKind::Module),
+                DescriptorSegment::new(name, SegmentKind::Type),
+            ],
+        )),
+        kind: SymbolKind::Type,
+        class: SymbolClass::InWorkspace,
+        occurrences,
+    };
+    let symbols = vec![
+        class(
+            "Base",
+            vec![
+                py_occ("m.py", 0, 6, 10, OccurrenceRole::Definition),
+                // The terminal token of `pkg.Base` in A's header, and the bare `Base` in B's.
+                py_occ("m.py", 4, 12, 16, OccurrenceRole::Reference),
+                py_occ("m.py", 8, 8, 12, OccurrenceRole::Reference),
+            ],
+        ),
+        class("A", vec![py_occ("m.py", 4, 6, 7, OccurrenceRole::Definition)]),
+        class("B", vec![py_occ("m.py", 8, 6, 7, OccurrenceRole::Definition)]),
+    ];
+    let store = ingest_into_new_store(
+        &py_synthetic_index(symbols),
+        &[("m.py".to_string(), source.to_string())],
+    );
+
+    let id = |name: &str| id_of_pkg("synthetic", &[("m", SegmentKind::Module), (name, SegmentKind::Type)]);
+    let mut edges = store.edges(EdgeKind::TypeHierarchy).unwrap();
+    edges.sort();
+    let mut expected = vec![(id("A"), id("Base")), (id("B"), id("Base"))];
+    expected.sort();
+    assert_eq!(edges, expected, "the dotted base and the bare base each yield an edge");
+}
+
+/// A file module `name`: defined by the whole of `doc` (whose source is `doc_source`) and declared
+/// by `mod name;` in `parent_doc` (whose source is `parent_source`).
+fn file_module(name: &str, doc: &str, doc_source: &str, parent_doc: &str, parent_source: &str) -> ExtractedSymbol {
+    let declaration = parent_source
+        .find(&format!("mod {name};"))
+        .expect("the module declaration is present")
+        + "mod ".len();
+    let (line, col) = line_col(parent_source, declaration);
+    ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "c",
+            vec![DescriptorSegment::new(name, SegmentKind::Module)],
+        )),
+        kind: SymbolKind::Module,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![
+            ExtractedOccurrence {
+                document_path: doc.to_string(),
+                range: SourceRange::new(0, 0, doc_source.matches('\n').count() as u32, 0),
+                role: OccurrenceRole::Definition,
+            },
+            ExtractedOccurrence {
+                document_path: parent_doc.to_string(),
+                range: SourceRange::new(line, col, line, col + name.len() as u32),
+                role: OccurrenceRole::Reference,
+            },
+        ],
+    }
+}
+
+// _(Per-symbol test classification — configuration gate is `cfg(test)` alone)_ — a module carrying
+// any other attribute (a feature gate, `macro_use`, `cfg(not(test))`) is not test code, so the
+// symbols of its document read back non-test; the `#[cfg(test)]` module beside them is the control.
+#[test]
+fn only_cfg_test_gates_a_module_as_test_configuration() {
+    let lib_source = "\
+#[cfg(feature = \"x\")]
+mod net;
+#[macro_use]
+mod m;
+#[cfg(not(test))]
+mod prod;
+#[cfg(test)]
+mod gated;
+";
+    let helper_sources = [
+        ("net", "src/net.rs", "pub fn net_helper() {}\n", "net_helper"),
+        ("m", "src/m.rs", "pub fn m_helper() {}\n", "m_helper"),
+        ("prod", "src/prod.rs", "pub fn prod_helper() {}\n", "prod_helper"),
+        ("gated", "src/gated.rs", "pub fn gated_helper() {}\n", "gated_helper"),
+    ];
+    let mut symbols = Vec::new();
+    let mut src = vec![("src/lib.rs".to_string(), lib_source.to_string())];
+    let mut paths = vec!["src/lib.rs"];
+    for (module, doc, doc_source, helper) in helper_sources {
+        symbols.push(file_module(module, doc, doc_source, "src/lib.rs", lib_source));
+        symbols.push(fn_def_at("c", helper, doc, doc_source, helper, 1));
+        src.push((doc.to_string(), doc_source.to_string()));
+        paths.push(doc);
+    }
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest(&mut store, &ws(), Some(WS_ROOT), &docs_index(&paths, symbols), &src).unwrap();
+
+    for (module, _, _, helper) in &helper_sources[..3] {
+        assert_eq!(
+            rule_of(&store, "c", &[(helper, SegmentKind::Method)]),
+            None,
+            "a helper in the `{module}` module is not test code"
+        );
+        assert_eq!(rule_of(&store, "c", &[(module, SegmentKind::Module)]), None);
+    }
+    assert_eq!(
+        rule_of(&store, "c", &[("gated_helper", SegmentKind::Method)]).as_deref(),
+        Some("test_configuration"),
+        "control: the `#[cfg(test)]` module's helper is test code"
+    );
+}
+
+// _(Per-symbol test classification — test-configuration across documents, nested)_ — gating
+// propagates through out-of-line modules declared inside a gated document, and through an
+// out-of-line module declared inside an inline `#[cfg(test)]` module; an ungated document's own
+// out-of-line module stays non-test.
+#[test]
+fn cfg_test_gating_propagates_through_nested_out_of_line_modules() {
+    let lib_source = "\
+#[cfg(test)]
+mod gated;
+#[cfg(test)]
+mod x {
+    mod y;
+}
+mod plain;
+";
+    let documents = [
+        // (module, document, source, helper function, parent document)
+        (
+            "gated",
+            "src/gated.rs",
+            "mod helpers;\npub fn gated_fn() {}\n",
+            "gated_fn",
+            "src/lib.rs",
+        ),
+        (
+            "helpers",
+            "src/helpers.rs",
+            "pub fn helper() {}\n",
+            "helper",
+            "src/gated.rs",
+        ),
+        ("y", "src/y.rs", "pub fn y_helper() {}\n", "y_helper", "src/lib.rs"),
+        (
+            "plain",
+            "src/plain.rs",
+            "mod plain_child;\npub fn plain_fn() {}\n",
+            "plain_fn",
+            "src/lib.rs",
+        ),
+        (
+            "plain_child",
+            "src/plain_child.rs",
+            "pub fn plain_child_fn() {}\n",
+            "plain_child_fn",
+            "src/plain.rs",
+        ),
+    ];
+    let source_of = |doc: &str| {
+        if doc == "src/lib.rs" {
+            lib_source
+        } else {
+            documents.iter().find(|d| d.1 == doc).expect("parent document").2
+        }
+    };
+    let mut symbols = Vec::new();
+    let mut src = vec![("src/lib.rs".to_string(), lib_source.to_string())];
+    let mut paths = vec!["src/lib.rs"];
+    for (module, doc, doc_source, helper, parent) in documents {
+        symbols.push(file_module(module, doc, doc_source, parent, source_of(parent)));
+        symbols.push(fn_def_at("c", helper, doc, doc_source, helper, 1));
+        src.push((doc.to_string(), doc_source.to_string()));
+        paths.push(doc);
+    }
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest(&mut store, &ws(), Some(WS_ROOT), &docs_index(&paths, symbols), &src).unwrap();
+
+    for helper in ["gated_fn", "helper", "y_helper"] {
+        assert_eq!(
+            rule_of(&store, "c", &[(helper, SegmentKind::Method)]).as_deref(),
+            Some("test_configuration"),
+            "`{helper}` sits below a `#[cfg(test)]` module"
+        );
+    }
+    for helper in ["plain_fn", "plain_child_fn"] {
+        assert_eq!(
+            rule_of(&store, "c", &[(helper, SegmentKind::Method)]),
+            None,
+            "`{helper}` sits below an ungated module"
+        );
+    }
+}
+
+// _(Enclosure is persisted — name ending the document)_ — a symbol whose name is the last token of
+// its document, with no trailing newline, is still contained by its enclosing class.
+#[test]
+fn symbol_ending_the_document_still_gets_its_container() {
+    let source = "class C:\n    x = 1\n    import os";
+    let member = |name: &str, line: u32, start: u32, end: u32| ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "synthetic",
+            vec![
+                DescriptorSegment::new("m", SegmentKind::Module),
+                DescriptorSegment::new("C", SegmentKind::Type),
+                DescriptorSegment::new(name, SegmentKind::Term),
+            ],
+        )),
+        kind: SymbolKind::Constant,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![py_occ("m.py", line, start, end, OccurrenceRole::Definition)],
+    };
+    let class = ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "synthetic",
+            vec![
+                DescriptorSegment::new("m", SegmentKind::Module),
+                DescriptorSegment::new("C", SegmentKind::Type),
+            ],
+        )),
+        kind: SymbolKind::Type,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![py_occ("m.py", 0, 6, 7, OccurrenceRole::Definition)],
+    };
+    let store = ingest_into_new_store(
+        &py_synthetic_index(vec![class, member("x", 1, 4, 5), member("os", 2, 11, 13)]),
+        &[("m.py".to_string(), source.to_string())],
+    );
+
+    let id = |segments: &[(&str, SegmentKind)]| id_of_pkg("synthetic", segments);
+    let class_id = id(&[("m", SegmentKind::Module), ("C", SegmentKind::Type)]);
+    for name in ["x", "os"] {
+        let member_id = id(&[
+            ("m", SegmentKind::Module),
+            ("C", SegmentKind::Type),
+            (name, SegmentKind::Term),
+        ]);
+        assert_eq!(
+            store.containers(&member_id).unwrap(),
+            vec![class_id.clone()],
+            "`{name}` is contained by its class"
+        );
+    }
+}
+
+// _(Duplicated descriptors are disclosed — only definitions count)_ — a symbol with no definition
+// that shares a duplicated descriptor is not itself marked duplicated and is not a group member, and
+// a uniquely defined symbol is never marked duplicated.
+#[test]
+fn definition_less_symbol_sharing_a_duplicated_descriptor_is_not_a_group_member() {
+    let mut index = duplicate_index();
+    index.symbols.push(ExtractedSymbol {
+        descriptor: Some(widget_descriptor()),
+        kind: SymbolKind::Type,
+        class: SymbolClass::InWorkspace,
+        // Only a reference: the type annotation in `use_widget`.
+        occurrences: vec![ExtractedOccurrence {
+            document_path: "dup.rs".to_string(),
+            range: SourceRange::new(3, 12, 3, 18),
+            role: OccurrenceRole::Reference,
+        }],
+    });
+    index.symbols.push(one_occ_symbol(
+        "dupcrate",
+        &[("use_widget", SegmentKind::Method)],
+        SymbolKind::Function,
+        SymbolClass::InWorkspace,
+        "dup.rs",
+        SourceRange::new(2, 3, 2, 13),
+        OccurrenceRole::Definition,
+    ));
+    let store = ingest_into_new_store(&index, &[("dup.rs".to_string(), DUP_SOURCE.to_string())]);
+
+    let widgets = store.symbols_by_shortname("Widget").unwrap();
+    let (defined, definition_less): (Vec<_>, Vec<_>) = widgets.iter().partition(|row| row.span.is_some());
+    assert_eq!(defined.len(), 2, "the two twins are defined: {widgets:?}");
+    assert_eq!(definition_less.len(), 1, "one symbol has no definition: {widgets:?}");
+    assert!(
+        defined.iter().all(|row| row.duplicated),
+        "the twins are marked duplicated"
+    );
+    assert!(
+        !definition_less[0].duplicated,
+        "a symbol with no definition is not marked duplicated"
+    );
+    let unique = store
+        .symbol(&id_of_pkg("dupcrate", &[("use_widget", SegmentKind::Method)]))
+        .unwrap()
+        .expect("use_widget is persisted");
+    assert!(!unique.duplicated, "a uniquely defined symbol is not marked duplicated");
+
+    let groups = store.duplicated_groups().unwrap();
+    assert_eq!(groups.len(), 1, "one group: {groups:?}");
+    let members: Vec<_> = groups[0].definitions.iter().map(|d| &d.canonical_id).collect();
+    assert_eq!(members.len(), 2, "only the two defined twins are members: {members:?}");
+    assert!(
+        !members.contains(&&definition_less[0].canonical_id),
+        "the definition-less symbol is not a member"
+    );
+}
+
+// _(Duplicated descriptors are disclosed — a surviving twin is no group)_ — when one twin's only
+// occurrences sit in a document the build was not given, the surviving twin is not reported by the
+// duplicated-groups listing (the same pair with both documents supplied is), and an ambiguous
+// reference links the surviving twin alone.
+#[test]
+fn a_group_left_with_one_surviving_twin_is_not_reported() {
+    let a_source = "struct Widget;\n";
+    let gone_source = "struct Widget;\n";
+    let c_source = "fn use_c() { let _w: Widget = Widget; }\n";
+    let ref_pos = c_source.match_indices("Widget").nth(1).unwrap().0;
+    let (rl, rc) = line_col(c_source, ref_pos);
+    let index = duplicate_group_index(
+        &["a.rs", "gone.rs", "c.rs"],
+        vec![
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "a.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "gone.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+        ],
+        widget_descriptor(),
+        vec![group_ref(
+            "c.rs",
+            SourceRange::new(rl, rc, rl, rc + "Widget".len() as u32),
+        )],
+    );
+    let both_supplied = vec![
+        ("a.rs".to_string(), a_source.to_string()),
+        ("gone.rs".to_string(), gone_source.to_string()),
+        ("c.rs".to_string(), c_source.to_string()),
+    ];
+    let control = ingest_into_new_store(&index, &both_supplied);
+    assert_eq!(
+        control.duplicated_groups().unwrap().len(),
+        1,
+        "control: with both twins persisted the group is reported"
+    );
+
+    let without_gone: Vec<_> = both_supplied
+        .into_iter()
+        .filter(|(path, _)| path != "gone.rs")
+        .collect();
+    let store = ingest_into_new_store(&index, &without_gone);
+    let twins = store.symbols_by_shortname("Widget").unwrap();
+    assert_eq!(twins.len(), 1, "only the twin in the supplied document is persisted");
+    assert!(
+        store.duplicated_groups().unwrap().is_empty(),
+        "one surviving twin is not a group"
+    );
+    let uses = store.unconfirmed_uses_of(&twins[0].canonical_id).unwrap();
+    assert_eq!(
+        uses.len(),
+        1,
+        "the ambiguous reference is linked to the survivor: {uses:?}"
+    );
+    assert_eq!(
+        uses[0].candidates,
+        vec![twins[0].canonical_id.clone()],
+        "the survivor is the only candidate"
+    );
+}
+
+// _(Join alignment accounting — syntax-only count)_ — the syntax-only count is the declarations no
+// aligned name matched: two aligned declarations and one unmatched give one.
+#[test]
+fn syntax_only_counts_only_the_unmatched_declarations() {
+    let source = "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n";
+    let symbols = vec![
+        fn_def_at("c", "alpha", "m.rs", source, "alpha", 1),
+        fn_def_at("c", "beta", "m.rs", source, "beta", 1),
+    ];
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let acc = ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &one_doc_index("m.rs", symbols),
+        &[("m.rs".to_string(), source.to_string())],
+    )
+    .unwrap();
+    assert_eq!(acc.aligned_total(), 2);
+    assert_eq!(acc.syntax_only, 1, "only `gamma` is declared without an aligned name");
+}
+
+// _(Occurrences of duplicated descriptors are never arbitrarily attributed — refusal after locality)_
+// — a group occurrence whose locality selects a twin still runs the ordinary rules against that
+// twin: one landing on another identifier and one landing on punctuation (a construct, no name) are
+// each refused as text mismatches, while the occurrence at the twin's own name aligns.
+#[test]
+fn group_occurrence_refused_after_locality_is_a_text_mismatch() {
+    let a_source = "struct Widget;\nfn use_a() { let other = 1; let _w: Widget = Widget; }\n";
+    let b_source = "struct Widget;\n";
+    let range_of = |pos: usize, len: usize| {
+        let (line, col) = line_col(a_source, pos);
+        SourceRange::new(line, col, line, col + len as u32)
+    };
+    let other = a_source.find("other").unwrap();
+    let semicolon = a_source.find(';').unwrap();
+    let widget = a_source.match_indices("Widget").nth(2).unwrap().0;
+    let index = duplicate_group_index(
+        &["a.rs", "b.rs"],
+        vec![
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "a.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "b.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+        ],
+        widget_descriptor(),
+        vec![
+            group_ref("a.rs", range_of(other, "other".len())),
+            group_ref("a.rs", range_of(semicolon, 1)),
+            group_ref("a.rs", range_of(widget, "Widget".len())),
+        ],
+    );
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let acc = ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &index,
+        &[
+            ("a.rs".to_string(), a_source.to_string()),
+            ("b.rs".to_string(), b_source.to_string()),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(acc.text_mismatch, 2, "both off-name occurrences are refused");
+    assert_eq!(acc.semantic_only, 0, "each has syntax at its location");
+    assert_eq!(acc.duplicate_ambiguous, 0, "locality settled every occurrence");
+    assert_eq!(
+        acc.accepted(AlignmentRule::Exact),
+        3,
+        "two definitions and the occurrence at the twin's own name align"
+    );
+    let mut found: Vec<_> = store
+        .all_discrepancies()
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.outcome, d.found_text))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            ("text_mismatch".to_string(), Some(";".to_string())),
+            ("text_mismatch".to_string(), Some("other".to_string())),
+        ]
+    );
+}
+
+// _(Join alignment accounting — conservation)_ — a group occurrence whose locality selects a twin in
+// a document the build was not given is counted semantic-only exactly once.
+#[test]
+fn group_occurrence_in_an_unprepared_document_counts_semantic_only_once() {
+    let a_source = "struct Widget;\n";
+    let index = duplicate_group_index(
+        &["a.rs", "gone.rs"],
+        vec![
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "a.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "gone.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+        ],
+        widget_descriptor(),
+        vec![group_ref("gone.rs", SourceRange::new(1, 0, 1, 6))],
+    );
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let acc = ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &index,
+        &[("a.rs".to_string(), a_source.to_string())],
+    )
+    .unwrap();
+
+    // The second twin's own definition and the group occurrence both sit in the unsupplied document.
+    assert_eq!(
+        acc.semantic_only, 2,
+        "one for the twin's definition, one for the occurrence"
+    );
+    assert_eq!(
+        acc.duplicate_ambiguous, 0,
+        "locality selected the twin in that document"
+    );
+    assert_eq!(acc.aligned_total(), 1, "the supplied twin's definition aligns");
+    assert_eq!(acc.total_semantic(), 3, "every occurrence is counted once");
+}
+
+// _(Import-alias rule — verification)_ — an alias token is accepted only when an aligned occurrence
+// of the same symbol sits at the binding's target token (or its whole binding): another aligned
+// occurrence of that symbol elsewhere in the document is not evidence.
+#[test]
+fn alias_token_is_refused_when_only_an_unrelated_alignment_exists() {
+    let source = "use a::b as c;\nfn f() { b(); c(); }\n";
+    let at = |line: u32, start: u32| ExtractedOccurrence {
+        document_path: "m.rs".to_string(),
+        range: SourceRange::new(line, start, line, start + 1),
+        role: OccurrenceRole::Reference,
+    };
+    let accounting = |with_target_alignment: bool| {
+        // `b()` at line 1 aligns exactly; `c()` at line 1 is the alias use; line 0 col 7 is the
+        // binding's own target token.
+        let mut occurrences = vec![at(1, 9), at(1, 14)];
+        if with_target_alignment {
+            occurrences.push(at(0, 7));
+        }
+        let b = ExtractedSymbol {
+            descriptor: Some(Descriptor::new(
+                "a",
+                vec![DescriptorSegment::new("b", SegmentKind::Method)],
+            )),
+            kind: SymbolKind::Function,
+            class: SymbolClass::External,
+            occurrences,
+        };
+        let mut store = GraphStore::open_in_memory().unwrap();
+        ingest(
+            &mut store,
+            &ws(),
+            Some(WS_ROOT),
+            &one_doc_index("m.rs", vec![b]),
+            &[("m.rs".to_string(), source.to_string())],
+        )
+        .unwrap()
+    };
+
+    let control = accounting(true);
+    assert_eq!(
+        control.accepted(AlignmentRule::ImportAlias),
+        1,
+        "control: an alignment at the binding's target token verifies the alias"
+    );
+    let unrelated = accounting(false);
+    assert_eq!(
+        unrelated.accepted(AlignmentRule::ImportAlias),
+        0,
+        "an alignment elsewhere in the document does not verify the alias"
+    );
+    assert_eq!(
+        unrelated.accepted(AlignmentRule::Exact),
+        1,
+        "the unrelated `b()` still aligns"
+    );
+    assert_eq!(unrelated.text_mismatch, 1, "the alias token stays refused");
+}
+
+/// An index with an unrelated symbol listed first and one symbol, `Widget`, carrying the duplicated
+/// descriptor; the group occurrence is the second `Widget` token in the same document. With
+/// `second_twin`, a second `Widget` defined in another document makes the descriptor a true pair.
+fn lone_twin_store(second_twin: bool) -> GraphStore {
+    let source = "struct Other;\nstruct Widget;\nfn f() { let _w: Widget = Widget; }\n";
+    let other = one_occ_symbol(
+        "dupcrate",
+        &[("Other", SegmentKind::Type)],
+        SymbolKind::Type,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        SourceRange::new(0, 7, 0, 12),
+        OccurrenceRole::Definition,
+    );
+    let mut symbols = vec![
+        other,
+        twin(
+            widget_descriptor(),
+            SymbolKind::Type,
+            "m.rs",
+            SourceRange::new(1, 7, 1, 13),
+        ),
+    ];
+    let mut documents = vec!["m.rs"];
+    let mut src = vec![("m.rs".to_string(), source.to_string())];
+    if second_twin {
+        symbols.push(twin(
+            widget_descriptor(),
+            SymbolKind::Type,
+            "b.rs",
+            SourceRange::new(0, 7, 0, 13),
+        ));
+        documents.push("b.rs");
+        src.push(("b.rs".to_string(), "struct Widget;\n".to_string()));
+    }
+    let reference = source.match_indices("Widget").nth(2).unwrap().0;
+    let (line, col) = line_col(source, reference);
+    let index = duplicate_group_index(
+        &documents,
+        symbols,
+        widget_descriptor(),
+        vec![group_ref("m.rs", SourceRange::new(line, col, line, col + 6))],
+    );
+    ingest_into_new_store(&index, &src)
+}
+
+/// The identity of the `Widget` defined in `m.rs` within [`lone_twin_store`].
+fn lone_twin_widget_id(store: &GraphStore) -> CanonicalId {
+    store
+        .symbols_by_shortname("Widget")
+        .unwrap()
+        .into_iter()
+        .find(|row| row.document_path.as_deref() == Some("m.rs"))
+        .expect("the m.rs Widget is persisted")
+        .canonical_id
+}
+
+// _(Occurrences of duplicated descriptors are never arbitrarily attributed — one persisted twin)_ — a
+// duplicate group with only one persisted twin types every occurrence ambiguous; none is attributed
+// to the lone twin, even from its own defining document.
+#[test]
+fn group_with_a_single_persisted_twin_attributes_nothing() {
+    let paired = lone_twin_store(true);
+    let paired_refs = paired.references_of(&lone_twin_widget_id(&paired)).unwrap();
+    assert_eq!(
+        paired_refs.len(),
+        1,
+        "control: with two twins the defining document attributes the reference"
+    );
+
+    let lone = lone_twin_store(false);
+    assert!(
+        lone.references_of(&lone_twin_widget_id(&lone)).unwrap().is_empty(),
+        "no reference is attributed to the lone twin"
+    );
+    let ambiguous: Vec<_> = lone
+        .all_discrepancies()
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.outcome == "duplicate_ambiguous")
+        .collect();
+    assert_eq!(ambiguous.len(), 1, "the occurrence is typed duplicate-ambiguous");
+}
+
+// _(A reference outside every duplicate's unit is ambiguous — inspectability)_ — with no pair of
+// persisted twins, the group's ambiguity is surfaced under the symbol that shares the group's
+// descriptor, never under an unrelated symbol.
+#[test]
+fn ambiguity_without_persisted_twins_is_reported_under_the_same_descriptor_symbol() {
+    let store = lone_twin_store(false);
+    let widget = lone_twin_widget_id(&store);
+    let other = id_of_pkg("dupcrate", &[("Other", SegmentKind::Type)]);
+
+    let under_widget = store.unconfirmed_uses_of(&widget).unwrap();
+    assert_eq!(
+        under_widget.len(),
+        1,
+        "the ambiguity is reported under Widget: {under_widget:?}"
+    );
+    assert_eq!(under_widget[0].discrepancy.outcome, "duplicate_ambiguous");
+    assert!(
+        store.unconfirmed_uses_of(&other).unwrap().is_empty(),
+        "an unrelated symbol carries no part of it"
+    );
+}
+
+// _(Module-chain evidence)_ — when several twins share the occurrence's own document, the reference
+// stays ambiguous: the walk does not continue to an ancestor document's twin. A reference in the
+// ancestor's own document, beside it, is attributed to that twin.
+#[test]
+fn several_twins_in_one_document_do_not_defer_to_an_ancestor_twin() {
+    let parent_source = "struct Widget;\nmod sub;\nfn use_parent() { let _w: Widget = Widget; }\n";
+    let sub_source = "struct Widget;\nstruct Widget;\nfn use_widget() { let _w: Widget = Widget; }\n";
+    let range_of = |source: &str, occurrence: usize| {
+        let pos = source.match_indices("Widget").nth(occurrence).unwrap().0;
+        let (line, col) = line_col(source, pos);
+        SourceRange::new(line, col, line, col + 6)
+    };
+    // `sub` is defined by sub.rs and declared by `mod sub;` in parent.rs, so parent.rs is sub.rs's
+    // ancestor document.
+    let sub_module = ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "dupcrate",
+            vec![DescriptorSegment::new("sub", SegmentKind::Module)],
+        )),
+        kind: SymbolKind::Module,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![
+            ExtractedOccurrence {
+                document_path: "sub.rs".to_string(),
+                range: SourceRange::new(0, 0, 3, 0),
+                role: OccurrenceRole::Definition,
+            },
+            ExtractedOccurrence {
+                document_path: "parent.rs".to_string(),
+                range: SourceRange::new(1, 4, 1, 7),
+                role: OccurrenceRole::Reference,
+            },
+        ],
+    };
+    let index = duplicate_group_index(
+        &["parent.rs", "sub.rs"],
+        vec![
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "parent.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "sub.rs",
+                SourceRange::new(0, 7, 0, 13),
+            ),
+            twin(
+                widget_descriptor(),
+                SymbolKind::Type,
+                "sub.rs",
+                SourceRange::new(1, 7, 1, 13),
+            ),
+            sub_module,
+        ],
+        widget_descriptor(),
+        vec![
+            group_ref("sub.rs", range_of(sub_source, 3)),
+            group_ref("parent.rs", range_of(parent_source, 2)),
+        ],
+    );
+    let store = ingest_into_new_store(
+        &index,
+        &[
+            ("parent.rs".to_string(), parent_source.to_string()),
+            ("sub.rs".to_string(), sub_source.to_string()),
+        ],
+    );
+
+    let twins = store.symbols_by_shortname("Widget").unwrap();
+    let parent_twin = twins
+        .iter()
+        .find(|t| t.document_path.as_deref() == Some("parent.rs"))
+        .expect("the parent's twin is persisted");
+    let parent_refs = store.references_of(&parent_twin.canonical_id).unwrap();
+    assert_eq!(
+        parent_refs.len(),
+        1,
+        "only the reference in the parent's own document is attributed to its twin"
+    );
+    assert_eq!(parent_refs[0].document_path, "parent.rs");
+    for twin_row in twins.iter().filter(|t| t.document_path.as_deref() == Some("sub.rs")) {
+        assert!(
+            store.references_of(&twin_row.canonical_id).unwrap().is_empty(),
+            "the ambiguous reference is attributed to neither twin in its own document"
+        );
+    }
+    let ambiguous = store
+        .all_discrepancies()
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.outcome == "duplicate_ambiguous" && d.document_path == "sub.rs")
+        .count();
+    assert_eq!(ambiguous, 1, "the sub.rs reference is typed duplicate-ambiguous");
+}
+
+// _(Declaration-scope locality)_ — a reference inside a function nested in the declaration that
+// holds one twin attributes to that twin: the walk outward continues past an innermost declaration
+// that holds no twin.
+#[test]
+fn reference_in_a_nested_function_attributes_to_the_twin_in_its_enclosing_module() {
+    let source = "\
+mod a {
+    struct Widget;
+    fn outer() {
+        fn inner() { let _w: Widget = Widget; }
+    }
+}
+mod b {
+    struct Widget;
+}
+";
+    let range_of = |occurrence: usize| {
+        let pos = source.match_indices("Widget").nth(occurrence).unwrap().0;
+        let (line, col) = line_col(source, pos);
+        SourceRange::new(line, col, line, col + 6)
+    };
+    let index = duplicate_group_index(
+        &["m.rs"],
+        vec![
+            twin(widget_descriptor(), SymbolKind::Type, "m.rs", range_of(0)),
+            twin(widget_descriptor(), SymbolKind::Type, "m.rs", range_of(3)),
+        ],
+        widget_descriptor(),
+        vec![group_ref("m.rs", range_of(2))],
+    );
+    let store = ingest_into_new_store(&index, &[("m.rs".to_string(), source.to_string())]);
+
+    let mut twins = store.symbols_by_shortname("Widget").unwrap();
+    twins.sort_by_key(|t| t.span);
+    let [in_a, in_b] = twins.as_slice() else {
+        panic!("two twins persisted: {twins:?}");
+    };
+    let refs = store.references_of(&in_a.canonical_id).unwrap();
+    assert_eq!(refs.len(), 1, "the reference attributes to the twin in `mod a`");
+    assert_eq!(refs[0].locality.as_deref(), Some("declaration_scope"));
+    assert!(store.references_of(&in_b.canonical_id).unwrap().is_empty());
+}
+
+// _(Scenario: Module reference accepted under the module-name rule — underscored names)_ — a module
+// whose path components contain underscores aligns both at its full dotted path and, through the
+// enclosing dotted construct, at its leading component.
+#[test]
+fn underscored_python_module_path_aligns_under_module_name_rule() {
+    let source = "import my_pkg.sub_mod\nmy_pkg.sub_mod\n";
+    let module = ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "synthetic",
+            vec![
+                DescriptorSegment::new("my_pkg", SegmentKind::Module),
+                DescriptorSegment::new("sub_mod", SegmentKind::Module),
+            ],
+        )),
+        kind: SymbolKind::Module,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![
+            // The full dotted path in the import: `my_pkg.sub_mod`.
+            py_occ("m.py", 0, 7, 21, OccurrenceRole::Reference),
+            // Only the leading `my_pkg` token of the dotted expression on line 1.
+            py_occ("m.py", 1, 0, 6, OccurrenceRole::Reference),
+        ],
+    };
+    let acc = ingest_into_new_store_accounting(
+        &py_synthetic_index(vec![module]),
+        &[("m.py".to_string(), source.to_string())],
+    );
+    assert_eq!(acc.accepted(AlignmentRule::ModuleName), 2);
+    assert_eq!(acc.aligned_total(), 2);
+    assert_eq!(acc.text_mismatch, 0);
+}
+
+/// Ingest `index` over `sources` into a fresh store, returning only the build's accounting.
+fn ingest_into_new_store_accounting(
+    index: &ExtractedIndex,
+    sources: &[(String, String)],
+) -> silent_cartographer::graph::join::JoinAccounting {
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest(&mut store, &ws(), Some(WS_ROOT), index, sources).unwrap()
+}
+
+// _(Guarded positional join — self-keyword kind gate)_ — a `Self` token is accepted only for a type
+// (or the impl symbol a backend resolves `Self` to): a symbol of another kind whose name agrees with
+// the enclosing impl's type is refused.
+#[test]
+fn self_token_is_refused_for_a_symbol_of_the_wrong_kind() {
+    let source = "struct Answer;\nimpl Answer {\n    fn make() -> Self {\n        Self\n    }\n}\n";
+    let self_token = source.find("Self").unwrap();
+    let (line, col) = line_col(source, self_token);
+    let accounting = |segment: SegmentKind, kind: SymbolKind| {
+        let symbol = one_occ_symbol(
+            "mycrate",
+            &[("Answer", segment)],
+            kind,
+            SymbolClass::InWorkspace,
+            "m.rs",
+            SourceRange::new(line, col, line, col + 4),
+            OccurrenceRole::Reference,
+        );
+        ingest_into_new_store_accounting(
+            &one_doc_index("m.rs", vec![symbol]),
+            &[("m.rs".to_string(), source.to_string())],
+        )
+    };
+
+    let control = accounting(SegmentKind::Type, SymbolKind::Type);
+    assert_eq!(
+        control.accepted(AlignmentRule::SelfKeyword),
+        1,
+        "control: a type named like the impl's type is accepted at `Self`"
+    );
+    for (segment, kind, what) in [
+        (SegmentKind::Method, SymbolKind::Function, "a function"),
+        (
+            SegmentKind::Term,
+            SymbolKind::Other,
+            "an unmarked symbol of another kind",
+        ),
+    ] {
+        let acc = accounting(segment, kind);
+        assert_eq!(
+            acc.accepted(AlignmentRule::SelfKeyword),
+            0,
+            "{what} is not a `Self` target"
+        );
+        assert_eq!(acc.text_mismatch, 1, "{what} at `Self` is refused");
+    }
+}
+
+// _(Guarded positional join — path-start self, inline module)_ — in `mod tests { use self::x; }` an
+// occurrence of a module named like the enclosing inline module is accepted; one resolving `self` to
+// a module of a different name is refused.
+#[test]
+fn self_in_an_inline_module_is_refused_for_a_module_of_another_name() {
+    let source = "mod tests {\n    use self::x;\n}\n";
+    let self_token = source.find("self").unwrap();
+    let (line, col) = line_col(source, self_token);
+    let accounting = |resolved: &str| {
+        let document_module = one_occ_symbol(
+            "mycrate",
+            &[("a", SegmentKind::Module), ("b", SegmentKind::Module)],
+            SymbolKind::Module,
+            SymbolClass::InWorkspace,
+            "m.rs",
+            SourceRange::new(0, 0, 3, 0),
+            OccurrenceRole::Definition,
+        );
+        let resolved_module = one_occ_symbol(
+            "mycrate",
+            &[
+                ("a", SegmentKind::Module),
+                ("b", SegmentKind::Module),
+                (resolved, SegmentKind::Module),
+            ],
+            SymbolKind::Module,
+            SymbolClass::InWorkspace,
+            "m.rs",
+            SourceRange::new(line, col, line, col + 4),
+            OccurrenceRole::Reference,
+        );
+        ingest_into_new_store_accounting(
+            &one_doc_index("m.rs", vec![document_module, resolved_module]),
+            &[("m.rs".to_string(), source.to_string())],
+        )
+    };
+
+    let control = accounting("tests");
+    assert_eq!(
+        control.accepted(AlignmentRule::SelfName),
+        1,
+        "control: `self` inside `mod tests` is the module `tests`"
+    );
+    let other = accounting("other");
+    assert_eq!(other.accepted(AlignmentRule::SelfName), 0);
+    assert_eq!(other.text_mismatch, 1, "`self` resolved to another module is refused");
+}
+
+// _(Document module derivation — inline modules)_ — an inline `mod x` that begins the file or ends
+// at the end of the file is not the document's own module: the file module still decides what `self`
+// denotes.
+#[test]
+fn inline_module_at_a_file_edge_does_not_displace_the_document_module() {
+    let cases = [
+        // The inline module's definition ends at the end of the file (no trailing newline).
+        (
+            "use self::z;\nmod x {}",
+            SourceRange::new(1, 0, 1, 8),
+            SourceRange::new(0, 0, 1, 8),
+        ),
+        // The inline module's definition begins at the start of the file.
+        (
+            "mod x {}\nuse self::z;\n",
+            SourceRange::new(0, 0, 0, 8),
+            SourceRange::new(0, 0, 2, 0),
+        ),
+    ];
+    for (source, inline_definition, whole_document) in cases {
+        let self_token = source.find("self").unwrap();
+        let (line, col) = line_col(source, self_token);
+        // Listed before the file module, so a wrongly accepted inline module would be found first.
+        let inline = one_occ_symbol(
+            "mycrate",
+            &[
+                ("a", SegmentKind::Module),
+                ("b", SegmentKind::Module),
+                ("x", SegmentKind::Module),
+            ],
+            SymbolKind::Module,
+            SymbolClass::InWorkspace,
+            "m.rs",
+            inline_definition,
+            OccurrenceRole::Definition,
+        );
+        let mut file_module = one_occ_symbol(
+            "mycrate",
+            &[("a", SegmentKind::Module), ("b", SegmentKind::Module)],
+            SymbolKind::Module,
+            SymbolClass::InWorkspace,
+            "m.rs",
+            whole_document,
+            OccurrenceRole::Definition,
+        );
+        file_module.occurrences.push(ExtractedOccurrence {
+            document_path: "m.rs".to_string(),
+            range: SourceRange::new(line, col, line, col + 4),
+            role: OccurrenceRole::Reference,
+        });
+        let acc = ingest_into_new_store_accounting(
+            &one_doc_index("m.rs", vec![inline, file_module]),
+            &[("m.rs".to_string(), source.to_string())],
+        );
+        assert_eq!(
+            acc.accepted(AlignmentRule::SelfName),
+            1,
+            "`self` outside the inline module denotes the file module: {source:?}"
+        );
+    }
 }

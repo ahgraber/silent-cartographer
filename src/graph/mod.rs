@@ -1694,6 +1694,8 @@ mod tests {
 
     // _(Reference occurrences carry enclosing-declaration attribution — work bound)_ — attribution
     // work per occurrence is unchanged when the workspace persists many times as many definitions.
+    // The counter counts chain declarations considered, a proxy for definitions examined: a lookup
+    // that scanned every definition without counting would not be seen.
     #[test]
     fn attribution_work_per_occurrence_is_independent_of_definition_count() {
         let (small_index, small_sources) = workspace_with_callees(1);
@@ -1709,14 +1711,23 @@ mod tests {
 
     // _(Reference occurrences carry enclosing-declaration attribution — shared-location refusal)_ —
     // an occurrence whose nearest enclosing declaration's location holds two persisted definitions
-    // attributes to its module, never to an arbitrary one of the two.
+    // attributes to its module, never to one of the two nor to the next declaration out.
     #[test]
     fn occurrence_under_a_shared_definition_location_attributes_to_its_module() {
-        let source = "fn x() { b(); }\nfn b() {}\n";
+        // `x` is nested in a persisted outer declaration, so a refusal that kept walking outward
+        // would attribute to `outer` rather than to the module.
+        let source = "fn outer() { fn x() { b(); } }\nfn b() {}\n";
+        let outer = fn_symbol("outer", "m.rs", 0);
+        // `fn outer() { fn ` is 16 bytes, so `x` starts at column 16.
+        let place_x = |symbol: &mut crate::semantic::model::ExtractedSymbol| {
+            symbol.occurrences[0].range = SourceRange::new(0, 16, 0, 17)
+        };
         // Two persisted symbols both defining at `x`'s name token: identical location, distinct
         // descriptors (a synthetic collision, the shape scip-python emits for `codes = (` openers).
-        let x_as_term = fn_symbol("x", "m.rs", 0);
+        let mut x_as_term = fn_symbol("x", "m.rs", 0);
+        place_x(&mut x_as_term);
         let mut x_as_type = fn_symbol("x", "m.rs", 0);
+        place_x(&mut x_as_type);
         x_as_type.descriptor = Some(crate::identity::Descriptor::new(
             "crate",
             vec![crate::identity::DescriptorSegment::new(
@@ -1725,14 +1736,14 @@ mod tests {
             )],
         ));
         let mut b = fn_symbol("b", "m.rs", 1);
-        // The reference to `b` inside `fn x`'s body: `fn x() { ` is 9 bytes, `b` is 1.
+        // The reference to `b` inside `fn x`'s body: `fn outer() { fn x() { ` is 22 bytes, `b` is 1.
         b.occurrences.push(ExtractedOccurrence {
             document_path: "m.rs".to_string(),
-            range: SourceRange::new(0, 9, 0, 10),
+            range: SourceRange::new(0, 22, 0, 23),
             role: OccurrenceRole::Reference,
         });
         let b_descriptor = b.descriptor.clone().unwrap();
-        let index = index_over(&[("m.rs", vec![x_as_term, x_as_type, b])]);
+        let index = index_over(&[("m.rs", vec![outer, x_as_term, x_as_type, b])]);
 
         let mut store = GraphStore::open_in_memory().unwrap();
         let ws = WorkspaceId::new("bound-ws");

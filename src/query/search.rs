@@ -770,6 +770,30 @@ mod tests {
         assert_eq!(tied, vec![id("ws::y"), id("ws::z")]);
     }
 
+    // A document's weight in one list is exactly 1/(60 + rank) with ranks counted from 1: a document
+    // second in two lists outranks one first in a single list, and a document at rank 62 in two lists
+    // ties exactly with one first in a single list, so identity decides.
+    #[test]
+    fn rrf_weights_are_one_over_sixty_plus_a_one_based_rank() {
+        // Second in two lists (2/62) beats first in one list (1/61).
+        let fused = rrf_fuse(&[vec![id("ws::a"), id("ws::b")], vec![id("ws::c"), id("ws::b")]]);
+        assert_eq!(fused[0], id("ws::b"));
+
+        // Rank 62 in two lists sums to 2/122 = 1/61, exactly the weight of rank 1 in one list; the
+        // fillers keep both lists 62 long and never share an identity.
+        let list_with_y_last = |tag: &str| {
+            let mut list: Vec<CanonicalId> = (0..61).map(|i| id(&format!("ws::filler-{tag}-{i}"))).collect();
+            list.push(id("ws::a"));
+            list
+        };
+        let fused = rrf_fuse(&[vec![id("ws::b")], list_with_y_last("one"), list_with_y_last("two")]);
+        let position = |target: &str| fused.iter().position(|d| *d == id(target)).unwrap();
+        assert!(
+            position("ws::a") < position("ws::b"),
+            "an exact tie in weight is broken by identity, so `ws::a` precedes `ws::b`"
+        );
+    }
+
     // Query words enter the FTS expression quoted, so none is read as FTS syntax, joined with OR
     // for any-word matching.
     #[test]

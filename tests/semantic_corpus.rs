@@ -69,17 +69,31 @@ fn every_passage_carries_both_representations() {
             .unwrap_or_else(|| panic!("{} contributes a passage", id.as_str()));
         assert!(!rep.render.is_empty());
         assert!(!rep.embeddings.is_empty(), "at least one chunk vector per passage");
-        for embedding in &rep.embeddings {
-            assert_eq!(embedding.len(), 256 * 4, "one f32 vector of the model's dimension");
-        }
     }
     assert_eq!(store.corpus_size().unwrap(), expected.len() as u64);
-    // The lexical representation is retrievable through an FTS match on a render word.
-    let hits = store.lexical_neighbors("\"disconnect\"", 10).unwrap();
-    assert!(
-        hits.iter().any(|(id, _)| *id == disconnect_id()),
-        "the lexical signal indexes the passage's words"
-    );
+    // Each passage, containers included, is retrievable through a lexical match on words only it
+    // spells: the kind word of the module, the type and the function, and the method names.
+    // `connect` also appears in `open`'s body, so its match excludes the function.
+    for (id, expr) in [
+        (module_id(), "\"module\""),
+        (client_id(), "\"type\""),
+        (open_id(), "\"function\""),
+        (connect_id(), "\"connect\" NOT \"function\""),
+        (disconnect_id(), "\"disconnect\""),
+    ] {
+        let hits: Vec<CanonicalId> = store
+            .lexical_neighbors(expr, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(hit, _)| hit)
+            .collect();
+        assert_eq!(
+            hits,
+            std::slice::from_ref(&id),
+            "the lexical signal indexes {}'s words",
+            id.as_str()
+        );
+    }
 }
 
 // _(Leaf own-content, container interface-only, module excludes member bodies)_ — through a real
@@ -103,6 +117,9 @@ fn corpus_content_splits_leaf_and_container() {
         "no member body rides through the module"
     );
     assert!(!module.contains("connect(&c)"));
+    // A leaf is not a container: the free function keeps its own body.
+    let open = &reps.get(open_id().as_str()).unwrap().render;
+    assert!(open.contains("connect(&c)"), "a leaf carries its own body");
 }
 
 // _(Scenario: Rebuilt representations are identical)_ — a second build over identical sources yields
@@ -193,10 +210,10 @@ fn vanished_symbol_representations_do_not_linger() {
 // tables live inside the build transaction: a transaction abandoned after clearing rolls back, and
 // the prior build's representations stay authoritative.
 //
-// The failure is simulated by dropping the transaction guard rather than injected through
-// `ingest`, deliberately: after the clear, every fallible call in `ingest` is a store write no
-// public input can make fail on a healthy store, and dropping the guard is byte-for-byte what
-// every `?` inside `ingest` does — the rollback-on-drop the contract rides on.
+// This proves the store's rollback of an abandoned build transaction, not that `ingest` runs the
+// clear and every write inside one transaction. The failure is simulated by dropping the guard
+// rather than injected through `ingest`: after the clear, every fallible call in `ingest` is a
+// store write no public input can make fail on a healthy store.
 #[test]
 fn failed_build_leaves_prior_representations_authoritative() {
     let mut store = GraphStore::open_in_memory().unwrap();
@@ -287,6 +304,42 @@ fn a_name_only_symbol_contributes_no_passage_and_no_keys() {
     );
 }
 
+// _(Leaf own-content, container interface-only, module excludes member bodies)_ — a module that
+// encloses no declaration is a leaf: it keeps its own source, and its clone keys, rather than its
+// interface tier.
+#[test]
+fn a_module_enclosing_nothing_is_a_leaf() {
+    use silent_cartographer::semantic::model::{OccurrenceRole, SourceRange, SymbolClass, SymbolKind};
+
+    use crate::support::{id_of_pkg, one_doc_index, one_occ_symbol};
+
+    let doc = "src/empty.rs";
+    let source = "pub mod empty {\n    // intentionally blank\n}\n";
+    let seg = SegmentKind::Module;
+    let module = one_occ_symbol(
+        "emptycrate",
+        &[("empty", seg)],
+        SymbolKind::Module,
+        SymbolClass::InWorkspace,
+        doc,
+        SourceRange::new(0, 8, 0, 13),
+        OccurrenceRole::Definition,
+    );
+    let index = one_doc_index(doc, vec![module]);
+    let srcs = vec![(doc.to_string(), source.to_string())];
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &srcs).unwrap();
+
+    let id = id_of_pkg("emptycrate", &[("empty", seg)]);
+    let reps = store.semantic_representations().unwrap();
+    let render = &reps.get(id.as_str()).expect("the module contributes").render;
+    assert!(
+        render.contains("intentionally blank"),
+        "a module with no members carries its own source: {render}"
+    );
+    assert!(store.clone_keys_of(&id).unwrap().is_some(), "a leaf carries keys");
+}
+
 // _(Leaves carry clone keys; a container carries none)_ — the fixture's methods are leaves and
 // carry both keys; the containing type and module carry none. `connect` and `disconnect` are
 // consistent renamings of each other, so they share the substitution-insensitive key while their
@@ -320,6 +373,68 @@ fn clone_keys_cover_leaves_and_never_containers() {
         None,
         "a module carries no key"
     );
+}
+
+// _(Module passage excludes member bodies)_ — a module whose document opens with module
+// documentation contributes that documentation and none of its members' bodies, while each member
+// stays a leaf carrying its own body, on both backends.
+#[test]
+fn a_documented_module_passage_carries_its_documentation_and_no_member_bodies() {
+    use silent_cartographer::graph::syntax::Language;
+    use silent_cartographer::semantic::model::SymbolKind;
+
+    use crate::support::{Decl, decl_id, declared_store};
+
+    const MELT: &[(&str, SegmentKind)] = &[("melt_rate", SegmentKind::Method)];
+    const FREEZE: &[(&str, SegmentKind)] = &[("freeze_rate", SegmentKind::Method)];
+    let decls = [
+        Decl {
+            segments: MELT,
+            kind: SymbolKind::Function,
+            within: "melt_rate",
+        },
+        Decl {
+            segments: FREEZE,
+            kind: SymbolKind::Function,
+            within: "freeze_rate",
+        },
+    ];
+    for (language, doc, source) in [
+        (
+            Language::Rust,
+            "src/glacier.rs",
+            "//! Telemetry for glacier monitoring.\n\npub fn melt_rate(depth: u32) -> u32 { depth * 31 }\n\n\
+             pub fn freeze_rate(depth: u32) -> u32 { depth * 47 }\n",
+        ),
+        (
+            Language::Python,
+            "glacier.py",
+            "\"\"\"Telemetry for glacier monitoring.\"\"\"\n\n\ndef melt_rate(depth):\n    return depth * 31\n\n\n\
+             def freeze_rate(depth):\n    return depth * 47\n",
+        ),
+    ] {
+        let store = declared_store(language, doc, source, &decls);
+        let reps = store.semantic_representations().unwrap();
+        let render_of = |segments: &[(&str, SegmentKind)]| {
+            &reps
+                .get(decl_id(segments).as_str())
+                .unwrap_or_else(|| panic!("{language:?}: the symbol contributes a passage"))
+                .render
+        };
+        let module = render_of(&[("module", SegmentKind::Module)]);
+        assert!(
+            module.contains("glacier monitoring"),
+            "{language:?}: the module passage carries the documentation: {module}"
+        );
+        assert!(
+            !module.contains("depth * 31") && !module.contains("depth * 47"),
+            "{language:?}: no member body rides through the module: {module}"
+        );
+        assert!(
+            render_of(MELT).contains("depth * 31"),
+            "{language:?}: a member is a leaf carrying its own body"
+        );
+    }
 }
 
 // _(Container contributes its interface only — equal-span boundary)_ — a file module whose span
@@ -565,6 +680,108 @@ fn persisted_chunk_vectors_match_the_header_carrying_chunks() {
     }
 }
 
+// _(Chunks begin and end at statements)_ — a Python function that exceeds the chunk size is
+// persisted as several chunks, each of which holds only whole statement lines of the function and
+// is the one whose embedding the store holds.
+#[test]
+fn python_chunks_begin_and_end_at_statements() {
+    use silent_cartographer::graph::chunk::{PassageHeader, split_passage};
+    use silent_cartographer::graph::corpus::{CorpusSource, assemble};
+    use silent_cartographer::graph::embed::{embed, vector_bytes};
+    use silent_cartographer::graph::range::ByteSpan;
+    use silent_cartographer::graph::syntax::{Language, SyntaxTree};
+    use silent_cartographer::semantic::model::SymbolKind;
+
+    use crate::support::{Decl, decl_id, declared_index};
+
+    const READINGS: &[(&str, SegmentKind)] = &[("accumulate_readings", SegmentKind::Method)];
+    let doc = "readings.py";
+    let source = "\
+def accumulate_readings(samples):
+    total = 0
+    peak = 0
+    for sample in samples:
+        total += sample
+    if total > peak:
+        peak = total
+    average = total / len(samples)
+    deviation = peak - average
+    return average + deviation
+";
+    let params = ChunkParams {
+        chunk_size: 30,
+        overlap: 0,
+    };
+    let index = declared_index(
+        Language::Python,
+        doc,
+        source,
+        &[Decl {
+            segments: READINGS,
+            kind: SymbolKind::Function,
+            within: "accumulate_readings",
+        }],
+    );
+    let mut store = GraphStore::open_in_memory().unwrap();
+    ingest_with_params(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &index,
+        &[(doc.to_string(), source.to_string())],
+        &params,
+    )
+    .unwrap();
+
+    // The chunks the persisted vectors correspond to, from the persisted tiers.
+    let id = decl_id(READINGS);
+    let row = store.symbol(&id).unwrap().expect("the function is persisted");
+    let corpus_source = CorpusSource {
+        canonical_id: &row.canonical_id,
+        display_name: &row.display_name,
+        kind: &row.kind,
+        document_path: row.document_path.as_deref(),
+        span: row.span.map(|(start, end)| ByteSpan { start, end }),
+        signature_text: row.signature_text.as_deref(),
+        interface_text: row.interface_text.as_deref(),
+        span_text: row.span_text.as_deref(),
+        contains_persisted: false,
+    };
+    let passages = assemble(&[corpus_source]);
+    let passage = &passages[0];
+    let tree = SyntaxTree::parse(source, Language::Python).unwrap();
+    let (_, span) = passage
+        .content_location
+        .clone()
+        .expect("a leaf's content has a location");
+    let header = PassageHeader {
+        identity: &passage.header_identity,
+        documentation: passage.documentation.as_deref(),
+    };
+    let chunks = split_passage(&header, &passage.content, Some((&tree, span)), &params);
+
+    let stored = store.chunk_vectors_of(&id).unwrap();
+    assert!(chunks.len() > 2, "the function splits into several chunks");
+    assert_eq!(stored.len(), chunks.len(), "one persisted vector per chunk");
+    let statement_lines: Vec<&str> = source.lines().map(str::trim).collect();
+    for (chunk, stored_bytes) in chunks.iter().zip(&stored) {
+        assert_eq!(*stored_bytes, vector_bytes(&embed(&chunk.text)), "{}", chunk.text);
+        let body = chunk
+            .text
+            .strip_prefix(passage.header_identity.as_str())
+            .expect("every chunk opens with the passage's identity head");
+        let lines: Vec<&str> = body.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        assert!(!lines.is_empty(), "the chunk carries code beyond its header");
+        for line in lines {
+            assert!(
+                statement_lines.contains(&line),
+                "{line:?} is a whole statement line of the function, not a fragment: {}",
+                chunk.text
+            );
+        }
+    }
+}
+
 const FRAGMENT_PACKAGE: &str = "fragcrate";
 
 /// A type holding a short method and a method long enough to carry fingerprints; `operator` is the
@@ -773,7 +990,8 @@ fn fragment_fingerprints_follow_the_build_for_python_and_nested_functions() {
 }
 
 // _(A failed build leaves prior evidence authoritative)_ — a build abandoned after clearing rolls
-// back, as for the representations.
+// back, as for the representations. Like that test, it proves the store's rollback, not that
+// `ingest` runs inside a single transaction.
 #[test]
 fn failed_build_leaves_prior_fingerprints_authoritative() {
     let store = fragment_store("+");

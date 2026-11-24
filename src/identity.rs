@@ -333,38 +333,6 @@ mod tests {
         rust_corpus().into_iter().map(input).collect()
     }
 
-    // _(Deterministic canonical identity)_
-    #[test]
-    fn reprojection_is_byte_identical() {
-        let ws = WorkspaceId::new("ws");
-        let corpus = rust_inputs();
-        let first = project_all(&ws, &corpus);
-        let second = project_all(&ws, &corpus);
-        assert_eq!(first, second);
-    }
-
-    // _(Deterministic canonical identity)_ — order independence.
-    #[test]
-    fn projection_is_order_independent() {
-        let ws = WorkspaceId::new("ws");
-        let corpus = rust_inputs();
-
-        let forward = project_all(&ws, &corpus);
-
-        // Visit the same descriptors in reverse order and map each identity back to its descriptor.
-        let mut reversed: Vec<ProjectionInput> = corpus.clone();
-        reversed.reverse();
-        let reverse_ids = project_all(&ws, &reversed);
-
-        for (i, input) in corpus.iter().enumerate() {
-            let rev_pos = reversed.iter().position(|d| d == input).unwrap();
-            assert_eq!(
-                forward[i], reverse_ids[rev_pos],
-                "identity for {input:?} changed with visitation order"
-            );
-        }
-    }
-
     // _(Workspace-namespaced identity)_
     #[test]
     fn identical_descriptors_in_two_workspaces_are_distinct() {

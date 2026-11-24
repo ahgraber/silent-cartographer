@@ -144,4 +144,70 @@ mod tests {
         };
         assert!(global_rank(&p).is_empty());
     }
+
+    // Independently computed PageRank (damping 0.85, uniform teleport, dangling mass spread
+    // uniformly) over a graph with seven dangling nodes, and the orderings the model implies.
+    #[test]
+    fn scores_match_independently_computed_pagerank_with_many_dangling_nodes() {
+        let mut nodes = vec![
+            "x", "h", "y", "l1", "l2", "r", "q", "p", "u1", "u2", "u3", "t", "d1", "d2", "d3",
+        ];
+        let callers = ["c1", "c2", "c3", "c4", "c5"];
+        nodes.extend(callers);
+        let mut edges: Vec<(&str, &str)> = vec![
+            ("h", "x"),
+            ("l1", "y"),
+            ("l2", "y"),
+            ("r", "q"),
+            ("q", "p"),
+            ("u1", "t"),
+            ("u2", "t"),
+            ("u3", "t"),
+        ];
+        edges.extend(callers.iter().map(|&c| (c, "h")));
+        let p = projection(&nodes, &edges);
+        for (name, expected) in [
+            ("x", 0.154_373_322_029),
+            ("h", 0.148_367_952_522),
+            ("t", 0.100_324_996_467),
+            ("y", 0.076_303_518_440),
+            ("p", 0.072_700_296_736),
+            ("q", 0.052_282_040_413),
+            ("c1", 0.028_260_562_385),
+            ("d1", 0.028_260_562_385),
+        ] {
+            let actual = rank_of(&p, name);
+            assert!((actual - expected).abs() < 1e-9, "{name}: {actual} vs {expected}");
+        }
+        // Three direct callers outweigh a two-hop chain.
+        assert!(rank_of(&p, "t") > rank_of(&p, "p"));
+        // One caller that has five callers outweighs two leaf callers.
+        assert!(rank_of(&p, "x") > rank_of(&p, "y"));
+    }
+
+    // A source with out-degree 3 credits each target a third of its damped rank, and a target's
+    // rank flows onward to what it depends on.
+    #[test]
+    fn a_source_splits_its_rank_across_its_targets_and_rank_flows_transitively() {
+        let p = projection(
+            &["p", "q", "x", "y", "z", "w", "s"],
+            &[("p", "x"), ("p", "y"), ("p", "z"), ("q", "w"), ("x", "s")],
+        );
+        for (name, expected) in [
+            ("p", 0.102_136_352_030),
+            ("q", 0.102_136_352_030),
+            ("x", 0.131_074_985_105),
+            ("y", 0.131_074_985_105),
+            ("z", 0.131_074_985_105),
+            ("w", 0.188_952_251_255),
+            ("s", 0.213_550_089_369),
+        ] {
+            let actual = rank_of(&p, name);
+            assert!((actual - expected).abs() < 1e-9, "{name}: {actual} vs {expected}");
+        }
+        // The sole target of `q` receives more than each of the three targets of `p`.
+        assert!(rank_of(&p, "w") > rank_of(&p, "x"));
+        // `s` depends only on `x` yet outranks it: x's rank flows onward undivided.
+        assert!(rank_of(&p, "s") > rank_of(&p, "x"));
+    }
 }

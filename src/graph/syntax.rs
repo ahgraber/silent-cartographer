@@ -2906,4 +2906,177 @@ TOP_LEVEL = 1
             assert_eq!(&src[b.name_span.start..b.name_span.end], b.name);
         }
     }
+
+    #[test]
+    fn class_bases_report_every_name_of_a_chained_assignment() {
+        let src = "class C:\n    a = b = 1\n";
+        let tree = SyntaxTree::parse(src, Language::Python).unwrap();
+        let classes = tree.class_bases();
+        let names: Vec<&str> = classes[0].bindings.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn class_bases_report_names_bound_in_every_clause_of_a_compound_statement() {
+        let src = "class C:\n    if c:\n        in_if = 1\n    elif d:\n        in_elif = 1\n    else:\n        in_else = 1\n    \
+                   try:\n        in_try = 1\n    except E:\n        in_except = 1\n    finally:\n        in_finally = 1\n    \
+                   try:\n        in_group_try = 1\n    except* E:\n        in_group_except = 1\n";
+        let tree = SyntaxTree::parse(src, Language::Python).unwrap();
+        let classes = tree.class_bases();
+        let names: Vec<&str> = classes[0].bindings.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "in_if",
+                "in_elif",
+                "in_else",
+                "in_try",
+                "in_except",
+                "in_finally",
+                "in_group_try",
+                "in_group_except",
+            ]
+        );
+    }
+
+    /// The span of the `occurrence`-th (1-based) appearance of `token` in `src`.
+    fn span_in(src: &str, token: &str, occurrence: usize) -> ByteSpan {
+        let abs = src.match_indices(token).nth(occurrence - 1).expect("token present").0;
+        ByteSpan {
+            start: abs,
+            end: abs + token.len(),
+        }
+    }
+
+    /// The first byte of `span`.
+    fn one_byte(span: ByteSpan) -> ByteSpan {
+        ByteSpan {
+            start: span.start,
+            end: span.start + 1,
+        }
+    }
+
+    // The children of a multi-statement span are each reported, in source order.
+    #[test]
+    fn child_spans_within_reports_each_statement_of_a_block() {
+        let src = "fn f() {\n    let a = 1;\n    let b = 2;\n}\n";
+        let tree = SyntaxTree::parse(src, Language::Rust).unwrap();
+        let block = ByteSpan {
+            start: src.find('{').unwrap(),
+            end: src.rfind('}').unwrap() + 1,
+        };
+        assert_eq!(
+            texts(src, &tree.child_spans_within(block)),
+            ["let a = 1;", "let b = 2;"]
+        );
+    }
+
+    // An inline module's file request names its enclosing inline modules; a top-level declaration
+    // names none.
+    #[test]
+    fn module_file_request_records_inline_parents() {
+        let src = "mod outer { mod util; }\nmod top;\n";
+        let tree = SyntaxTree::parse(src, Language::Rust).unwrap();
+        let nested = tree.module_file_request(span_in(src, "util", 1)).unwrap();
+        assert_eq!(nested.name, "util");
+        assert_eq!(nested.inline_parents, ["outer"]);
+        let top = tree.module_file_request(span_in(src, "top", 1)).unwrap();
+        assert!(top.inline_parents.is_empty());
+    }
+
+    // A `self` renamed inside a use list is the list's `self`, not a path-start `self`.
+    #[test]
+    fn path_start_self_rejects_renamed_use_list_self() {
+        let src = "use self::x;\nuse a::{self as w};\n";
+        let tree = SyntaxTree::parse(src, Language::Rust).unwrap();
+        assert!(tree.path_start_self(span_in(src, "self", 1)));
+        assert!(!tree.path_start_self(span_in(src, "self", 2)));
+    }
+
+    // Interleaved inner attributes stay inside the module documentation; a plain comment or an
+    // item ends it.
+    #[test]
+    fn module_documentation_spans_inner_attributes_and_ends_at_other_nodes() {
+        let doc = |src: &str| SyntaxTree::parse(src, Language::Rust).unwrap().module_documentation();
+        assert_eq!(
+            doc("//! a\n#![allow(unused)]\n//! b\nfn f() {}\n").as_deref(),
+            Some("//! a\n#![allow(unused)]\n//! b\n")
+        );
+        assert_eq!(doc("//! a\n// plain\n//! b\nfn f() {}\n").as_deref(), Some("//! a\n"));
+        assert_eq!(doc("//! a\nfn f() {}\n//! b\n").as_deref(), Some("//! a\n"));
+    }
+
+    // A leading plain comment (a licence header) is not module documentation.
+    #[test]
+    fn leading_plain_comment_is_not_module_documentation() {
+        let tree = SyntaxTree::parse("// Copyright 2026\nfn f() {}\n", Language::Rust).unwrap();
+        assert_eq!(tree.module_documentation(), None);
+    }
+
+    // A plain comment above an item stays out of its interface; an outer doc comment is in it.
+    #[test]
+    fn plain_comment_above_an_item_is_not_its_documentation() {
+        let plain = SyntaxTree::parse("// helper note\nfn f() {}\n", Language::Rust).unwrap();
+        let tiers = plain.declaration_tiers(&decl_named(&plain, "f"));
+        assert_eq!(tiers.interface, "fn f()");
+
+        let doc = SyntaxTree::parse("/// doc\nfn f() {}\n", Language::Rust).unwrap();
+        let tiers = doc.declaration_tiers(&decl_named(&doc, "f"));
+        assert_eq!(tiers.interface, "/// doc\nfn f()");
+    }
+
+    // A plain comment between an attribute and its item does not end the attribute run.
+    #[test]
+    fn attributes_apply_across_an_interleaved_comment() {
+        let gated = SyntaxTree::parse("#[cfg(test)]\n// helpers\nmod tests {}\n", Language::Rust).unwrap();
+        assert_eq!(gated.cfg_test_modules().len(), 1);
+
+        let src = "#[path = \"x.rs\"]\n// note\nmod m;\n";
+        let tree = SyntaxTree::parse(src, Language::Rust).unwrap();
+        let request = tree.module_file_request(one_byte(span_in(src, "m;", 1))).unwrap();
+        assert_eq!(request.path_attribute.as_deref(), Some("x.rs"));
+    }
+
+    // `&` is data punctuation for Rust (a table of borrowed rows stays one data stretch) and an
+    // operator for Python.
+    #[test]
+    fn ampersand_is_data_punctuation_only_in_rust() {
+        let amps = |src: &str, language: Language| -> Vec<bool> {
+            let tree = SyntaxTree::parse(src, language).unwrap();
+            let all = ByteSpan {
+                start: 0,
+                end: src.len(),
+            };
+            tree.spelled_tokens(all)
+                .iter()
+                .filter(|t| t.text == "&")
+                .map(|t| t.data)
+                .collect()
+        };
+        let rust = "fn f() { let t = &[&[\"a\", \"b\"], &[\"c\"]]; }\n";
+        assert_eq!(amps(rust, Language::Rust), [true, true, true]);
+        assert_eq!(amps("def f(a, b):\n    return a & b\n", Language::Python), [false]);
+    }
+
+    // An integer literal is a name node only as a tuple-field index: not as a field initializer's
+    // field, and not as a receiver.
+    #[test]
+    fn integer_literal_is_a_name_node_only_as_a_tuple_field_index() {
+        let src = "fn f(x: (u8, u8)) { let _ = S { 1: 2 }; let _ = 2.pow(3); let _ = x.0; }\n";
+        let tree = SyntaxTree::parse(src, Language::Rust).unwrap();
+        assert_eq!(tree.name_node_containing(one_byte(span_in(src, "1:", 1))), None);
+        assert_eq!(tree.name_node_containing(one_byte(span_in(src, "2.pow", 1))), None);
+        let index = tree.name_node_containing(one_byte(span_in(src, "0;", 1))).unwrap();
+        assert_eq!(tree.text_at(index), Some("0"));
+    }
+
+    // Every `super` in a chain has its own depth, however long the chain.
+    #[test]
+    fn super_chain_depth_counts_a_third_super() {
+        let src = "use super::super::super::x;\n";
+        let tree = SyntaxTree::parse(src, Language::Rust).unwrap();
+        assert_eq!(tree.super_chain_depth(span_in(src, "super", 1)), Some(1));
+        assert_eq!(tree.super_chain_depth(span_in(src, "super", 2)), Some(2));
+        assert_eq!(tree.super_chain_depth(span_in(src, "super", 3)), Some(3));
+    }
 }

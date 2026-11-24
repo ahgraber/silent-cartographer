@@ -8,7 +8,7 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use clap::CommandFactory;
 
@@ -20,30 +20,6 @@ fn build_fixture_db(dir: &Path) -> PathBuf {
 /// A fresh invocation of the built binary (never the ambient `c10r` on `PATH`).
 fn c10r() -> Command {
     Command::new(env!("CARGO_BIN_EXE_c10r"))
-}
-
-// _(Exit-code taxonomy: success on a non-empty answer)_ — a query returning results exits with the
-// success code.
-#[test]
-fn success_code_on_a_non_empty_answer() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = build_fixture_db(dir.path());
-
-    let out = c10r()
-        .current_dir(dir.path())
-        .arg("--db")
-        .arg(&db)
-        .args(["get", "net::Client::connect", "--detail", "location"])
-        .output()
-        .unwrap();
-
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!out.stdout.is_empty(), "the answer is on standard output");
 }
 
 // _(Exit-code taxonomy: a typed-empty answer is still success)_ — a relation that resolves but stands
@@ -173,29 +149,32 @@ fn usage_error_takes_precedence_over_a_missing_index() {
 // is performed.
 #[test]
 fn an_overlap_not_smaller_than_the_chunk_size_is_a_usage_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("index.db");
+    // Equal to the size and beyond it are both refused.
+    for overlap in ["128", "200"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
 
-    let out = c10r()
-        .current_dir(dir.path())
-        .arg("--db")
-        .arg(&db)
-        .args(["build", "--chunk-size", "128", "--chunk-overlap", "128"])
-        .output()
-        .unwrap();
+        let out = c10r()
+            .current_dir(dir.path())
+            .arg("--db")
+            .arg(&db)
+            .args(["build", "--chunk-size", "128", "--chunk-overlap", overlap])
+            .output()
+            .unwrap();
 
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "an overlap equal to the chunk size is a usage error: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("--chunk-overlap"),
-        "the refusal names the malformed pair: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!db.exists(), "the rejected invocation performed no build");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "an overlap of {overlap} against a chunk size of 128 is a usage error: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--chunk-overlap"),
+            "the refusal names the malformed pair: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!db.exists(), "the rejected invocation performed no build");
+    }
 }
 
 // _(Scenario: A chunk size leaving no room for content is refused)_ — a size that cannot admit
@@ -209,7 +188,7 @@ fn a_chunk_size_leaving_no_room_is_a_usage_error() {
         .current_dir(dir.path())
         .arg("--db")
         .arg(&db)
-        .args(["build", "--chunk-size", "1"])
+        .args(["build", "--chunk-size", "7", "--chunk-overlap", "0"])
         .output()
         .unwrap();
 
@@ -219,7 +198,38 @@ fn a_chunk_size_leaving_no_room_is_a_usage_error() {
         "a chunk size leaving no room for content is a usage error: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("leaves no room"), "the refusal says why: {stderr}");
+    assert!(
+        stderr.contains("minimum is 8"),
+        "the refusal names the minimum: {stderr}"
+    );
     assert!(!db.exists(), "the rejected invocation performed no build");
+
+    // Control: the minimum itself is accepted. It passes validation and fails later, on the absent
+    // indexer, with the setup-failure code rather than the usage code.
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let accepted = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .arg("build")
+        .arg(dir.path())
+        .args(["--chunk-size", "8", "--chunk-overlap", "0"])
+        .arg("--rust-analyzer")
+        .arg(dir.path().join("no-such-rust-analyzer"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        accepted.status.code(),
+        Some(5),
+        "a chunk size at the minimum is not a usage error: {}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
 }
 
 // _(Exit-code taxonomy: absent index is distinct)_ — a query against a directory with no built index
@@ -300,40 +310,12 @@ fn stderr_diagnostics_sanitize_a_hostile_path() {
         "the diagnostic carries no raw ANSI escape byte: {:?}",
         String::from_utf8_lossy(&out.stderr)
     );
-}
-
-// _(Exit-code taxonomy: incompatible store is distinct)_ — a store c10r created, stamped with a
-// different schema version, exits with the incompatible-store code, distinct from the no-index code.
-#[test]
-fn incompatible_store_code_on_a_wrong_user_version() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("index.db");
-
-    // A store carrying c10r's ownership marker — so it is c10r's own to replace — at a schema
-    // version this binary does not recognize. Without the marker the file would be refused for
-    // ownership instead, which is a different category with the opposite remedy.
-    let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.pragma_update(
-        None,
-        "application_id",
-        silent_cartographer::graph::store::APPLICATION_ID,
-    )
-    .unwrap();
-    conn.pragma_update(None, "user_version", 999i64).unwrap();
-    drop(conn);
-
-    let out = c10r()
-        .current_dir(dir.path())
-        .arg("--db")
-        .arg(&db)
-        .args(["get", "net::Client"])
-        .output()
-        .unwrap();
-
-    assert_eq!(
-        out.status.code(),
-        Some(4),
-        "a wrong-version store is the incompatible-store code"
+    // Positive control: the diagnostic still names the path, with the escape made visible.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("index.db"), "the diagnostic names the path: {stderr}");
+    assert!(
+        stderr.contains('\u{fffd}'),
+        "the escape byte is made visible as a replacement character: {stderr}"
     );
 }
 
@@ -410,7 +392,8 @@ fn a_missing_indexer_is_reported_with_its_install_step() {
     assert!(!db.exists(), "no store is created");
 }
 
-// _(Output stream discipline)_ — a successful answer lands on standard output with a clean standard
+// _(Output stream discipline)_ and _(Exit-code taxonomy: success on a non-empty answer)_ — a
+// successful answer exits with the success code and lands on standard output with a clean standard
 // error; a failing invocation lands its diagnostic on standard error with a clean standard output.
 #[test]
 fn answer_on_stdout_diagnostic_on_stderr() {
@@ -424,7 +407,11 @@ fn answer_on_stdout_diagnostic_on_stderr() {
         .args(["get", "net::Client::connect", "--detail", "location"])
         .output()
         .unwrap();
-    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "a query returning results exits with the success code"
+    );
     assert!(!ok.stdout.is_empty(), "the answer is on standard output");
     assert!(
         ok.stderr.is_empty(),
@@ -952,30 +939,12 @@ fn unresolvable_python_environment_is_the_indexer_setup_code() {
         "an unresolvable Python environment is the indexer/setup-failure code: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no Python environment resolved"),
+        "the diagnostic says no Python environment resolved: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(!db.exists(), "the failed build created no index");
-}
-
-// _(Non-interactive operation)_ — a command invoked with standard input and output not attached to a
-// terminal runs to completion without waiting for interactive input.
-#[test]
-fn runs_to_completion_without_a_terminal() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("index.db");
-
-    // stdin closed (null), stdout/stderr piped: a fully headless environment. `output()` returns only
-    // if the process completes rather than blocking on a prompt.
-    let out = c10r()
-        .current_dir(dir.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .arg("--db")
-        .arg(&db)
-        .args(["get", "net::Client"])
-        .output()
-        .unwrap();
-
-    assert!(out.status.code().is_some(), "the headless invocation ran to completion");
 }
 
 /// Stamp `user_version` on a store carrying c10r's ownership marker, so the file is c10r's own and
@@ -1223,10 +1192,25 @@ fn build_long_body_workspace(dir: &Path, db: &Path, build_args: &[&str]) -> Opti
 fn supplied_chunk_parameters_are_recorded_by_the_build() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("index.db");
-    let Some(build) = build_long_body_workspace(dir.path(), &db, &["--chunk-size", "96", "--chunk-overlap", "12"])
-    else {
-        return;
-    };
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    // A stub analyzer stands in for the real one: the recorded parameters do not depend on what is
+    // indexed.
+    let stub = support::write_indexing_stub(dir.path(), "rust-analyzer-stub", "9.9.9");
+    let build = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .arg("build")
+        .arg(dir.path())
+        .arg("--rust-analyzer")
+        .arg(&stub)
+        .args(["--language", "rust", "--chunk-size", "96", "--chunk-overlap", "12"])
+        .output()
+        .unwrap();
     assert_eq!(
         build.status.code(),
         Some(0),
@@ -1388,4 +1372,203 @@ fn build_refuses_a_foreign_store_and_leaves_it_untouched() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read(&db).unwrap(), before, "the foreign file is unchanged");
+}
+
+// _(Output stream discipline: Answer and diagnostics are separated)_ — a build under `--json` that
+// takes a store over from another workspace emits both an answer and a diagnostic: the standard
+// output is the JSON answer alone, free of the warning text, and the warning lands on standard error.
+#[test]
+fn a_json_build_keeps_its_handoff_warning_off_standard_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_fixture_db(dir.path());
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(
+        elsewhere.path().join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let stub = support::write_indexing_stub(elsewhere.path(), "rust-analyzer-stub", "9.9.9");
+
+    let out = c10r()
+        .current_dir(elsewhere.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["--workspace", "op-ws", "--json", "build"])
+        .arg(elsewhere.path())
+        .arg("--rust-analyzer")
+        .arg(&stub)
+        .args(["--language", "rust"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the build completes: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        .unwrap_or_else(|e| panic!("standard output is the JSON answer alone ({e}): {stdout}"));
+    assert!(
+        !stdout.contains("warning:"),
+        "the warning is not on standard output: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning:"),
+        "the warning is on standard error: {stderr}"
+    );
+}
+
+// _(A query command's content bound at the command layer)_ — `search` refuses an explicit
+// `--max-lines` at a detail that carries no content, naming the flag and the details that accept it,
+// and accepts the same flag at a content-bearing detail.
+#[test]
+fn search_refuses_an_explicit_max_lines_at_location_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_fixture_db(dir.path());
+
+    let refused = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["search", "connect", "--detail", "location", "--max-lines", "5"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "an explicit --max-lines at location detail is a usage error: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("--max-lines") && stderr.contains("signature") && stderr.contains("body"),
+        "the refusal names the flag and the accepting details: {stderr}"
+    );
+
+    let accepted = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["search", "connect", "--detail", "body", "--max-lines", "5"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        accepted.status.code(),
+        Some(0),
+        "the same flag at a content-bearing detail is accepted: {}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+}
+
+// _(A query command's bounds at the command layer)_ — `search --limit 0` is unbounded and a non-zero
+// `--limit` bounds the page and discloses truncation; `--max-lines 0` is unbounded content and a
+// non-zero `--max-lines` bounds each row's content.
+#[test]
+fn search_limit_and_max_lines_zero_mean_unbounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_fixture_db(dir.path());
+    let search = |args: &[&str]| -> serde_json::Value {
+        let out = c10r()
+            .current_dir(dir.path())
+            .arg("--db")
+            .arg(&db)
+            .args(["--json", "search", "net open connect client"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("the --json answer parses")
+    };
+
+    let bounded = search(&["--limit", "1"]);
+    assert_eq!(bounded["outcome"]["results"].as_array().unwrap().len(), 1);
+    assert_eq!(bounded["page"]["truncated"], true, "a non-zero limit bounds the page");
+    let unbounded = search(&["--limit", "0"]);
+    assert!(
+        unbounded["outcome"]["results"].as_array().unwrap().len() > 1,
+        "a zero limit returns every row: {unbounded}"
+    );
+    assert_ne!(unbounded["page"]["truncated"], true, "a zero limit does not truncate");
+
+    // `open` is the fixture's multi-line function (five lines).
+    let content_lines = |answer: &serde_json::Value| -> usize {
+        answer["outcome"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["symbol"]["name"] == "open")
+            .expect("the multi-line function is a result")["content"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let one_line = search(&["--limit", "0", "--detail", "body", "--max-lines", "1"]);
+    let all_lines = search(&["--limit", "0", "--detail", "body", "--max-lines", "0"]);
+    assert_eq!(content_lines(&one_line), 1, "a non-zero --max-lines bounds the content");
+    assert_eq!(
+        content_lines(&all_lines),
+        5,
+        "--max-lines 0 leaves the content unbounded"
+    );
+}
+
+// _(Mutual nearest pairs: A mutual pair is listed once)_ — `similar --mutual` takes no subject and
+// answers with pairs, not with the one-subject answer: `similar` without a subject is a usage error,
+// while `--mutual` lists the two sibling methods as one pair.
+#[test]
+fn similar_mutual_runs_the_mutual_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_fixture_db(dir.path());
+
+    let plain = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["--json", "similar"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        plain.status.code(),
+        Some(2),
+        "the one-subject answer needs a subject: {}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+
+    let mutual = c10r()
+        .current_dir(dir.path())
+        .arg("--db")
+        .arg(&db)
+        .args(["--json", "similar", "--mutual"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        mutual.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&mutual.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&mutual.stdout).expect("the --json answer parses");
+    let pairs = answer["outcome"]["results"].as_array().expect("the answer lists pairs");
+    let names: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|pair| {
+            (
+                pair["lower"]["symbol"]["name"].as_str().unwrap_or_default(),
+                pair["upper"]["symbol"]["name"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert!(
+        names.contains(&("connect", "disconnect")) || names.contains(&("disconnect", "connect")),
+        "the sibling methods are listed as one pair: {names:?}"
+    );
 }

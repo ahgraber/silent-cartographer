@@ -416,6 +416,18 @@ mod tests {
                 detail: "error: failed to parse manifest".to_string()
             })
         );
+        // A blank first line carries no detail, so the exit status stands in.
+        let blank_first_line = ProbeOutcome::Completed(super::super::probe::ProbeCapture {
+            stdout: Vec::new(),
+            stderr: b"\nerror: failed to parse manifest\n".to_vec(),
+            status: std::process::ExitStatus::from_raw(1 << 8),
+        });
+        assert_eq!(
+            inventory_from_probe(Ok(blank_first_line)),
+            TargetInventory::Unavailable(InventoryFailure::MetadataFailed {
+                detail: "exit status: 1".to_string()
+            })
+        );
         let spawn = inventory_from_probe(Err(std::io::Error::from(std::io::ErrorKind::NotFound)));
         assert!(
             matches!(

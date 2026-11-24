@@ -7,30 +7,33 @@
 
 use std::process::Command;
 
+use clap::CommandFactory;
+use silent_cartographer::cli::Cli;
+
 /// A fresh invocation of the built binary (never the ambient `c10r` on `PATH`).
 fn c10r() -> Command {
     Command::new(env!("CARGO_BIN_EXE_c10r"))
 }
 
-/// The top-level command names the emitted script must name — the observable drift guard: if the
-/// script were hand-written or generated from a stale command tree rather than `Cli::command()`, a
-/// renamed or removed command would not show up here. The assertions anchor on the structural
-/// spelling each generator uses for a command word (`'<name>:` in zsh's `_describe` entries,
-/// `c10r,<name>)` in bash's case arms), not a bare substring a help sentence could mask.
-const TOP_LEVEL_COMMANDS: [&str; 9] = [
-    "get",
-    "trace",
-    "find",
-    "build",
-    "status",
-    "doctor",
-    "cache",
-    "manifest",
-    "completions",
-];
+/// The visible top-level command names, read from the live command tree — the observable drift
+/// guard: a renamed, removed, or newly added command changes this set, and the emitted script must
+/// follow. The assertions anchor on the structural spelling each generator uses for a command word
+/// (`'<name>:` in zsh's `_describe` entries, `c10r,<name>)` in bash's case arms), not a bare
+/// substring a help sentence could mask.
+fn top_level_commands() -> Vec<String> {
+    let commands: Vec<String> = Cli::command()
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    assert!(!commands.is_empty(), "the command tree has visible commands");
+    commands
+}
 
 // _(Shell completion scripts: a supported shell)_ — `completions zsh` succeeds, emits a non-empty
 // script on standard output with no diagnostic, and the script names every current top-level command.
+// _(Shell completion scripts: completion precedes any build)_ — run in an empty directory, it creates
+// no index as a side effect.
 #[test]
 fn completions_zsh_emits_a_script_naming_the_current_commands() {
     // No `--db`/index anywhere: completions needs no index, so an empty temp directory is orientation
@@ -52,7 +55,7 @@ fn completions_zsh_emits_a_script_naming_the_current_commands() {
     assert!(out.stderr.is_empty(), "no diagnostic on a successful script emission");
     let script = String::from_utf8(out.stdout).expect("the script is valid UTF-8");
     assert!(!script.is_empty(), "a non-empty script lands on standard output");
-    for command in TOP_LEVEL_COMMANDS {
+    for command in top_level_commands() {
         // The `_describe` command-word entry (`'get:Retrieve …'`): a structural anchor a help
         // sentence cannot fake, so a renamed or removed command fails here.
         let anchor = format!("'{command}:");
@@ -61,6 +64,15 @@ fn completions_zsh_emits_a_script_naming_the_current_commands() {
             "the zsh script carries the command-word entry for `{command}` (anchor `{anchor}`)"
         );
     }
+    // A flag entry (`'--json[...]'`): the script covers flags as well as command words.
+    assert!(
+        script.contains("'--json["),
+        "the zsh script carries the `--json` flag entry"
+    );
+    assert!(
+        !dir.path().join(".c10r").exists(),
+        "completions created no index as a side effect"
+    );
 }
 
 // _(Shell completion scripts: a second supported shell)_ — `completions bash` succeeds with a
@@ -84,7 +96,7 @@ fn completions_bash_emits_a_script_distinct_from_zsh() {
     assert!(bash.stderr.is_empty(), "no diagnostic on a successful script emission");
     let script = String::from_utf8(bash.stdout.clone()).expect("the script is valid UTF-8");
     assert!(!script.is_empty(), "a non-empty script lands on standard output");
-    for command in TOP_LEVEL_COMMANDS {
+    for command in top_level_commands() {
         // The generator's case arm for each command word (`c10r,get)`): the structural anchor a
         // help sentence cannot fake.
         let anchor = format!("c10r,{command})");
@@ -93,6 +105,8 @@ fn completions_bash_emits_a_script_distinct_from_zsh() {
             "the bash script carries the case arm for `{command}` (anchor `{anchor}`)"
         );
     }
+    // A flag in a command's option list: the script covers flags as well as command words.
+    assert!(script.contains(" --json "), "the bash script lists the `--json` flag");
     assert_ne!(zsh.stdout, bash.stdout, "the bash script differs from the zsh script");
 }
 
@@ -142,30 +156,5 @@ fn explicit_json_with_completions_is_a_usage_error() {
     assert!(
         stderr.contains("--json") && stderr.contains("completions"),
         "the diagnostic names --json and completions: {stderr}"
-    );
-}
-
-// _(Shell completion scripts: completion precedes any build)_ — an empty directory with no `.c10r`
-// database still succeeds, and the invocation creates no index as a side effect.
-#[test]
-fn completions_succeeds_in_an_empty_directory_with_no_index() {
-    let dir = tempfile::tempdir().unwrap();
-
-    let out = c10r()
-        .current_dir(dir.path())
-        .args(["completions", "zsh"])
-        .output()
-        .unwrap();
-
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!out.stdout.is_empty());
-    assert!(
-        !dir.path().join(".c10r").exists(),
-        "completions created no index as a side effect"
     );
 }

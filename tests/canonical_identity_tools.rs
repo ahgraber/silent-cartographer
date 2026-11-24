@@ -118,6 +118,25 @@ fn renamed_target_rebuilds() {
     );
 }
 
+// _(Stable across re-index)_ — the Rust conformance project built again from scratch, with the store
+// removed between builds, gives every symbol the identity it had before.
+#[test]
+fn rebuilding_the_rust_project_from_scratch_keeps_every_identity() {
+    if !rust_analyzer_present() {
+        return;
+    }
+    let project = rust_project();
+    let root = project.path();
+    build_rust(root);
+    let before = identities(root);
+    assert!(before.contains("test-ws::libbin::util::load"));
+
+    std::fs::remove_file(root.join("index.db")).unwrap();
+    assert!(build_rust(root).rebuilt, "a removed store is rebuilt");
+
+    assert_eq!(identities(root), before);
+}
+
 // _(Rust inline module moved to its own file)_ — `mod util { … }` becomes `mod util;` with the body in
 // `src/util.rs`; every identity is unchanged.
 #[test]

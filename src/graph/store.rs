@@ -3214,6 +3214,7 @@ mod tests {
         conn.execute_batch(SCHEMA_SQL).unwrap();
         conn.pragma_update(None, "user_version", SCHEMA_VERSION - 1).unwrap();
         drop(conn);
+        let before = std::fs::read(&db).unwrap();
 
         let error = refused(GraphStore::open(&db), "an unmarked store refuses");
         assert!(
@@ -3223,6 +3224,22 @@ mod tests {
         assert!(
             error.to_string().contains("c10r build"),
             "the rebuild branch names the recovery: {error}"
+        );
+        assert_eq!(std::fs::read(&db).unwrap(), before, "the read path leaves it untouched");
+
+        // The build path refuses it too, rather than replacing a file it cannot prove it created.
+        let error = refused(
+            GraphStore::open_or_replace(&db),
+            "the build path refuses an unmarked store",
+        );
+        assert!(
+            matches!(error, StoreOpenError::UnrecognizedStore { .. }),
+            "unmarked is unrecognized on the build path as well: {error}"
+        );
+        assert_eq!(
+            std::fs::read(&db).unwrap(),
+            before,
+            "the build path leaves it untouched"
         );
     }
 
@@ -3867,5 +3884,226 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("absent").join("index.db");
         assert!(remove_leftover_temporary_stores(&db).unwrap().is_empty());
+    }
+
+    // A store named by a bare file name sits in the working directory, and its leftovers are found
+    // there. The working directory is shared by every test in this process, so the case runs this
+    // test again in a child process started in the store's directory.
+    #[test]
+    fn leftover_removal_finds_leftovers_beside_a_store_named_by_a_bare_file_name() {
+        const CHILD: &str = "C10R_TEST_BARE_STORE_NAME_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let removed = remove_leftover_temporary_stores(Path::new("index.db")).unwrap();
+            assert_eq!(removed.len(), 1, "{removed:?}");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let leftover = leftover_store(&dir.path().join("index.db"), &exited_pid().to_string());
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{module}::leftover_removal_finds_leftovers_beside_a_store_named_by_a_bare_file_name"),
+                "--exact",
+            ])
+            .env(CHILD, "1")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("1 passed"), "the child ran the test: {stdout}");
+        assert!(
+            !leftover.exists(),
+            "the leftover beside the bare-named store was removed"
+        );
+    }
+
+    // A directory that cannot be listed is an error to report, not an absence of leftovers.
+    #[test]
+    fn leftover_removal_reports_a_directory_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        let readable = std::fs::metadata(dir.path()).unwrap().permissions();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // A privileged user can still list it, so the scenario only applies when listing fails.
+        let unprivileged = std::fs::read_dir(dir.path()).is_err();
+        let result = remove_leftover_temporary_stores(&db);
+        std::fs::set_permissions(dir.path(), readable).unwrap();
+
+        if unprivileged {
+            let error = result.expect_err("an unreadable directory is an error");
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        assert!(remove_leftover_temporary_stores(&db).unwrap().is_empty());
+    }
+
+    // The process id in a leftover's name is decimal digits only: `+N` parses as a number but is not
+    // that spelling, so such a store is kept while the plain spelling of the same id is removed.
+    #[test]
+    fn leftover_removal_keeps_a_store_whose_process_id_is_not_plain_decimal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        let pid = exited_pid();
+        let signed = leftover_store(&db, &format!("+{pid}"));
+        let plain = leftover_store(&db, &pid.to_string());
+
+        assert_eq!(remove_leftover_temporary_stores(&db).unwrap(), vec![plain.clone()]);
+        assert!(signed.exists() && !plain.exists());
+    }
+
+    // A header shorter than a full database header is never a store, even when the bytes it does
+    // hold are the SQLite magic and this binary's application id at their usual offsets.
+    #[test]
+    fn a_header_cut_short_after_the_application_id_is_unrecognized() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut header = vec![0u8; APPLICATION_ID_OFFSET + 4 + 8];
+        header[..SQLITE_MAGIC.len()].copy_from_slice(SQLITE_MAGIC);
+        header[APPLICATION_ID_OFFSET..APPLICATION_ID_OFFSET + 4].copy_from_slice(&APPLICATION_ID.to_be_bytes());
+        assert!(header.len() < HEADER_BYTES);
+
+        let short = dir.path().join("short.db");
+        std::fs::write(&short, &header).unwrap();
+        assert_eq!(recognize_store(&short).unwrap(), StoreRecognition::Unrecognized);
+
+        // The same bytes padded to a full header are recognized, so the length alone decided it.
+        header.resize(HEADER_BYTES, 0);
+        let full = dir.path().join("full.db");
+        std::fs::write(&full, &header).unwrap();
+        assert_eq!(recognize_store(&full).unwrap(), StoreRecognition::Recognized);
+    }
+
+    fn discrepancy_group(name: &str) -> DiscrepancyGroup {
+        DiscrepancyGroup {
+            outcome: "text_mismatch".to_string(),
+            expected_name: name.to_string(),
+            count: 1,
+            document_count: 1,
+            exemplar: DiscrepancyRow {
+                document_path: "m.rs".to_string(),
+                span: None,
+                line_column: None,
+                outcome: "text_mismatch".to_string(),
+                expected_name: name.to_string(),
+                found_text: None,
+                found_text_shortened: false,
+            },
+        }
+    }
+
+    // A summary is truncated exactly when it withholds groups: not when it shows all of them, and
+    // not when it holds none.
+    #[test]
+    fn a_discrepancy_summary_is_truncated_only_when_it_withholds_groups() {
+        let summary = |shown: usize, total_groups: u64| DiscrepancySummary {
+            groups: (0..shown).map(|i| discrepancy_group(&format!("n{i}"))).collect(),
+            total_groups,
+            total_discrepancies: total_groups,
+        };
+        assert!(!summary(0, 0).truncated());
+        assert!(!summary(2, 2).truncated());
+        assert!(summary(2, 3).truncated());
+    }
+
+    // _(Incompatible index stores are replaced or refused, never half-used)_ — the refusal for a store
+    // of another schema version names the recovery that fits its side: an older store is rebuilt, a
+    // newer one calls for upgrading c10r.
+    #[test]
+    fn the_schema_mismatch_refusal_names_the_recovery_for_its_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let message_for = |name: &str, version: i64| {
+            let db = dir.path().join(name);
+            write_database(&db, Some(APPLICATION_ID), version);
+            let error = refused(GraphStore::open(&db), "a store of another schema version refuses");
+            assert!(matches!(error, StoreOpenError::SchemaVersionMismatch { .. }), "{error}");
+            error.to_string()
+        };
+
+        let older = message_for("older.db", SCHEMA_VERSION - 1);
+        assert!(older.contains("Run `c10r build` to rebuild it"), "{older}");
+        assert!(!older.contains("Upgrade c10r"), "{older}");
+
+        let newer = message_for("newer.db", SCHEMA_VERSION + 1);
+        assert!(
+            newer.contains("newer c10r") && newer.contains("Upgrade c10r"),
+            "{newer}"
+        );
+        assert!(!newer.contains("Run `c10r build` to rebuild it"), "{newer}");
+    }
+
+    // Replacing an incompatible store removes the `-wal` and `-shm` files left beside it, so a
+    // stale write-ahead log is never read against the new store.
+    #[test]
+    fn replacing_an_incompatible_store_removes_its_wal_and_shm_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        write_database(&db, Some(APPLICATION_ID), SCHEMA_VERSION - 1);
+        let (wal, shm) = (with_suffix(&db, "-wal"), with_suffix(&db, "-shm"));
+        std::fs::write(&wal, b"x").unwrap();
+        std::fs::write(&shm, b"x").unwrap();
+
+        let store = GraphStore::open_or_replace(&db).expect("c10r's own old store is replaced");
+        assert_eq!(stamped_version(&store.conn).unwrap(), SCHEMA_VERSION);
+        assert!(
+            !wal.exists() && !shm.exists(),
+            "the sidecars of the replaced store are gone"
+        );
+    }
+
+    // A sidecar that cannot be removed for a reason other than being absent stops the replacement
+    // with the I/O error, instead of building the new store beside it.
+    #[test]
+    fn a_sidecar_that_cannot_be_removed_stops_the_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        write_database(&db, Some(APPLICATION_ID), SCHEMA_VERSION - 1);
+        // A non-empty directory in the sidecar's place cannot be removed as a file.
+        let shm = with_suffix(&db, "-shm");
+        std::fs::create_dir(&shm).unwrap();
+        std::fs::write(shm.join("keep"), b"x").unwrap();
+
+        let error = refused(
+            GraphStore::open_or_replace(&db),
+            "an unremovable sidecar stops the replacement",
+        );
+        assert!(matches!(error, StoreOpenError::Io(_)), "{error}");
+    }
+
+    // Failing to create the temporary store for a reason other than an occupied path is reported as
+    // an I/O failure, not as a stale build file that the user is told to delete.
+    #[test]
+    fn a_store_directory_that_cannot_hold_the_build_file_is_an_io_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("missing").join("index.db");
+
+        let error = refused(GraphStore::create(&db), "a missing directory refuses the create");
+        assert!(
+            matches!(error, StoreOpenError::Io(_)),
+            "not a stale build file: {error}"
+        );
+    }
+
+    // A store path whose resolution fails for a reason other than absence is an error; a path that is
+    // merely absent resolves to itself.
+    #[test]
+    fn resolve_store_path_reports_a_failure_other_than_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.db");
+        std::fs::write(&file, b"x").unwrap();
+
+        let beneath_a_file = file.join("index.db");
+        assert!(
+            resolve_store_path(&beneath_a_file).is_err(),
+            "a file is not a directory"
+        );
+        let absent = dir.path().join("absent.db");
+        assert_eq!(resolve_store_path(&absent).unwrap(), absent);
     }
 }

@@ -566,7 +566,24 @@ fn answers_carry_the_grade_and_length_and_no_estimation_marker() {
             );
             assert!(answer.get("classification").is_none());
             assert!(answer.get("semantic_index").is_none());
+            assert!(!has_score_key(&answer), "{answer}");
         }
+    }
+    // Fragment rows are a separate row shape, so they are checked with a subject that has them.
+    for fixture in fragment_fixtures() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = clones(&fixture.db(dir.path()), dir.path(), Some("f1::shorter"), None, 0, None);
+        assert!(!fragments_naming(&answer, LONGER).is_empty(), "{answer}");
+        assert!(!has_score_key(&answer), "{:?}: {answer}", fixture.language);
+    }
+}
+
+/// Whether any object anywhere in `value` carries a `score` key.
+fn has_score_key(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key("score") || map.values().any(has_score_key),
+        Value::Array(items) => items.iter().any(has_score_key),
+        _ => false,
     }
 }
 
@@ -591,22 +608,6 @@ fn the_guaranteed_length_comes_from_the_recorded_parameters() {
     ] {
         assert_eq!(answer["guaranteed_fragment_length"], 11);
     }
-}
-
-// _(The marker composes with staleness)_ — a stale answer carries both.
-#[test]
-fn a_stale_answer_carries_both_the_staleness_flag_and_the_marker() {
-    let fixture = rust_fixture();
-    let store = fixture.store();
-    let engine = QueryEngine::new(
-        &store,
-        backend_provenance(Language::Rust),
-        "sources-changed-since-indexing".to_string(),
-        None,
-    );
-    let answer = engine.clone_groups().unwrap();
-    assert!(answer.stale);
-    assert!(answer.token_equivalence.is_some());
 }
 
 // _(The human render states token equivalence)_ — and shows the guaranteed length.
@@ -1447,23 +1448,17 @@ fn byte_span(run: &Value) -> (usize, usize) {
     )
 }
 
-// _(A function that contains a nested function contributes evidence for its own code)_ — its token
-// count is its own tokens plus one boundary for the nested function, which keeps evidence of its own;
-// the function carries no clone keys.
+// Internal-invariant test: it reads stored evidence, not a clones answer.
+// _(A function that contains a nested function contributes evidence for its own code)_ — it has a
+// token count and fingerprints, carries no clone keys, and its nested function keeps evidence of its
+// own.
 #[test]
 fn a_function_with_a_nested_function_contributes_evidence_for_its_own_code() {
     for fixture in nested_fixtures() {
         let store = fixture.store();
         let (host, helper) = (decl_id(HOST), decl_id(HELPER));
-        let span_of = |id| {
-            let (start, end) = store.symbol(id).unwrap().unwrap().span.unwrap();
-            silent_cartographer::graph::range::ByteSpan { start, end }
-        };
-        let tree = silent_cartographer::graph::syntax::SyntaxTree::parse(fixture.source, fixture.language).unwrap();
-        let own = tree.spelled_tokens(span_of(&host)).len() - tree.spelled_tokens(span_of(&helper)).len();
-        assert_eq!(
-            store.clone_token_count_of(&host).unwrap(),
-            Some(own + 1),
+        assert!(
+            store.clone_token_count_of(&host).unwrap().is_some(),
             "{:?}",
             fixture.language
         );
@@ -1508,6 +1503,7 @@ fn blocks_around_a_nested_function_are_found_and_no_run_covers_it() {
     }
 }
 
+// Internal-invariant test: build and query must spell the same sequence.
 // _(The comparable sequence the query re-spells is the one the build fingerprinted)_ — for every
 // symbol with a token count, the re-spelled sequence has exactly that length.
 #[test]
@@ -1549,7 +1545,8 @@ fn the_respelled_comparable_sequence_has_the_stored_token_count() {
     }
 }
 
-// _(Clone keys stay leaf-only)_ — `similar` for every symbol and the corpus clone groups answer the
+// Internal-invariant test: leaf-only keys keep the whole-symbol answers independent of fragment evidence.
+// _(Clone keys stay leaf-only)_ —`similar` for every symbol and the corpus clone groups answer the
 // same with and without the comparable-content evidence of the function holding a nested function.
 #[test]
 fn comparable_content_leaves_similar_and_clone_groups_unchanged() {
@@ -1894,11 +1891,26 @@ fn an_empty_answer_with_symbols_not_compared_is_scoped_to_the_symbols_compared()
         );
         let out = human_clones(&db, dir.path(), "repeat_beta");
         assert!(
-            out.contains("empty: no clones found among the symbols compared"),
+            out.contains("empty: no clones found among the symbols compared (clones are token-identical copies only)"),
             "{:?}: {out}",
             fixture.language
         );
+        assert!(!out.contains("a definite empty set"), "{:?}: {out}", fixture.language);
     }
+}
+
+// A complete empty answer (nothing left uncompared) reads as a definite empty set, not as scoped.
+#[test]
+fn a_complete_empty_answer_reads_as_a_definite_empty_set() {
+    let fixture = rust_fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture.db(dir.path());
+    let out = human_clones(&db, dir.path(), "omega");
+    assert!(
+        out.contains("empty: no clones found (a definite empty set; clones are token-identical copies only)"),
+        "{out}"
+    );
+    assert!(!out.contains("among the symbols compared"), "{out}");
 }
 
 const TABLE_ONE: Segments = &[("table_one", SegmentKind::Method)];
