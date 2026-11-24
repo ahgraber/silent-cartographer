@@ -14,6 +14,7 @@ c10r-mcp = "c10r_mcp.__main__:main"
 
 [dependency-groups]
 dev = [
+  "mutmut>=3.8.1",
   "pytest>=8",
   "pytest-asyncio>=1",
   "pytest-xdist>=3.8.0",
