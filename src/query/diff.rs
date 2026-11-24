@@ -248,6 +248,7 @@ fn unquote_c_style(rest: &str) -> Option<String> {
     let mut out: Vec<u8> = Vec::new();
     let mut i = 0;
     loop {
+        let before = i;
         let b = *bytes.get(i)?;
         match b {
             b'"' => return String::from_utf8(out).ok(),
@@ -270,6 +271,8 @@ fn unquote_c_style(rest: &str) -> Option<String> {
                 i += 1;
             }
         }
+        // A pass that does not advance would repeat forever, adding a byte on every pass.
+        assert!(i > before, "unquoting at byte {before} does not advance");
     }
 }
 

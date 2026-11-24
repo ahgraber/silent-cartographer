@@ -324,6 +324,8 @@ impl Splitter<'_> {
                 start = prev_end;
                 end = self.window_end(start, range.1);
             }
+            // A window that does not advance would repeat forever, adding an atom on every pass.
+            assert!(end > start, "chunk window at {start} does not advance");
             out.push(Atom {
                 range: (start, end),
                 windowed: true,
@@ -378,7 +380,14 @@ impl Splitter<'_> {
 
         let mut chunks: Vec<Chunk> = Vec::new();
         let mut i = 0;
+        let mut last: Option<usize> = None;
         while i < atoms.len() {
+            // A pass that does not advance would repeat forever, adding a chunk on every pass.
+            assert!(
+                last.is_none_or(|last| i > last),
+                "chunk packing at atom {i} does not advance"
+            );
+            last = Some(i);
             if atoms[i].windowed {
                 chunks.push(Chunk {
                     text: chunk_text(self.header_text, self.slice(atoms[i].range)),
@@ -431,15 +440,13 @@ fn paragraph_cuts(content: &str, range: (usize, usize)) -> Vec<usize> {
     let slice = &content[range.0..range.1];
     let mut cuts = Vec::new();
     let bytes = slice.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
+    for i in 0..bytes.len().saturating_sub(1) {
         if bytes[i] == b'\n' && bytes[i + 1] == b'\n' {
             let cut = range.0 + i + 2;
             if cut > range.0 && cut < range.1 {
                 cuts.push(cut);
             }
         }
-        i += 1;
     }
     cuts.dedup();
     cuts
