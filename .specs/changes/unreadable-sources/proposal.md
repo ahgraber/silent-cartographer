@@ -15,6 +15,12 @@ The baseline requirement "Source discovery excludes undecodable files" makes thi
 The contract does not cover a directory that cannot be listed, or an entry whose file type cannot be read.
 When the file type cannot be read, the error names no path, so the user cannot tell which entry to fix.
 
+A discovered source file can also be left out by the indexer without any error.
+rust-analyzer does not index a Rust file that no `mod` declaration loads, so c10r holds no declarations from it.
+`get` and `find` then answer that a symbol defined in that file does not exist, and nothing says the file was skipped.
+Only `impact` discloses the gap, as an unmappable region.
+The symbol-identity scenario "File that no unit loads has no marker" assumes such a file's declarations are indexed and says the build names the file, which never happens with rust-analyzer.
+
 ## User Stories
 
 ### Story: unreadable-entry-is-named
@@ -23,13 +29,22 @@ As a developer or agent whose workspace holds a directory or entry c10r cannot r
 
 > Ladders to north-star outcome 5 (**Calibrated trust**): a gap in what c10r read is named, never implied.
 
+### Story: unindexed-source-is-named
+
+As a developer or agent asking about a symbol in a source file that the indexer left out, I want the build to name that file, so that I do not take "no such symbol" as true for code that exists in the workspace.
+
+> Ladders to north-star outcome 5 (**Calibrated trust**): a gap in what c10r read is named, never implied.
+
 ## Scope
 
-**In scope** (one capability, `code-graph`):
+**In scope** (capabilities `code-graph` and `symbol-identity`):
 
 - Every discovery failure on a directory or an entry names its path.
 - A decision on whether an unreadable directory or entry fails the invocation or is excluded and disclosed (see Open Questions).
 - Tests for the `read_dir` and `file_type` error arms of discovery that are not NotFound, which have no test today.
+- The build names every discovered source file for which the index holds no document, in every supported language, with the reason when one is known.
+- symbol-identity: the scenario "File that no unit loads has no marker" is replaced, because its premise is false for rust-analyzer.
+  Its file is covered by the disclosure above.
 
 **Out of scope:**
 
@@ -55,3 +70,6 @@ The `read_dir` arm already names the directory in its error context; the `file_t
   Do they need a separate classification, such as `unreadable`, so that a deleted file and a file c10r cannot read now stay distinct?
   Adding that value after agents depend on the `change` field is a contract change.
 - If excluded: does the currency check treat an index as stale when a directory it once read becomes unreadable?
+- Where is an unindexed source file disclosed: in the build answer only, or also in `status` and in a query answer whose subject could live in that file?
+- Which discovered files count as source files the index should hold?
+  A Python file under a directory the indexer is configured to skip, or a Rust file outside any package, may be left out on purpose.

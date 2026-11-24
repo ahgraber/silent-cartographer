@@ -63,7 +63,9 @@ ty-scip is at 0.1.0 and changing quickly, so it is the indexer most likely to sw
 ### 6. `unreadable-sources`
 
 It depends on no other change, and no other change depends on it.
-It fails loudly instead of giving a wrong answer, so it ranks below the changes that fix wrong answers.
+Its unreadable-entry story fixes a loud failure, not a wrong answer.
+Its unindexed-source story fixes a silent wrong answer: a symbol in a Rust file that no module loads is reported as absent.
+That case is rare and is usually dead code, so the change ranks below the changes that fix common wrong answers.
 Its size depends on its first open question.
 
 - If an unreadable directory or entry keeps failing the invocation and the error names the path, the change extends the baseline requirement "Source discovery excludes undecodable files".
