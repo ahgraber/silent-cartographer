@@ -286,9 +286,6 @@ impl Splitter<'_> {
             .collect();
         cuts.sort_by_key(|(start, _)| *start);
         cuts.dedup_by_key(|(start, _)| *start);
-        if cuts.is_empty() {
-            return None;
-        }
         // The node whose content-local start equals a unit's start is the unit's descend target.
         let node_at = |start: usize| {
             children
@@ -296,6 +293,13 @@ impl Splitter<'_> {
                 .find(|child| local(child).is_some_and(|(s, _)| s == start))
                 .copied()
         };
+        if cuts.is_empty() {
+            // A child starting at the range's start offers no cut at this level, but its own
+            // children may: a call statement whose closure argument holds the statements.
+            return node_at(range.0)
+                .filter(|child| *child != node_span)
+                .and_then(|child| self.syntax_units(range, Some(child)));
+        }
         let mut units = Vec::new();
         let mut start = range.0;
         for (cut, _) in &cuts {
@@ -313,16 +317,13 @@ impl Splitter<'_> {
         let mut start = range.0;
         let mut prev_end = range.0;
         while start < range.1 {
-            let slice = &self.content[start..range.1];
-            let end = match largest_char_cut(slice, |cut| {
-                cut > 0 && fits(self.header_text, &slice[..cut], self.params.chunk_size)
-            }) {
-                Some(cut) => start + cut,
-                // Even one char overflows beside the header; take one char rather than stall.
-                None => start + slice.chars().next().map_or(1, char::len_utf8),
-            };
-            // Progress over any overlap that would re-cover the previous window entirely.
-            let end = end.max(prev_end + 1).min(range.1).max(start + 1);
+            let mut end = self.window_end(start, range.1);
+            if end <= prev_end {
+                // The carried overlap leaves no room to pass the previous window, so this window
+                // carries none instead of growing past the chunk size.
+                start = prev_end;
+                end = self.window_end(start, range.1);
+            }
             out.push(Atom {
                 range: (start, end),
                 windowed: true,
@@ -346,6 +347,18 @@ impl Splitter<'_> {
             } else {
                 end
             };
+        }
+    }
+
+    /// The end of the largest window from `start` that fits beside the header, at least one char.
+    fn window_end(&self, start: usize, range_end: usize) -> usize {
+        let slice = &self.content[start..range_end];
+        match largest_char_cut(slice, |cut| {
+            cut > 0 && fits(self.header_text, &slice[..cut], self.params.chunk_size)
+        }) {
+            Some(cut) => start + cut,
+            // Even one char overflows beside the header; take one char rather than stall.
+            None => start + slice.chars().next().map_or(1, char::len_utf8),
         }
     }
 
@@ -1022,6 +1035,34 @@ mod tests {
         }
     }
 
+    /// Statements inside a closure passed to a call are structural boundaries, although the call
+    /// statement's only named child starts at the statement's start.
+    #[test]
+    fn statements_inside_a_closure_argument_are_chunk_boundaries() {
+        let statements: Vec<String> = (0..40).map(|i| format!("let value{i} = {i};")).collect();
+        let content = format!("call(|| {{ {} }});", statements.join(" "));
+        let tree = SyntaxTree::parse(&content, Language::Rust).unwrap();
+        let span = ByteSpan {
+            start: 0,
+            end: content.len(),
+        };
+        let mut boundaries: Vec<usize> = statements
+            .iter()
+            .map(|statement| content.find(statement.as_str()).unwrap())
+            .collect();
+        boundaries.push(content.find('{').unwrap());
+        let chunks = split_passage(&header(), &content, Some((&tree, span)), &params(64, 0));
+        assert!(chunks.len() > 2);
+        assert_covers(&chunks, content.len());
+        for pair in chunks.windows(2) {
+            assert!(
+                boundaries.contains(&pair[1].content_range.0),
+                "chunk boundary {} must sit at a statement start",
+                pair[1].content_range.0
+            );
+        }
+    }
+
     /// Boundary-less content with runs of whitespace between words, divided at overlap none, is
     /// tiled exactly: a window that ends after trailing whitespace does not share it with the next.
     #[test]
@@ -1147,6 +1188,14 @@ mod tests {
                 pair[0].content_range
             );
         }
+    }
+
+    /// The same content stays within the size, header included, on every chunk.
+    #[test]
+    fn a_window_forced_past_its_predecessor_stays_within_the_size() {
+        let content = dense_tail_after_whitespace();
+        let chunks = split_passage(&header(), &content, None, &params(64, 63));
+        assert_bounded_and_covered(&chunks, &content, 64);
     }
 
     /// A windowed (partial) run is never carried as overlap into the chunk that follows it, even
