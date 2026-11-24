@@ -290,8 +290,7 @@ pub fn rust_fixture_index() -> ExtractedIndex {
 /// The committed `index.scip` under the Rust fixture directory `root`, translated as
 /// [`rust_fixture_index`] does.
 fn rust_index_at(root: &std::path::Path) -> ExtractedIndex {
-    use silent_cartographer::semantic::model::normalize;
-    use silent_cartographer::semantic::rust_adapter::{cargo_targets, translate_index};
+    use silent_cartographer::semantic::rust_adapter::finish_rust_translation;
 
     let bytes = std::fs::read(root.join("index.scip")).expect("checked-in rust-conformance index present");
     let index: scip::types::Index = protobuf::Message::parse_from_bytes(&bytes).expect("valid SCIP protobuf");
@@ -299,9 +298,7 @@ fn rust_index_at(root: &std::path::Path) -> ExtractedIndex {
         analyzer_name: index.metadata.tool_info.name.clone(),
         analyzer_version: index.metadata.tool_info.version.clone(),
     };
-    let mut extracted = translate_index(&index, &provenance);
-    extracted.targets = cargo_targets(root);
-    normalize(extracted)
+    finish_rust_translation(&index, &provenance, root)
 }
 
 /// The Rust fixture's sources, `(scip_document_path, text)`, read from the committed project.

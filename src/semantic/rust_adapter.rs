@@ -117,10 +117,21 @@ impl SemanticEngine for RustAdapter {
                 output_path.display()
             ))
         })?;
-        let mut extracted = translate_index(&index, &self.provenance());
-        extracted.targets = cargo_targets(project_root);
-        Ok(normalize(extracted))
+        Ok(finish_rust_translation(&index, &self.provenance(), project_root))
     }
+}
+
+/// Takes a parsed rust-analyzer SCIP index to its final form: translation, the project's cargo
+/// target inventory, then normalization. [`RustAdapter::analyze`] and the committed-fixture test
+/// support both end here.
+pub fn finish_rust_translation(
+    index: &scip_types::Index,
+    provenance: &AnalyzerProvenance,
+    project_root: &Path,
+) -> ExtractedIndex {
+    let mut extracted = translate_index(index, provenance);
+    extracted.targets = cargo_targets(project_root);
+    normalize(extracted)
 }
 
 /// The build targets of the project's packages, from `cargo metadata --no-deps`.
