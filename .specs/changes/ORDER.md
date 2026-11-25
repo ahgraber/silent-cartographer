@@ -26,6 +26,7 @@ Severity ranks a wrong answer above a loud failure, and a loud failure above a m
 It makes c10r read the newer SCIP position encoding, `typed_range`, as well as the deprecated `range`, and makes a declaration's stored span cover the declaration: attributes and decorators, fields, enum variants, module-level and class-level variables, and macro-generated functions.
 scip-go writes only the newer encoding from release 0.2.8, so an index from it builds without error and answers almost nothing; the same holds for any indexer that drops `range`.
 Its span changes correct answers that are incomplete today: an edit inside a field or variable attaches to the enclosing declaration, and references inside fields, variables, attributes, and decorators are attributed to the enclosing scope.
+It also changes which declarations `impact` seeds: an edit to a declaration's header seeds the declaration, not its parameters or members, and an insertion seeds the declaration that contains the inserted lines after the change, which `impact` finds by reading and parsing the changed file's post-change content.
 It must land before any change that adopts a SCIP indexer for a new language.
 
 ### 2. `retained-utility`
@@ -33,6 +34,8 @@ It must land before any change that adopts a SCIP indexer for a new language.
 It starts after `scip-range-encodings` syncs.
 `scip-range-encodings` adds the requirement "An index with no readable position is a typed refusal"; `retained-utility` offers a structural index after that failure, so it modifies that requirement after it syncs.
 Its structural builds take their declarations from the syntax tree, and `scip-range-encodings` adds fields, enum variants, and scope-level variables to the syntax tree's declarations.
+Its structural `impact` answers use "the same seed selection as on a semantic index", which after `scip-range-encodings` reads each declaration's header end, so its structural declarations need header ends.
+Its Bash classification in `run_impact` reads post-change content, which `scip-range-encodings` also starts reading there for insertions, so it reuses that read.
 It uses the unresolved-call group of the `references` answer for an index with no semantic analyzer, where every call is unresolved.
 Its deltas modify four requirements whose baseline text changed on 2026-10-20: "Relationship trace", "Unresolved calls are recorded", "References answers disclose unresolved calls that share the subject's name", and "Empty answers of reference-derived relations claim no proof".
 Each is rebased on the baseline text before the change syncs.

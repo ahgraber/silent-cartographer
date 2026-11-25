@@ -15,6 +15,9 @@
   Query-time clone comparison (`src/query/clones.rs`) re-evaluates that predicate over stored rows.
 - A build runs the backend before it opens the store, so an analysis failure leaves the store unchanged (`src/commands.rs`, `run_build`).
 - The member decisions were simulated over five dogfood repositories before sign-off (`._scratch/research/scip-range-encodings/member-span-simulation.md`).
+- `impact` maps each changed line range to the stored declarations whose spans it overlaps, keeps those minimal under containment, and drops every declaration whose span covers the whole pre-change file (`src/query/impact.rs`); a pure insertion is mapped to the first column of the line it follows.
+  The store records a header end for every declaration and returns it with each overlapping symbol (`src/graph/store.rs`).
+  scip-python and ty-scip record Python parameters as stored symbols with name-only spans; rust-analyzer does not.
 
 ## Decisions
 
@@ -181,8 +184,9 @@ The simulation confirmed that every edge recorded today is still recorded.
 **Chosen:** a change inside a member seeds the member.
 A change inside a Rust field's or enum variant's attributes also seeds each enclosing declaration up to and including the first that is not a field or variant.
 A change inside a Python class-level variable also seeds its class.
-A Python module-level variable's change seeds only the variable, because its module is a whole-file span, which seed selection already excludes.
+A Python module-level variable's change seeds only the variable, because a document's own module is never a seed.
 The attribute extent is found from the change's pre-change text by the syntax function that finds the span start, so the store gains no column.
+An inserted line is a change inside the attributes when it is one of the member's attributes after the change, so adding an attribute line seeds what editing one seeds (decided with the user, 2026-11-25).
 
 **Rationale:** decided with the user (2026-10-23) from a measurement over fd, ripgrep, flask, httpx2, and Faker with both Python backends: about 450 edits to sampled members, and 30 commits that changed a member together with other code (`._scratch/research/scip-range-encodings/seed-rule-measurement.md`).
 A Rust field's or variant's readers name it, so its dependents hold the code its type change can break.
@@ -197,6 +201,79 @@ On the commits, the Rust rule found 0.667 of the co-changed symbols against 0.63
 - Seed the member only: misses the struct's users on every fd attribute edit.
 - Also seed the container when the change misses the line of the member's name, which keeps every seed chosen today: the answer then depends on line wrapping, and it equaled the chosen Rust rule on all 30 commits.
 - Store the end of each member's attributes: one offset cannot describe metadata after the type, as Go struct tags are, and the pre-change text is already read for seeding.
+
+### Decision: Seeds follow the touched header
+
+**Chosen:** for each changed range that removes or replaces lines, `src/query/impact.rs` takes the candidates whose definition span overlaps the range, as today, and then:
+
+1. A candidate's header is touched when the range intersects the span start to the header end; a row with no header end, such as a document's own module, is never header-touched.
+2. A candidate that lies inside another candidate's touched header is dropped.
+   This removes a Python parameter when its function's signature changed.
+3. A remaining candidate is kept when its header is touched, or when it is minimal under containment among the remaining candidates.
+4. The member chain from the decision above applies to the kept members.
+   A range that only inserts lines is resolved by the next decision instead.
+5. The document's own module is dropped.
+   It is the only row with a definition span and no header end, under code-graph's "Recorded declarations carry their header end", so the test reads the missing header end and not the span.
+   This replaces the filter that drops every declaration whose span covers the whole file.
+   That filter also drops a declaration that is the only content of its file, so an edit to it returns an `exact` answer with no seeds.
+   This change makes that case more frequent, because a span now starts at the first attribute or decorator, which can be the first byte of the file.
+
+The rule reads only the span and the header end, which code-graph's "Recorded declarations carry their header end" requires for every stored declaration; it names no kind and no backend.
+A struct-like enum variant's header ends before its field list, under the same requirement, so a change to the variant's field keeps the field as a seed.
+Python parameters stay stored symbols (decided with the user, 2026-11-24), so this rule, and not a change to what is stored, removes them from the seeds.
+
+**Rationale:** decided with the user (2026-11-23) from the assessment `._scratch/research/scip-range-encodings/signature-seeding.md`.
+The existing rule keeps the narrowest overlapping declaration, which is correct for a body edit and wrong when the narrower symbol sits on the declaration's own line: a Python `def` line seeds its parameters, and a one-line Rust type seeds its fields.
+The rule for body edits is unchanged, because a body line is in no header, so the original reason for minimality (a body edit does not seed its type or module) still holds.
+`get --at path:line` already resolves a header line to the declaration and not to a parameter.
+The replay on this change's member spans (`signature-replay.md`, 2026-11-24, scip-python 0.6.6, ty-scip 0.1.0, rust-analyzer 1.95.0) changed these answers and no others:
+
+- Python, the same under both backends: every signature edit (an added parameter, a default, a return annotation, a decorated or nested `def` line, a parameter line of a multi-line list) seeds the function instead of its parameters, and positional callers that were missing appear at distance 1; a deleted class seeds the class and its methods.
+- Rust: a one-line `struct`, `enum`, or struct-like variant edit and a deleted `struct`, `enum`, or `trait` also seed the type or variant.
+- Body edits, member edits, straddling hunks, and comment-only edits seed what they seed today.
+
+The module rule in step 5 changes one more answer, decided with the user (2026-11-24): an edit to a declaration that is the only content of its file seeds that declaration, for a header edit and for a body edit.
+
+**Alternatives considered:**
+
+- Keep parameters as seeds beside their function: the seed list for one signature edit names every parameter, and a deleted class lists every parameter of every method.
+- Stop storing Python parameters: fixes only the Python signature case, loses `trace --relation references` on a parameter and the keyword-argument link, and changes stored identities.
+- Never seed a symbol of a parameter kind: the store does not distinguish a parameter from other `other` symbols, and the rule would name a kind only some backends emit.
+- Drop only the symbols inside a touched header and keep today's minimality: a deleted type still seeds only its members.
+- Parse the pre-change text at query time: repeats work the build stores as the header end.
+- Keep the filter that drops every span covering the whole file: a declaration that is the only content of its file stays unseeded, and its callers are missing from an `exact` answer.
+
+### Decision: An insertion seeds the declaration that contains it after the change
+
+**Chosen:** for a range that only inserts lines, `impact` parses the file's post-change content with the syntax tree and finds the innermost declaration whose span contains the inserted text's first and last non-blank bytes.
+A declaration that lies wholly inside the inserted text is new and has no stored row, so the next enclosing declaration is used.
+The declaration's part outside the inserted text is mapped back to pre-change offsets: a byte before the insertion point keeps its offset, a byte after it moves back by the inserted length, and the whitespace that borders the insertion point is skipped.
+The seed is the innermost stored declaration whose span contains that pre-change part, unless it is the document's own module.
+The member chain of the member decision applies; an inserted line that is one of a member's attributes after the change counts as a change inside them.
+
+The command boundary reads the post-change content with the pre-change content: the working tree for the working-tree mode, the index for the staged mode, and the range's end revision for a revision range.
+The patch parser keeps each hunk's post-change start line, so that the inserted lines are found when a file has several hunks.
+An insertion in a file whose post-change content cannot be read, or whose post-change syntax tree has an error node that overlaps the inserted text, is reported as an unmappable region, as a file whose pre-change content cannot be read is today.
+
+**Rationale:** decided with the user (2026-11-25) after a replay of 32 insertion cases in both languages on all three backends (`signature-replay.md`, section "Seeding an insertion from the post-change text").
+A unified diff states only the line an insertion follows, so a rule that reads pre-change positions cannot tell a decorator added above a function from an import added above it: both follow the same line.
+The post-change text shows which declaration the inserted lines are part of.
+Every answer of the replay matched the seed written down before the run, and scip-python and ty-scip gave the same seeds.
+Against the end-of-line anchor below, it changes these answers:
+
+- A statement appended to a Python method body seeds the method; a Rust statement after a nested function's closing brace seeds the outer function; both seed nothing under the anchor.
+- A decorator or attribute line added above an existing one seeds its declaration: a Python method instead of its class, and a Python or Rust top-level function, a Rust `impl` method, and a Rust field with its struct instead of nothing.
+- An attribute line added above a declaration that starts on line 1 seeds that declaration, and an import added above it seeds nothing.
+
+It matches the anchor on the other 20 cases: first body lines, lines added inside a signature or a multi-line member, new members, new top-level declarations, and an import above line 1.
+The cost is one more syntax-tree parse per changed file that has an insertion, and one more content read; neither is measured yet.
+
+**Alternatives considered:**
+
+- The end of the line the insertion follows, keeping the first-column position when the innermost declaration around that column ends on that line: decided on 2026-11-23 and replaced by this decision, because the replay showed the nine gaps listed above.
+- The first column of the line the insertion follows, as today: an insertion as the first line of a Python method body seeds the class, and of a Rust `impl` method seeds nothing.
+- The first non-blank byte of the line: an insertion after a field, variant, class-level variable, trait item, or parameter line seeds nothing.
+- Fall back to the end-of-line anchor when the post-change content cannot be read or parsed: keeps a second rule whose answers differ from the first, and a file in the middle of an edit often has a syntax error.
 
 ### Decision: A symbol's location carries its span and its name's position
 
@@ -293,6 +370,11 @@ extracted index ──► join ◄── syntax tree: declaration kinds (+ field
   Attributes such as `#[test]` and `#[derive(...)]` are meaningful search content; the affected tests are listed for the user's approval before they change.
 - **`impact` answers shrink for some Rust edits**: a change on a line of a field or variant other than its attributes seeds the member instead of its struct or enum, so a doc-comment edit inside a struct-like variant reports the variant's dependents, not the enum's.
 - **`impact` answers grow for Python class-level variables**: a one-line class attribute edit in flask reports a median of 518 dependents against 2 today, because `Flask` is used almost everywhere.
+- **A closure that reads a parameter**: when a signature edit seeds the function, code nested inside the function that reads one of its parameters is not reported as its own dependent; it lies inside the seed's span.
+- **A file in the middle of an edit**: an insertion in a file whose post-change text has a syntax error around the inserted lines is reported unmappable, so a working-tree answer for such a file lists the region instead of a seed.
+- **Query cost of insertions**: each changed file with an insertion is read and parsed once more; the verification group measures it on the dogfood repositories.
+- **A new method in a Rust `impl` block**: it seeds nothing, because an `impl` block is not a stored declaration, while a new method in a Python class seeds the class; both follow from the rule, and whether a Rust `impl` member should seed the type it implements is its own question.
+- **Edits inside a `macro_rules!` body**: a macro definition keeps its name as its span, so such an edit seeds nothing; queued as its own change.
 - **Python constructor calls by position**: a class-level variable's dependents do not include `Cls(1)`, which names only the class; the class seed covers them.
 - **Metadata in later languages**: Go struct tags follow the type on the field's line, so an attribute-overlap rule for Go would seed the struct on nearly every tagged-field edit; Go's rule is decided when Go is added.
 - **Machine consumers of `kind` and locations**: `kind` gains the values `enum_member` and `variable` and stops labeling fields and Python variables `constant`; every symbol location gains the name's position, and a span now starts at the first attribute or decorator.

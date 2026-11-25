@@ -112,6 +112,31 @@
 - [ ] Test (`A change inside an attribute of a variant's field seeds up to the enum`).
 - [ ] Test (`A change to a class-level variable's value also seeds its class`), once through each Python adapter.
 - [ ] Test (`A change to a module-level variable seeds the variable only`), once through each Python adapter.
+- [ ] Give the unit-test rows in `src/query/impact.rs` header ends, and assert that the existing body-only, straddling, and comment-only seed tests still pass before the seed rule changes.
+- [ ] In `src/query/impact.rs`, for a range that removes or replaces lines, seed each overlapping declaration whose header the range touches, drop a candidate that lies inside another candidate's touched header, and keep each other candidate that is minimal under containment.
+- [ ] In `src/query/impact.rs`, replace the filter that drops every span covering the whole file with one that drops only the row with no header end, which is the document's own module.
+- [ ] Test (`A declaration that is the only content of its file is a seed`) with a Rust struct that carries an attribute, and a Python function, the Python case once through each Python adapter; assert the seed and its caller at distance 1, for a header edit and for a body edit.
+- [ ] In `src/query/diff.rs`, keep each hunk's post-change start line beside its pre-change range, and test it on a patch with several hunks in one file.
+- [ ] In `src/commands.rs`, read each changed file's post-change content beside its pre-change content: the working tree for the working-tree mode, the index for the staged mode, and the end revision for a revision range; pass it to `impact` through `ImpactRequest`, and record a file whose post-change content cannot be read.
+- [ ] In `src/query/impact.rs`, resolve a range that only inserts lines from the post-change content: parse it with the syntax tree, find the innermost declaration that contains the inserted text's first and last non-blank bytes and does not lie wholly inside the inserted text, map its remaining part to pre-change offsets with the bordering whitespace skipped, and seed the innermost stored declaration that contains that part, unless it is the document's own module.
+- [ ] In `src/query/impact.rs`, report an inserted range as unmappable when the file's post-change content was not read or its syntax tree has an error node that overlaps the inserted text.
+- [ ] In `src/query/impact.rs`, count an inserted line as a change inside a member's attributes when it is one of that member's attributes in the post-change syntax tree.
+- [ ] Remove the `#[ignore]` from `a_python_signature_edit_seeds_the_method_and_returns_its_callers` in `tests/impact.rs`, and assert that the method is the only seed and its caller is at distance 1 (`A signature line edit seeds the function, not its parameters`); the test already runs through each Python adapter.
+- [ ] Test (`A signature line edit seeds the function, not its parameters`) for a changed default value, a decorated method's `def` line, a nested function's `def` line, and one parameter line of a multi-line parameter list, once through each Python adapter.
+- [ ] Test (`A one-line Rust type edit seeds the type and its members`) with a one-line `struct` and a one-line `enum`.
+- [ ] Test (`A one-line struct-like variant edit seeds the variant and its field`).
+- [ ] Test (`A deleted type seeds the type and its members`) with a Rust `struct`, a Rust `trait`, and a Python class, the class once through each Python adapter.
+- [ ] Test (`An insertion as the first line of a body seeds its declaration`) with a Python method, once through each Python adapter, and a Rust `impl` method.
+- [ ] Test (`An attribute line added to a Rust field seeds what an edited attribute seeds`) with a struct field and a struct-like variant's field.
+- [ ] Test (`A line added inside a declaration's header seeds that declaration`) with an added decorator and an added parameter line on Python methods, once through each Python adapter, and with an added attribute and an added parameter line on Rust `impl` methods.
+- [ ] Test (`An insertion after a top-level declaration seeds nothing`) in Rust and in Python, the Python case once through each Python adapter.
+- [ ] Test (`A statement appended to a body seeds its declaration`) with a Python method followed by another method, once through each Python adapter, and a Rust statement after a nested function's closing line.
+- [ ] Test (`A new member seeds its container`) with a Python class-level variable, once through each Python adapter, a Rust field, and a Rust variant.
+- [ ] Test (`A decorator or attribute added above an existing one seeds its declaration`) with every declaration the scenario names, the Python cases once through each Python adapter.
+- [ ] Test (`An import added above the first declaration seeds nothing`) in Python, once through each Python adapter, and in Rust.
+- [ ] Test (`An insertion is resolved in every seed mode`) in the working-tree, staged, and revision-range modes, with two insertions in one file, the Python case once through each Python adapter.
+- [ ] Test (`An insertion that does not parse after the change is unmappable`) in Python, once through each Python adapter, and in Rust.
+- [ ] Test (`A change to a field of a multi-line struct-like variant seeds the field`).
 
 ## Corpus contribution
 
@@ -156,8 +181,11 @@
 - [ ] Bump `SCHEMA_VERSION` from 21 to 22 in `src/graph/schema.rs` and update the schema comments for the new outcome value and the span rules.
 - [ ] Run the surface manifest snapshot test; if it changes, regenerate the fixture, bump `SURFACE_VERSION`, and update the MCP package's pinned surface version.
 - [ ] Update the README and `docs/commands/` pages that describe a symbol's source span, join outcomes, or duplicate detection.
+- [ ] State in `docs/commands/impact.md` which declarations a change seeds: those whose header it touches and the innermost declaration around any other changed text; never a parameter inside a touched header; never the file's own module; and, for an insertion, the declaration that contains the inserted lines after the change, with an inserted region reported unmappable when the changed file does not parse there.
 
 ## Verification
 
 - [ ] Rebuild the five dogfood repositories (fd, ripgrep, flask, httpx2, Faker; both Python indexers) and compare against the simulation results in `._scratch/research/scip-range-encodings/member-span-simulation.md` and the seed measurement in `seed-rule-measurement.md` (rerun its Part 1 sample with the built binary); record any difference.
+- [ ] Rerun the cases of `._scratch/research/scip-range-encodings/signature-replay.md` with the built binary on all three backends, and record any answer that differs from the replay's `a2hybrid` column for modifications, from its `post` column for insertions, or from the decisions of 2026-11-24 and 2026-11-25.
+- [ ] Measure `impact` time on a working-tree change with insertions in several files of ripgrep and of Faker, with and without the post-change parse, and record the difference in `design.md`.
 - [ ] Run the full test suite and every hook in `.pre-commit-config.yaml` on the changed files.
