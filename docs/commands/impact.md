@@ -26,6 +26,21 @@ c10r impact -- src/some/dir  # narrowed to a subtree
 
 See [common flags](common.md#shared-flags) for `--db`, `--workspace`, `--json`, `--color`, `--limit`, and `--cursor`.
 
+## Which declarations a change seeds
+
+A change seeds each declaration whose header it touches, and the innermost declaration around any other changed text.
+A header runs from the start of a declaration to where its body begins.
+A parameter inside a touched header is never a seed, and neither is the file's own module.
+Seeds come from the pre-change side, so a deleted declaration is still a seed.
+
+A change inside a Rust field or enum variant seeds that member.
+A change inside the attributes of a Rust field or variant also seeds the enclosing declarations, up to and including the first that is not a field or variant.
+A change inside a Python class-level variable seeds the variable and its class.
+
+For an insertion, the seed is the innermost declaration that contains the inserted lines after the change and existed before it.
+A declaration that the insertion adds whole is not a seed, and the declaration around it is used instead.
+An inserted region is reported as unmappable when the changed file does not parse there, or when its post-change content cannot be read.
+
 ## The answer
 
 Returns the declarations the diff touched, then their dependents to the depth bound, with deeper reach aggregated rather than dropped.

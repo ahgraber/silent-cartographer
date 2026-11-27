@@ -47,6 +47,10 @@ If the selected indexer is missing, or does not answer its version probe within 
 The refusal names the indexer and gives its install command.
 The existing store is not changed.
 
+c10r reads both position encodings the SCIP schema defines, `typed_range` and `range`.
+An occurrence whose position cannot be read in either encoding counts as `unreadable_position` in the build's accounting.
+If the index holds occurrences and none has a readable position, the build fails, names the indexer, and leaves the existing store unchanged.
+
 | Indexer       | Install command                           |
 | ------------- | ----------------------------------------- |
 | `ty-scip`     | `uv tool install ty-scip`                 |
@@ -143,7 +147,7 @@ The list is empty when nothing moved, and when the index was already current and
 The human answer prints one line per file after the accounting line:
 
 ```text
-built: aligned=0 (...) text_mismatch=0 semantic_only=0 duplicate_ambiguous=0 syntax_only=0
+built: aligned=0 (...) text_mismatch=0 semantic_only=0 duplicate_ambiguous=0 unreadable_position=0 syntax_only=0
 changed during build: src/b.rs
 added during build: src/f.rs
 ```

@@ -38,13 +38,17 @@ Two clone markers can appear on rows, and marked rows rank ahead of the estimate
 
 | Marker          | Means                                                                                                                                  |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `exact_clone`   | The same token sequence as the subject; the sources differ only in whitespace, comments, and documentation                             |
+| `exact_clone`   | The same token sequence as the subject; the sources differ only in whitespace, comments, documentation, and attributes or decorators   |
 | `variant_clone` | The same token structure, with identifiers and literal values consistently substituted — a renamed copy, or one with changed constants |
 
 Documentation is a Rust doc comment or a Python docstring: the leading string statement of a module, function, or class body.
 Any other string statement is a literal value.
 The markers come from stored equivalence keys and are stated as fact.
 Neither claims the two symbols behave identically.
+Rust attributes and Python decorators are disregarded.
+A function that a Rust macro generates carries no clone key, so it carries no marker.
+
+A subject with no search passage, such as a field, an enum variant, or a Python class-level variable, answers `not_comparable`: the subject has no comparable content, which differs from an empty answer.
 
 The surrounding ranking carries the `"classification": "estimation"` label.
 

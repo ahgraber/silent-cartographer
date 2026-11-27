@@ -76,7 +76,7 @@ Every location in an answer is a file path plus a position in that file's text.
 `--position` selects whether the human rendering prints locations, and `--at` reads them, as line and column or as byte offsets.
 It does not change the `--json` answer, which carries both forms.
 
-Under the default `--position line`, a location prints as `path:line:column`, the form editors and terminals open as a link:
+Under the default `--position line`, a location prints as `path:line:column` of the symbol's name, the form editors and terminals open as a link:
 
 ```text
 src/client.rs:12:5
@@ -87,7 +87,7 @@ Columns are numbered from 1 and count Unicode characters from the start of the l
 A location's end is exclusive: it is the position after the last character.
 The human rendering prints only the start; `--json` carries the end.
 
-Under `--position byte`, a location prints as its byte span, `path:start-end`, and `--at` reads a byte offset:
+Under `--position byte`, a location prints as the byte span of the whole symbol, `path:start-end`, and `--at` reads a byte offset:
 
 ```text
 src/client.rs:240-318
@@ -96,6 +96,22 @@ src/client.rs:240-318
 Every location object in a `--json` answer carries both forms: `span_start` and `span_end` are byte offsets, and `start_line`, `start_column`, `end_line`, and `end_column` are the line and column of the same two positions.
 Where a location has no byte offsets, the four line and column fields are `null` too.
 Lines and columns describe the text that was indexed, so in a stale answer they can differ from the file as it is now.
+
+The location of a symbol keeps the whole span of the symbol.
+It also carries a `name` object with the position of the symbol's name: `span_start` and `span_end` as byte offsets, and the same four line and column fields.
+The default human rendering prints the start of the name, so the link opens on the name.
+`name` is absent where the index records no name position.
+
+### What a span covers
+
+A symbol's span starts at its first Rust attribute or Python decorator and leaves out the leading doc comment, which the `interface` detail carries.
+Rust fields and enum variants, and Python module-level and class-level variables, have the full span of their declaration.
+A function that a Rust macro generates takes its extent from the indexer when that range belongs to one definition.
+Parameters and local variables keep their name as their span.
+
+The kinds of these members are `field`, `enum_member`, and `variable`.
+Python module-level and class-level variables have kind `variable`.
+The `signature` detail of a Rust `const` or `static` and of a Python variable ends before the value.
 
 ### Reading `--at`
 

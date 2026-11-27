@@ -69,7 +69,7 @@ A longer receiver is cut at 200 characters and `receiver_shortened` is true.
 The human rendering joins a multi-line receiver onto one line and ends a cut receiver with `…`.
 
 The `unconfirmed_uses` group lists the uses the indexer reported for the subject that the build refused to count.
-A use is refused when the source text at its position is not the symbol's name, when the indexer reported it where no syntax node exists, or when it could mean any of several definitions that share one identity.
+A use is refused when the source text at its position is not the symbol's name, when the indexer reported it where no syntax node exists, when it could mean any of several definitions that share one identity, or when its position could not be read.
 
 | Field       | Meaning                                           |
 | ----------- | ------------------------------------------------- |
@@ -77,9 +77,10 @@ A use is refused when the source text at its position is not the symbol's name, 
 | `truncated` | Whether `uses` lists fewer than `total`           |
 | `uses`      | The uses, ordered by document path, then position |
 
-Each use carries its `document_path`, its `location` when the position is known, and a `reason`: `duplicate_ambiguous`, `text_mismatch`, or `semantic_only`.
+Each use carries its `document_path`, its `location` when the position is known, and a `reason`: `duplicate_ambiguous`, `text_mismatch`, `semantic_only`, or `unreadable_position`.
 A `duplicate_ambiguous` use carries `candidates`, `candidates_total`, and `candidates_shortened`.
 It lists at most 10 candidates.
+An `unreadable_position` use has no known position.
 Any other use carries `found_text`, the source text found at the position, and `found_text_shortened`.
 Found text is stored up to 200 characters, the same bound as a receiver.
 A longer found text is cut at 200 characters and `found_text_shortened` is true.

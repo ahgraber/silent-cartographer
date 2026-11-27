@@ -32,7 +32,7 @@ See [common flags](common.md#shared-flags) for `--db`, `--workspace`, `--json`, 
 
 Every answer that reaches the clone evidence carries `"grade": "token_equivalence"` and a `guaranteed_fragment_length`, and the human rendering states both.
 The grade says the rows have identical token structure, not that the symbols behave identically.
-Two symbols are token equivalent when they differ only in whitespace, comments, and documentation (`exact_clone`), or also in identifiers and literal values substituted consistently one for one (`variant_clone`).
+Two symbols are token equivalent when they differ only in whitespace, comments, documentation, and Rust attributes or Python decorators (`exact_clone`), or also in identifiers and literal values substituted consistently one for one (`variant_clone`).
 
 `guaranteed_fragment_length` is the number of tokens, taken from the parameters the index was built under, at which a shared run of tokens is guaranteed to be found.
 An index built with the current defaults guarantees 32 tokens, about four lines of Python.
@@ -98,7 +98,7 @@ After a file changes without a rebuild, the answer still reports the runs of the
 | `absent`         | Nothing resolved                                                                                            |
 
 `not_comparable` is not `empty`: an empty answer says the comparison ran and found no clone, while `not_comparable` says there was nothing to compare.
-Only `clones` produces it.
+`clones` produces it, and so does [`similar`](similar.md#clone-markers) for a subject with no search passage.
 
 ### Comparable content
 
@@ -106,7 +106,7 @@ A function or method that contains nested symbols, such as a nested function, is
 The code of each nested symbol is cut out, so no run includes a nested symbol and a run never joins the code before and after one.
 A block copied into the own code of such a function is found from either side, and a block inside the nested function is reported against the nested function, not against its container.
 A function or method with no nested symbols is compared over its whole body.
-Only a symbol with no comparable content, such as a type or module that contains methods, is `not_comparable`.
+Only a symbol with no comparable content, such as a type or module that contains methods, a field, an enum variant, a Python class-level variable, or a function that a Rust macro generates, is `not_comparable`.
 
 ### Data stretches
 

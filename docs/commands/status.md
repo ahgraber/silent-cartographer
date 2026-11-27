@@ -30,6 +30,8 @@ See [common flags](common.md#shared-flags) for `--db`, `--workspace`, `--json`, 
 Provenance and freshness: which analyzer produced the index, and how far behind the workspace it is.
 
 Join-alignment counts: how much of the syntactic structure was matched to resolved symbols during the last build.
+The refused occurrences are counted by outcome: `text_mismatch`, `semantic_only`, `duplicate_ambiguous`, and `unreadable_position`, the last for an occurrence whose position c10r could not read.
+`--discrepancies` groups the same outcomes.
 
 The chunk parameters the build ran with.
 
@@ -71,6 +73,7 @@ aligned: exact=120 total=120
 text_mismatch: 0
 semantic_only: 3
 duplicate_ambiguous: 0
+unreadable_position: 0
 syntax_only: 1
 duplicated descriptor groups: 0
 semantic index: <model> corpus definition 2 chunk size 512 overlap 64

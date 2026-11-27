@@ -25,6 +25,7 @@ See [common flags](common.md#shared-flags) for `--db`, `--workspace`, `--json`, 
 ## What counts as evidence
 
 A symbol's name, its documentation, and its source all count.
+Fields, enum variants, and Python class-level variables add no passage of their own; module-level variables do.
 Names are split into words, so `withBackoff` matches "with backoff".
 
 Shared words are not required: the ranking combines a semantic-embedding signal with a lexical one, so paraphrases and exact identifiers both work.
