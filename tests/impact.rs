@@ -3892,8 +3892,8 @@ fn a_line_added_inside_a_declarations_header_seeds_that_declaration() {
     check_python_insertions(&[
         (
             "pkg/session.py",
-            &[(15, "    @staticmethod\n")],
-            &["pkg::session::SessionInterface::open"],
+            &[(28, "    @classmethod\n")],
+            &["pkg::session::SessionInterface::label"],
         ),
         (
             "pkg/session.py",
@@ -3904,8 +3904,8 @@ fn a_line_added_inside_a_declarations_header_seeds_that_declaration() {
     check_rust_insertions(&[
         (
             "src/model.rs",
-            &[(58, "    #[must_use]\n")],
-            &["model::impl::Settings<'a>::new"],
+            &[(52, "    #[inline]\n")],
+            &["model::impl::Settings<'_>::Describe::describe"],
         ),
         (
             "src/model.rs",

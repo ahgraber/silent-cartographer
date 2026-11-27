@@ -116,9 +116,15 @@ impl DocumentSpans {
     }
 
     fn narrowest_at(&self, offset: usize) -> Option<&CanonicalId> {
-        let last_started = self.ordered.partition_point(|(span, _, _)| span.start <= offset);
+        let last_started = self.ordered.partition_point(|(span, _, _)| {
+            #[cfg(test)]
+            super::count_attribution_comparison();
+            span.start <= offset
+        });
         let mut at = last_started.checked_sub(1);
         while let Some(position) = at {
+            #[cfg(test)]
+            super::count_attribution_comparison();
             let (span, id, outer) = &self.ordered[position];
             if offset < span.end {
                 return Some(id);

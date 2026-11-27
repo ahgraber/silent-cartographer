@@ -252,7 +252,9 @@ The seed is the innermost stored declaration whose span contains that pre-change
 The member chain of the member decision applies; an inserted line that is one of a member's attributes after the change counts as a change inside them.
 
 The command boundary reads the post-change content with the pre-change content: the working tree for the working-tree mode, the index for the staged mode, and the range's end revision for a revision range.
-The patch parser keeps each hunk's post-change start line, so that the inserted lines are found when a file has several hunks.
+The patch parser keeps each hunk's post-change start line and line count, so that the inserted lines are found when a file has several hunks.
+A post-change offset is mapped back across every hunk of the file, not only across the insertion being resolved: an offset after a hunk moves by what the earlier hunks added or removed, and an offset inside a hunk's changed text maps to the edge of that hunk's pre-change region.
+With one hunk this is the mapping described above.
 An insertion in a file whose post-change content cannot be read, or whose post-change syntax tree has an error node that overlaps the inserted text, is reported as an unmappable region, as a file whose pre-change content cannot be read is today.
 
 **Rationale:** decided with the user (2026-11-25) after a replay of 32 insertion cases in both languages on all three backends (`signature-replay.md`, section "Seeding an insertion from the post-change text").
@@ -298,6 +300,7 @@ Keeping the span in the location keeps the line range that agents read to fetch 
 **Rationale:** decided with the user (2026-11-11): the signature tier is for reading what a symbol is without its body, and for these declarations the value is the body.
 Today a Rust constant's signature is its whole value (19 constants in fd and 78 in ripgrep carry a value in their signature; 4 and 31 of them span several lines), and this change would give Python variables the same shape: flask's `default_config` signature was 33 lines.
 A leaf symbol's search passage takes its content from the body tier (`src/graph/corpus.rs`), so a module-level variable's value stays searchable.
+The header end of these declarations stays at the end of the definition span, because code-graph's "Recorded declarations carry their header end" gives a constant a header equal to its whole span; only the signature tier ends before the value.
 
 **Alternatives considered:**
 
@@ -314,7 +317,7 @@ Today the kind comes from the SCIP descriptor suffix (`src/semantic/scip.rs`), w
 The backends do not agree on a kind of their own: rust-analyzer records `Field` and `EnumMember`, ty-scip records `Field` and `Variable`, and scip-python records no kind, so only the syntax tree gives one answer per language.
 The names follow LSP's symbol kinds, so C#, Go, and JS/TS map onto them: C# enum members and TS enum members are `enum_member`, Go package-level `var` is `variable`, and a declaration is `constant` when its language marks it constant with a keyword.
 A `property` kind for C# properties and accessors belongs to the change that adds C#.
-Two rules treat kind `type` specially: matching an `impl` block to its type by name (`src/graph/mod.rs`) and resolving `Self` (`src/graph/join.rs`); neither applies to a variant, and a variant that shares a struct's name can no longer take the struct's `impl` match.
+Two rules treat kind `type` specially: matching an `impl` block to its type (`src/graph/mod.rs`) and resolving `Self` (`src/graph/join.rs`); neither applies to a variant, and a variant that shares a struct's name cannot take the struct's `impl` match.
 
 **Alternatives considered:**
 
@@ -334,11 +337,86 @@ No added field names the container, because the `containers` relation answers th
 
 - Change only the human wording: the machine answer stays `empty`.
 
+### Decision: An `impl` block's type comes from the indexer
+
+**Chosen:** the type that encloses the members of a Rust `impl` block is the symbol the indexer references at the name token of the block's self type, when that is exactly one workspace type or trait.
+A self type the indexer resolves to anything else, and a self type with no name token such as `&T` or a tuple, names no type, and the members are enclosed by the declaration around the block.
+When the indexer records no reference at the name token, the block resolves by name only if exactly one workspace type or trait has that name.
+
+**Rationale:** decided with the user (2026-11-27).
+The build matched an `impl` block to the first stored type whose name equaled the self type's source text.
+On ripgrep that enclosed 69 workspace methods in types outside the workspace (26 in `anyhow::Error`), attached every `impl Error` to one of 21 workspace types named `Error`, and left every method of a generic `impl` with no enclosing type, because `GlobBuilder<'a>` is not a type name.
+The trait name in the same header is already resolved through the indexer's reference, for override edges.
+The name rule for an unrecorded reference keeps a block enclosed when the join refuses the header occurrence, and it refuses when the name is ambiguous.
+
+Measured on rebuilt stores:
+
+| Measure                                                    | fd before | fd after | ripgrep before | ripgrep after |
+| ---------------------------------------------------------- | --------- | -------- | -------------- | ------------- |
+| Workspace methods enclosed by a type outside the workspace | 0         | 0        | 69             | 0             |
+| Workspace methods with no enclosing symbol                 | 11        | 1        | 354            | 48            |
+| `contains` edges                                           | 459       | 469      | 3535           | 3846          |
+| `uses` edges                                               | 4520      | 4524     | 29930          | 30066         |
+| `imports` edges                                            | 509       | 506      | 1732           | 1669          |
+| `overrides` edges                                          | 0         | 0        | 862            | 860           |
+
+The methods that still have no enclosing symbol belong to `impl` blocks for types outside the workspace, primitives, and references.
+The two `overrides` edges that ripgrep lost pointed from a method to itself: the methods of `impl Hasher for Hasher` in `globset::fnv` were enclosed by the trait `core::hash::Hasher`.
+Join accounting is unchanged.
+
+**Alternatives considered:**
+
+- Prefer a same-named type in the same document or crate: still a guess, and wrong for a block that implements a workspace trait for a type outside the workspace.
+- No name rule when the indexer records nothing: a block whose header occurrence the join refuses would lose its enclosure.
+
+### Decision: A Python reference read before its name is bound means the earlier binding
+
+**Chosen:** a Python reference to duplicates that lies in the decorators of a duplicate, or in an assignment that is a duplicate, is never attributed to that duplicate.
+It is attributed to the nearest duplicate defined before it in the same file when both are statements of one block, with the locality `preceding_binding`, and is otherwise duplicate-ambiguous.
+The check runs before every other locality rule.
+Rust is unchanged, because a Rust item is visible throughout its module whatever the order of items.
+
+**Rationale:** decided with the user (2026-11-27), after a trial in an isolated copy of the tree.
+ty-scip does not say which duplicate such a reference names.
+Before this change the declaration-scope rule refused these references, because the enclosing class or module held several duplicates.
+Putting a decorator inside its declaration, and making an assignment a declaration, made the declaration that holds the reference the first one to hold a duplicate, so the rule selected it.
+The `debug` in `@debug.setter` was attributed to the setter, and the right-hand `x` of `x = tuple(x)` to the new `x`.
+Python binds a name when its statement ends, so both mean the binding before.
+The same-block condition refuses a binding that may not have run: one inside an `if`, `for`, `while`, `with`, or `try` body relative to the other.
+
+Measured on rebuilt ty-scip stores: `uses` edges from a symbol to itself went from 10 to 3 in flask, 15 to 2 in httpx2, and 16 to 10 in Faker, the counts before this change.
+Of the 26 references concerned, 24 are attributed to the earlier binding and 2 are duplicate-ambiguous.
+No other reference changed, and the scip-python and Rust stores are identical, because scip-python names the intended duplicate itself.
+
+Known limit: in `x = lambda: x` Python reads `x` when the lambda is called, which is the new binding, and this rule attributes it to the earlier one.
+
+**Alternatives considered:**
+
+- Refuse these references: restores the behavior before this change, and loses the link from a setter to its getter.
+- Reuse the `declaration_scope` locality: its meaning is a duplicate inside the declaration that encloses the reference, and the selected duplicate is outside it.
+- Cover the header of a `def` or `class` (base classes, default values, annotations): no such reference exists in flask, httpx2, or Faker, and an annotation is read later under `from __future__ import annotations` and in Python 3.14, where the rule would be wrong.
+
+### Decision: The attribution work bound is unchanged for indexer-supplied spans
+
+**Chosen:** the clause "SHALL NOT grow with the number of definitions the build persists" of "Reference occurrences carry enclosing-declaration attribution" keeps its text, and the lookup of the indexer-supplied span that contains a reference stays a binary search over the supplied spans of the reference's own document.
+The user decided this on 2026-11-29 and ruled the difference a missing-evidence finding, not a defect.
+
+**Rationale:** the clause was added to replace a scan of every persisted definition for each reference.
+The lookup does not scan: definitions in other documents add no work, and the work grows with the logarithm of the number of indexer-supplied definitions in one document.
+A test now counts the comparisons on this path and shows that definitions in other documents do not change the count.
+
+**Limit:** on its literal reading the clause is not met within one document that holds many indexer-supplied definitions.
+
 ### Decision: Store and surface versions
 
 **Chosen:** bump `SCHEMA_VERSION` from 21 to 22, because stored spans, edges, passages, and discrepancy outcomes change meaning and a store built by the previous binary must be rebuilt.
 Bump `SURFACE_VERSION` only if the surface manifest snapshot changes; the new outcome value appears in existing accounting and discrepancy fields.
 `RANK_VERSION` is unchanged: the ranking computation does not change, only the edges it reads.
+Bump `CORPUS_DEFINITION_VERSION` from 3 to 4 in `src/graph/corpus.rs`, because the symbols that contribute a passage change.
+
+Outcome: the surface manifest snapshot did not change, so `SURFACE_VERSION` stays at 16.
+The manifest records commands and flags; the added `name` object of a symbol location and the `not_comparable` outcome of `similar` are answer content, which the manifest does not record.
+The MCP package passes answers through and models neither.
 
 **Rationale:** rebuild is the migration for derived stores, under the existing replace-or-refuse contract.
 
@@ -372,7 +450,8 @@ extracted index ──► join ◄── syntax tree: declaration kinds (+ field
 - **`impact` answers grow for Python class-level variables**: a one-line class attribute edit in flask reports a median of 518 dependents against 2 today, because `Flask` is used almost everywhere.
 - **A closure that reads a parameter**: when a signature edit seeds the function, code nested inside the function that reads one of its parameters is not reported as its own dependent; it lies inside the seed's span.
 - **A file in the middle of an edit**: an insertion in a file whose post-change text has a syntax error around the inserted lines is reported unmappable, so a working-tree answer for such a file lists the region instead of a seed.
-- **Query cost of insertions**: each changed file with an insertion is read and parsed once more; the verification group measures it on the dogfood repositories.
+- **Query cost of insertions**: each changed file with an insertion is read and parsed once more.
+  Measured on 2026-11-26 with a three-line change in each of six files, median of seven runs: ripgrep 0.863 s with insertions against 0.822 s with modifications only, and Faker 1.086 s against 1.082 s (`._scratch/research/scip-range-encodings/apply-verification.md`).
 - **A new method in a Rust `impl` block**: it seeds nothing, because an `impl` block is not a stored declaration, while a new method in a Python class seeds the class; both follow from the rule, and whether a Rust `impl` member should seed the type it implements is its own question.
 - **Edits inside a `macro_rules!` body**: a macro definition keeps its name as its span, so such an edit seeds nothing; queued as its own change.
 - **Python constructor calls by position**: a class-level variable's dependents do not include `Cls(1)`, which names only the class; the class seed covers them.
@@ -381,6 +460,41 @@ extracted index ──► join ◄── syntax tree: declaration kinds (+ field
   The MCP package does not enumerate kinds; the surface manifest snapshot decides whether `SURFACE_VERSION` moves.
 - **Search passages change for members and constants**: a passage carries the symbol's kind and signature, so module-level variables and Rust constants embed differently after the rebuild.
 - **Fixture regeneration**: a ty-scip release that changes how it writes both encodings fails the conformance agreement check when its fixture is regenerated.
+
+## Test Runs
+
+Final run on 2026-11-27, on the uncommitted tree:
+
+- `cargo test --no-fail-fast`: 1642 passed, 0 failed, 8 ignored.
+- `cd mcp && uv run --frozen pytest`: 187 passed, 2 skipped.
+- `cd evals && uv run --frozen pytest`: 355 passed, 2 skipped.
+  The user ran this suite, because the sandbox of the implementing session blocks `uv` from extracting a dependency of the evals package.
+- `cargo clippy --all-targets --all-features -- -D warnings` and every hook in `.pre-commit-config.yaml` on the changed files: pass.
+
+Run on 2026-11-29, after the tests that close the gaps found by verification:
+
+- `cargo test`: 1646 passed, 0 failed, 8 ignored.
+- `cargo clippy --all-targets --all-features -- -D warnings` and every hook in `.pre-commit-config.yaml` on the changed files: pass.
+- The MCP and evals suites were not rerun, because no file under `mcp/` or `evals/` changed and neither suite reads the Rust tests.
+
+Each new test was run against a deliberately broken build and failed there.
+No Rust test was added for the Python-only condition of the preceding-binding rule: with that condition removed in both places, a Rust syntax tree still cannot satisfy the rule, because it has no decorator wrapper node and its duplicated items are not assignment statements, so no Rust test can fail on it.
+
+## Spec Changes
+
+- **Change:** code-graph: reword the scenario "Shared fragments are found across attributed copies" so its two functions are not clones of each other and share a block in which one statement carries an attribute in one function only.
+  **Source:** the requirement "Shared-fragment evidence persisted per build" and the scenario "A copy that differs only in an attribute or decorator is marked exact".
+  **Rationale:** two functions that are identical apart from an attribute are an exact clone, which the other scenario covers, and an exact clone is not reported as a shared fragment; the guarantee to state is that an attribute inside a shared block does not split or hide the fragment.
+  The scenario is Rust only, because a Python decorator applies to a nested definition, and a nested definition is outside the code its enclosing function contributes.
+  **Approved by user:** 2026-11-27
+- **Change:** code-graph: add the `impl` rule and six scenarios to the requirement "Enclosure is persisted".
+  **Source:** the decision "An `impl` block's type comes from the indexer".
+  **Rationale:** stated in that decision.
+  **Approved by user:** 2026-11-27
+- **Change:** code-graph: add the rule for a Python reference read before its name is bound, and seven scenarios, to the requirement "Occurrences of duplicated descriptors are never arbitrarily attributed".
+  **Source:** the decision "A Python reference read before its name is bound means the earlier binding".
+  **Rationale:** stated in that decision.
+  **Approved by user:** 2026-11-27
 
 ## Rationale Moved From Specs
 

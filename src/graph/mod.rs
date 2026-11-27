@@ -697,9 +697,9 @@ pub fn ingest_with_params(
     }
 
     // Persist the inspectable detail behind every non-aligned outcome (text-mismatch, semantic-only,
-    // and duplicate-ambiguous). A span whose coordinates could not normalize is persisted as typed
-    // absence, never a fabricated location. The prior build's rows were removed by `clear_derived`
-    // at the start of the build transaction.
+    // duplicate-ambiguous, and unreadable-position). A span whose coordinates could not normalize is
+    // persisted as typed absence, never a fabricated location. The prior build's rows were removed by
+    // `clear_derived` at the start of the build transaction.
     let discrepancies: Vec<DiscrepancyRow> = join_result
         .unaligned
         .iter()
@@ -1044,6 +1044,12 @@ thread_local! {
     static ATTRIBUTION_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Count one candidate comparison on this thread.
+#[cfg(test)]
+pub(super) fn count_attribution_comparison() {
+    ATTRIBUTION_COMPARISONS.with(|count| count.set(count.get() + 1));
+}
+
 /// Reset this thread's attribution-comparison counter.
 #[cfg(test)]
 pub fn reset_attribution_comparisons() {
@@ -1076,7 +1082,7 @@ fn enclosing_symbol(
 ) -> Option<CanonicalId> {
     for decl in chain {
         #[cfg(test)]
-        ATTRIBUTION_COMPARISONS.with(|count| count.set(count.get() + 1));
+        count_attribution_comparison();
         match definitions_at.get(&(document_path, decl.name_span)) {
             // A direct persisted declaration: exactly one definition at this location.
             Some(Some(id)) => return Some((*id).clone()),
@@ -1852,6 +1858,96 @@ mod tests {
         assert_eq!(
             small, large,
             "one reference costs the same comparisons under 2 and 17 persisted definitions"
+        );
+    }
+
+    /// A workspace whose first document holds a function a macro invocation generates, its
+    /// definition span supplied by the indexer, and a reference inside that invocation to a callee
+    /// defined in the same document: `gen!(made, callee());` then `fn callee() {}`. Each of
+    /// `other_documents` further documents holds one generated function of its own, with a supplied
+    /// span.
+    fn workspace_with_supplied_span_definitions(other_documents: u32) -> (ExtractedIndex, Vec<(String, String)>) {
+        let enclosing = |line: u32, text: &str| SourceRange::new(line, 0, line, text.len() as u32);
+        let mut made = fn_symbol("made", "a.rs", 0);
+        made.occurrences[0].range = SourceRange::new(0, 5, 0, 9);
+        let mut callee = fn_symbol("callee", "a.rs", 1);
+        // The reference sits at `callee` inside the invocation: `gen!(made, ` is 11 bytes.
+        callee.occurrences.push(ExtractedOccurrence {
+            document_path: "a.rs".to_string(),
+            range: SourceRange::new(0, 11, 0, 17),
+            role: OccurrenceRole::Reference,
+        });
+        let first_line = "gen!(made, callee());";
+        let mut docs = vec![("a.rs".to_string(), vec![made, callee])];
+        let mut sources = vec![("a.rs".to_string(), format!("{first_line}\nfn callee() {{}}\n"))];
+        let mut enclosing_ranges = vec![(
+            "a.rs".to_string(),
+            SourceRange::new(0, 5, 0, 9),
+            enclosing(0, first_line),
+        )];
+        for i in 0..other_documents {
+            let path = format!("o{i}.rs");
+            let name = format!("m{i}");
+            let line = format!("gen!({name}, 0);");
+            let mut symbol = fn_symbol(&name, &path, 0);
+            symbol.occurrences[0].range = SourceRange::new(0, 5, 0, 5 + name.len() as u32);
+            enclosing_ranges.push((path.clone(), symbol.occurrences[0].range, enclosing(0, &line)));
+            sources.push((path.clone(), format!("{line}\n")));
+            docs.push((path, vec![symbol]));
+        }
+        let borrowed: Vec<(&str, Vec<_>)> = docs
+            .iter()
+            .map(|(path, symbols)| (path.as_str(), symbols.clone()))
+            .collect();
+        let mut index = index_over(&borrowed);
+        for (path, occurrence, range) in enclosing_ranges {
+            index
+                .definition_enclosing_ranges
+                .entry(path)
+                .or_default()
+                .insert(occurrence, range);
+        }
+        (index, sources)
+    }
+
+    // _(Reference occurrences carry enclosing-declaration attribution — work bound)_ — attribution
+    // work per occurrence is unchanged when the workspace persists many times as many definitions
+    // whose spans the indexer supplied, in other documents.
+    #[test]
+    fn supplied_span_attribution_work_is_independent_of_other_documents() {
+        let (small_index, small_sources) = workspace_with_supplied_span_definitions(0);
+        let (large_index, large_sources) = workspace_with_supplied_span_definitions(16);
+        let small = comparisons_during_ingest(&small_index, &small_sources);
+        let large = comparisons_during_ingest(&large_index, &large_sources);
+        assert!(small > 0, "the reference was looked up among supplied spans");
+        assert_eq!(
+            small, large,
+            "one reference costs the same comparisons under 1 and 17 documents of supplied spans"
+        );
+
+        let mut store = GraphStore::open_in_memory().unwrap();
+        let ws = WorkspaceId::new("bound-ws");
+        ingest(&mut store, &ws, None, &large_index, &large_sources).unwrap();
+        let callee = crate::identity::project_one(
+            &ws,
+            large_index.symbols[1]
+                .descriptor
+                .as_ref()
+                .expect("callee has a descriptor"),
+        );
+        let made = crate::identity::project_one(
+            &ws,
+            large_index.symbols[0]
+                .descriptor
+                .as_ref()
+                .expect("made has a descriptor"),
+        );
+        let refs = store.references_of(&callee).unwrap();
+        assert_eq!(refs.len(), 1, "the reference to callee persists");
+        assert_eq!(
+            refs[0].enclosing_id,
+            Some(made),
+            "the reference attributes to the definition whose span the indexer supplied"
         );
     }
 

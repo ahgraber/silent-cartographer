@@ -3324,6 +3324,48 @@ fn rust_members_carry_their_own_kinds() {
     );
 }
 
+// _(Members carry their own kinds)_ — a field of a Rust union is a `field` whose span is the whole
+// field.
+#[test]
+fn a_rust_union_field_is_a_field_declaration() {
+    let source = "pub union Bits {\n    pub int: u32,\n    float: f32,\n}\n";
+    let name = source.find("float").unwrap();
+    let (line, col) = line_col(source, name);
+    let field = one_occ_symbol(
+        "mycrate",
+        &[("Bits", SegmentKind::Type), ("float", SegmentKind::Term)],
+        SymbolKind::Other,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        SourceRange::new(line, col, line, col + 5),
+        OccurrenceRole::Definition,
+    );
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let src = vec![("m.rs".to_string(), source.to_string())];
+    ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &one_doc_index("m.rs", vec![field]),
+        &src,
+    )
+    .unwrap();
+
+    let id = silent_cartographer::identity::project_one(
+        &ws(),
+        &Descriptor::new(
+            "mycrate",
+            vec![
+                DescriptorSegment::new("Bits", SegmentKind::Type),
+                DescriptorSegment::new("float", SegmentKind::Term),
+            ],
+        ),
+    );
+    let row = store.symbol(&id).unwrap().expect("union field persisted");
+    assert_eq!(row.kind, "field", "{row:?}");
+    assert_eq!(row.span_text.as_deref(), Some("float: f32"), "{row:?}");
+}
+
 // _(A Rust constant keeps its kind)_
 #[test]
 fn rust_constant_keeps_its_kind() {
@@ -3824,6 +3866,66 @@ fn a_module_variables_value_keeps_its_modules_import_edge() {
             &blueprint,
         );
     }
+}
+
+// _(A module variable's value keeps its module's import edge)_ — the variable's value is the only
+// reference to the target in the document, so the module's edge comes from that reference alone.
+#[test]
+fn a_module_variables_value_alone_gives_its_module_an_import_edge() {
+    let module_source = "bp = Target()\n";
+    let target_source = "def Target(): pass\n";
+    let descriptor = |segments: Vec<DescriptorSegment>| Descriptor::new("pkg", segments);
+    let module = ExtractedSymbol {
+        descriptor: Some(descriptor(vec![DescriptorSegment::new("m", SegmentKind::Module)])),
+        kind: SymbolKind::Module,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![py_occ("m.py", 0, 0, 0, OccurrenceRole::Definition)],
+    };
+    let variable = ExtractedSymbol {
+        descriptor: Some(descriptor(vec![
+            DescriptorSegment::new("m", SegmentKind::Module),
+            DescriptorSegment::new("bp", SegmentKind::Term),
+        ])),
+        kind: SymbolKind::Other,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![py_occ("m.py", 0, 0, 2, OccurrenceRole::Definition)],
+    };
+    let target_descriptor = descriptor(vec![
+        DescriptorSegment::new("t", SegmentKind::Module),
+        DescriptorSegment::new("Target", SegmentKind::Term),
+    ]);
+    let target = ExtractedSymbol {
+        descriptor: Some(target_descriptor.clone()),
+        kind: SymbolKind::Function,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![
+            py_occ("t.py", 0, 4, 10, OccurrenceRole::Definition),
+            py_occ("m.py", 0, 5, 11, OccurrenceRole::Reference),
+        ],
+    };
+    let mut index = py_synthetic_index(vec![module, variable, target]);
+    index.documents.push(SourceDocument {
+        path: "t.py".to_string(),
+        encoding: PositionEncoding::Utf8,
+    });
+    let store = ingest_into_new_store(
+        &index,
+        &[
+            ("m.py".to_string(), module_source.to_string()),
+            ("t.py".to_string(), target_source.to_string()),
+        ],
+    );
+
+    let target_id = silent_cartographer::identity::project_one(&ws(), &target_descriptor);
+    let id_of =
+        |segments: Vec<DescriptorSegment>| silent_cartographer::identity::project_one(&ws(), &descriptor(segments));
+    let variable_id = id_of(vec![
+        DescriptorSegment::new("m", SegmentKind::Module),
+        DescriptorSegment::new("bp", SegmentKind::Term),
+    ]);
+    let module_id = id_of(vec![DescriptorSegment::new("m", SegmentKind::Module)]);
+    assert_edge(&store, EdgeKind::Uses, &variable_id, &target_id);
+    assert_edge(&store, EdgeKind::Imports, &module_id, &target_id);
 }
 
 // _(A decorator keeps its scope's edge)_ — a decorated module-level function.

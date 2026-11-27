@@ -303,6 +303,66 @@ Serves: blast-radius-reaches-through-members
 - **WHEN** the attribution is recorded
 - **THEN** the occurrence is attributed to the struct
 
+### Requirement: Enclosure is persisted
+
+> Previously: no rule stated which type encloses the members of a Rust `impl` block.
+
+The system SHALL persist the enclosure relation between symbols such that, for any symbol, the construct that encloses it and the symbols it directly contains are retrievable.
+The members of a Rust `impl` block SHALL be enclosed by the type or trait that the block's self type names, generic arguments aside, when the indexer resolves that name to exactly one type or trait declared in the workspace.
+When the indexer resolves that name to anything else, the members SHALL be enclosed as though the `impl` block were absent.
+When the indexer records nothing at that name, the members SHALL be enclosed by the workspace type or trait of that name when exactly one exists, and otherwise as though the `impl` block were absent.
+A reference inside an `impl` block and outside every persisted member SHALL be attributed by the same rule.
+
+Serves: blast-radius-reaches-through-members
+
+#### Scenario: Enclosing construct retrievable
+
+- **GIVEN** a method declared inside a Rust type
+- **WHEN** the enclosure of the method is queried
+- **THEN** the enclosing type is returned
+
+#### Scenario: Direct children retrievable
+
+- **GIVEN** a Rust module containing several items
+- **WHEN** the module's direct contents are queried
+- **THEN** exactly the items it directly contains are returned
+
+#### Scenario: Types that share a name each enclose their own methods
+
+- **GIVEN** two Rust types with the same name in different modules, each with an `impl` block that declares a method
+- **WHEN** the index is built
+- **THEN** each method is enclosed by the type its own `impl` block names
+
+#### Scenario: A generic self type encloses its methods
+
+- **GIVEN** a Rust type with a lifetime parameter, an inherent `impl` of it, and an `impl` of a trait for it, each declaring a method
+- **WHEN** the index is built
+- **THEN** each method is enclosed by the type
+
+#### Scenario: An impl for a type outside the workspace is not matched by name
+
+- **GIVEN** a Rust `impl` whose self type the indexer resolves to a type outside the workspace, and a workspace type with the same name
+- **WHEN** the index is built
+- **THEN** the `impl`'s method is enclosed by its module and not by the workspace type
+
+#### Scenario: An unresolved self type with an ambiguous name encloses nothing
+
+- **GIVEN** a Rust `impl` at whose self type the indexer records nothing, and two workspace types with that name
+- **WHEN** the index is built
+- **THEN** the `impl`'s method is enclosed by neither type
+
+#### Scenario: An unresolved self type with one candidate is matched by name
+
+- **GIVEN** a Rust `impl` at whose self type the indexer records nothing, and one workspace type with that name
+- **WHEN** the index is built
+- **THEN** the `impl`'s method is enclosed by that type
+
+#### Scenario: A reference in an impl outside its methods attributes to the named type
+
+- **GIVEN** two Rust types with the same name, and a reference in the value of an associated constant of the second type's `impl`
+- **WHEN** the attribution is recorded
+- **THEN** the occurrence is attributed to the second type
+
 ### Requirement: Semantic corpus
 
 > Previously: the requirement explained why name-only symbols contribute nothing and why containment counts contributing symbols only; a field, an enum variant, and a scope-level variable contributed no passage because their persisted content was only their name, and no rule addressed them once they carried content.
@@ -515,15 +575,151 @@ Serves: a-declaration-reads-as-written
 
 #### Scenario: Shared fragments are found across attributed copies
 
-- **GIVEN** two indexed Rust functions longer than the guaranteed fragment length, identical except that one carries an attribute
+- **GIVEN** two indexed Rust functions that are not clones of each other and share a block of code longer than the guaranteed fragment length, where one statement inside the block carries an attribute in one function only
 - **WHEN** a shared-fragment answer is computed for one of them
-- **THEN** the other is reported as sharing a fragment of the guaranteed length or longer
+- **THEN** the other is reported as sharing a fragment, of the guaranteed length or longer, that holds the code on both sides of that statement
 
 #### Scenario: A macro-generated function contributes no evidence
 
 - **GIVEN** a macro-generated function whose span the backend supplied
 - **WHEN** the index is built
 - **THEN** the store holds no shared-fragment evidence for it
+
+### Requirement: Occurrences of duplicated descriptors are never arbitrarily attributed
+
+> Previously: no rule covered a Python reference that is read before the name of the definition around it is bound.
+
+When two or more distinct definitions share one resolved descriptor, they are duplicates, and the system SHALL NOT guess which duplicate a reference to them points to.
+This requirement covers references that an alignment rule accepts; a reference that no alignment rule accepts SHALL be attributed to no duplicate.
+Each duplicate SHALL keep its own definition location, and no duplicate SHALL be given another duplicate's location.
+A reference written with the package's name SHALL be attributed to the library's duplicate, in whatever file the reference appears.
+This covers a reference that is the package's name itself, and the last name in a path that starts with the package's name, such as `load` in `libbin::util::load()`.
+If the package's unit list is unavailable, or none of the duplicates belongs to the library, such a reference SHALL be recorded duplicate-ambiguous.
+Any other reference SHALL be attributed to a duplicate only in one of these cases:
+
+- the file that holds the reference belongs to the unit (for Rust, the library, a binary, a test, or an example) of exactly one duplicate;
+- the file belongs to the units of several duplicates, and, moving outward from the reference, the first declaration that holds any duplicate holds exactly one.
+
+Every other reference SHALL be recorded duplicate-ambiguous and attributed to no duplicate.
+In Python, a reference in the decorators of a duplicate, or in an assignment that is a duplicate, is read before that duplicate's name is bound.
+Such a reference SHALL NOT be attributed to that duplicate under any case above.
+It SHALL be attributed to the nearest duplicate defined before it in the same file when that duplicate is a statement of the same block as the duplicate that holds the reference, and SHALL otherwise be recorded duplicate-ambiguous.
+
+Serves: blast-radius-reaches-through-members
+
+#### Scenario: Two duplicates keep separate definition locations
+
+- **GIVEN** a library file `src/lib.rs` and a binary file `src/bin/tool.rs` that each define `fn load()` in one package
+- **WHEN** the workspace is built
+- **THEN** the library's `load` is defined at its line in `src/lib.rs`, the binary's `load` at its line in `src/bin/tool.rs`, and neither is given the other's location
+
+#### Scenario: A reference in one duplicate's unit is attributed to it
+
+- **GIVEN** a reference to duplicates, in a file that belongs to the unit of exactly one of them
+- **WHEN** the workspace is built
+- **THEN** the reference is attributed to that duplicate
+
+#### Scenario: A reference in one duplicate's unit is not attributed if no alignment rule accepts it
+
+- **GIVEN** a reference to duplicates, in a file that belongs to the unit of exactly one of them, and no alignment rule accepts the reference
+- **WHEN** the workspace is built
+- **THEN** the reference is not attributed to that duplicate
+
+#### Scenario: A reference by package name is attributed to the library
+
+- **GIVEN** a package whose library and binary each have a root module, whose unit list is available, and a reference that is the package's name
+- **WHEN** the workspace is built
+- **THEN** the reference is attributed to the library's root module, never to the root module of the unit that holds the reference
+
+#### Scenario: A path that starts with the package name is attributed to the library
+
+- **GIVEN** a Cargo package `libbin` with a library and a binary `tool`, which each declare `mod util { pub fn load() {} }`, and the binary's `main` calls `util::load()` and `libbin::util::load()`, and the package's unit list is available
+- **WHEN** the workspace is built
+- **THEN** the call `libbin::util::load()` is attributed to the library's `load`, the call `util::load()` is attributed to the binary's `load`, and the references of the library's `load` include the call at `libbin::util::load()`
+
+#### Scenario: A reference by package name with no unit list is ambiguous
+
+- **GIVEN** a package whose library and binary each have a root module, whose unit list is unavailable, and a reference that is the package's name
+- **WHEN** the workspace is built
+- **THEN** the reference is recorded duplicate-ambiguous, not attributed to the root module of the unit that holds the reference
+
+#### Scenario: A reference outside every duplicate's unit is ambiguous
+
+- **GIVEN** a reference to duplicates, in a file that belongs to the unit of none of them
+- **WHEN** the workspace is built
+- **THEN** the reference is recorded duplicate-ambiguous and attributed to no duplicate
+
+#### Scenario: A reference in a declaration that holds exactly one duplicate is attributed to it
+
+- **GIVEN** duplicates defined in one file, and a reference in that file where, moving outward from the reference, the first declaration that holds any duplicate holds exactly one
+- **WHEN** the workspace is built
+- **THEN** the reference is attributed to that duplicate
+
+#### Scenario: A reference in a declaration that holds several duplicates is ambiguous
+
+- **GIVEN** duplicates defined in one file, and a reference in that file where, moving outward from the reference, the first declaration that holds any duplicate holds more than one
+- **WHEN** the workspace is built
+- **THEN** the reference is recorded duplicate-ambiguous and attributed to no duplicate
+
+#### Scenario: A reference outside every declaration that holds a duplicate is ambiguous
+
+- **GIVEN** duplicates defined at the top level of one file, and a reference elsewhere in that file that no declaration holding a duplicate encloses
+- **WHEN** the workspace is built
+- **THEN** the reference is recorded duplicate-ambiguous and attributed to no duplicate
+
+#### Scenario: A reference in a declaration that holds one duplicate is not attributed if no alignment rule accepts it
+
+- **GIVEN** a reference inside a declaration that holds exactly one duplicate, and no alignment rule accepts the reference
+- **WHEN** the workspace is built
+- **THEN** the reference is not attributed to that duplicate
+
+#### Scenario: A descriptor with one definition has no ambiguous references
+
+- **GIVEN** a descriptor with exactly one definition
+- **WHEN** the workspace is built
+- **THEN** no reference to it is recorded duplicate-ambiguous
+
+#### Scenario: A setter's decorator is attributed to the getter
+
+- **GIVEN** a Python class with a property getter `debug` and, directly after it, a setter `debug` decorated `@debug.setter`, where the indexer does not say which `debug` the decorator names
+- **WHEN** the workspace is built
+- **THEN** the reference in the decorator is attributed to the getter
+
+#### Scenario: A decorator is attributed to the nearest earlier duplicate
+
+- **GIVEN** a Python class with a property getter, setter, and deleter of one name, in that order, where the indexer does not say which the deleter's decorator names
+- **WHEN** the workspace is built
+- **THEN** the reference in the deleter's decorator is attributed to the setter
+
+#### Scenario: A rebinding's value is attributed to the earlier binding
+
+- **GIVEN** `codes = []` followed in the same block by `codes = tuple(codes)`, at module level and at class level, where the indexer does not say which `codes` the value names
+- **WHEN** the workspace is built
+- **THEN** the reference in the value is attributed to the first `codes`
+
+#### Scenario: An earlier binding in another block is ambiguous
+
+- **GIVEN** a Python name bound inside an `if` body and rebound after it from its own value, and a name bound before a loop and rebound from its own value inside the loop
+- **WHEN** the workspace is built
+- **THEN** each reference in a rebinding's value is recorded duplicate-ambiguous and attributed to no duplicate
+
+#### Scenario: A reference read before the first binding is ambiguous
+
+- **GIVEN** duplicates in one Python file, and a reference in the decorators or value of the first of them
+- **WHEN** the workspace is built
+- **THEN** the reference is recorded duplicate-ambiguous and is not attributed to the duplicate that holds it
+
+#### Scenario: A file's only duplicate does not take a reference read before it is bound
+
+- **GIVEN** Python duplicates defined in two files, and a reference in the value of the one defined in the reference's file
+- **WHEN** the workspace is built
+- **THEN** the reference is recorded duplicate-ambiguous and is not attributed to that duplicate
+
+#### Scenario: A reference in a Rust attribute is attributed as any other reference
+
+- **GIVEN** two Rust items that are duplicates in one file, and a reference to them in an attribute of one
+- **WHEN** the workspace is built
+- **THEN** the reference is attributed by the cases that apply to every reference, and no rule excludes the attributed item
 
 ### Requirement: Join alignment accounting
 

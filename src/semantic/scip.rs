@@ -511,4 +511,20 @@ mod tests {
 
         assert_eq!(translated.symbols[0].occurrences[0].range, SourceRange::new(0, 3, 0, 4));
     }
+
+    #[test]
+    fn a_recognized_typed_position_wins_over_a_well_formed_legacy_position() {
+        let mut occ = scip_types::Occurrence::new();
+        occ.symbol = "scip-python python p 0 f().".to_string();
+        occ.range = vec![7, 1, 9];
+        let mut range = scip_types::SingleLineRange::new();
+        range.line = 2;
+        range.start_character = 4;
+        range.end_character = 6;
+        occ.set_single_line_range(range);
+
+        let translated = translate_index(&one_occurrence_index(occ), &test_provenance()).unwrap();
+
+        assert_eq!(translated.symbols[0].occurrences[0].range, SourceRange::new(2, 4, 2, 6));
+    }
 }
