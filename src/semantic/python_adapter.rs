@@ -326,6 +326,9 @@ pub fn canonicalize_scip_python_descriptors(index: &mut ExtractedIndex) {
         merged.push(symbol);
     }
     index.symbols = merged;
+    for occurrence in &mut index.unreadable_occurrences {
+        occurrence.descriptor.segments = canonical_segments(std::mem::take(&mut occurrence.descriptor.segments));
+    }
 }
 
 /// The canonical segments for one scip-python descriptor's segments.
@@ -651,7 +654,7 @@ impl SemanticEngine for PythonAdapter {
             ))
         })?;
         // Python has no units below the project, so the target inventory stays not-applicable.
-        let mut extracted = translate_index(&index, &self.provenance());
+        let mut extracted = translate_index(&index, &self.provenance())?;
         extracted.environment = Some(facts);
         Ok(finish_translation(extracted, self.indexer, project_root))
     }
@@ -892,6 +895,8 @@ mod tests {
             targets: Default::default(),
             environment: None,
             local_occurrence_ranges: Default::default(),
+            definition_enclosing_ranges: Default::default(),
+            unreadable_occurrences: Default::default(),
         }
     }
 

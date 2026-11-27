@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 use scip::symbol::parse_symbol;
 use scip::types as scip_types;
 
+use super::SemanticError;
 use super::model::{
     AnalyzerProvenance, ExtractedIndex, ExtractedOccurrence, ExtractedSymbol, OccurrenceRole, PositionEncoding,
-    SourceDocument, SourceRange, SymbolClass, SymbolKind,
+    SourceDocument, SourceRange, SymbolClass, SymbolKind, UnreadableOccurrence,
 };
 use crate::identity::{Descriptor, DescriptorSegment, SegmentKind};
 
@@ -78,14 +79,54 @@ pub fn parse_scip_symbol(symbol: &str) -> ParsedSymbol {
     }
 }
 
-/// Read a SCIP occurrence range (`[startLine, startChar, endChar]` or
+/// Read a legacy SCIP range (`[startLine, startChar, endChar]` or
 /// `[startLine, startChar, endLine, endChar]`) into a [`SourceRange`].
-pub(super) fn read_range(range: &[i32]) -> Option<SourceRange> {
+pub(super) fn read_legacy_range(range: &[i32]) -> Option<SourceRange> {
     match range {
         [sl, sc, ec] => Some(SourceRange::new(*sl as u32, *sc as u32, *sl as u32, *ec as u32)),
         [sl, sc, el, ec] => Some(SourceRange::new(*sl as u32, *sc as u32, *el as u32, *ec as u32)),
         _ => None,
     }
+}
+
+fn single_line(range: &scip_types::SingleLineRange) -> SourceRange {
+    let line = range.line as u32;
+    SourceRange::new(line, range.start_character as u32, line, range.end_character as u32)
+}
+
+fn multi_line(range: &scip_types::MultiLineRange) -> SourceRange {
+    SourceRange::new(
+        range.start_line as u32,
+        range.start_character as u32,
+        range.end_line as u32,
+        range.end_character as u32,
+    )
+}
+
+/// The position a typed occurrence range names, or `None` for an absent or unrecognized variant.
+pub(super) fn typed_range_position(typed: &Option<scip_types::occurrence::Typed_range>) -> Option<SourceRange> {
+    use scip_types::occurrence::Typed_range;
+    match typed {
+        Some(Typed_range::SingleLineRange(range)) => Some(single_line(range)),
+        Some(Typed_range::MultiLineRange(range)) => Some(multi_line(range)),
+        _ => None,
+    }
+}
+
+/// The position a typed enclosing range names, or `None` for an absent or unrecognized variant.
+fn typed_enclosing_position(typed: &Option<scip_types::occurrence::Typed_enclosing_range>) -> Option<SourceRange> {
+    use scip_types::occurrence::Typed_enclosing_range;
+    match typed {
+        Some(Typed_enclosing_range::SingleLineEnclosingRange(range)) => Some(single_line(range)),
+        Some(Typed_enclosing_range::MultiLineEnclosingRange(range)) => Some(multi_line(range)),
+        _ => None,
+    }
+}
+
+/// Read a position from its typed form when that is a recognized variant, else from its legacy
+/// slice when that is well formed, else `None`.
+fn read_position(typed: Option<SourceRange>, legacy: &[i32]) -> Option<SourceRange> {
+    typed.or_else(|| read_legacy_range(legacy))
 }
 
 /// The bit corresponding to SCIP's `SymbolRole::Definition` in an occurrence's `symbol_roles` bitset.
@@ -118,9 +159,20 @@ pub(super) fn symbol_kind_from(descriptor: &Descriptor) -> SymbolKind {
 /// appear as references (no definition) are classified external — a first-class reference target
 /// with no definition span. Occurrences with no usable symbol identity (local symbols and symbol
 /// strings that do not parse) have no global descriptor, so only their ranges are kept, per document.
-pub fn translate_index(index: &scip_types::Index, provenance: &AnalyzerProvenance) -> ExtractedIndex {
+///
+/// An occurrence of a global symbol with no readable position is recorded in
+/// `unreadable_occurrences`. An index with symbol occurrences none of which has a readable position
+/// is refused with [`SemanticError::UnreadablePositions`].
+pub fn translate_index(
+    index: &scip_types::Index,
+    provenance: &AnalyzerProvenance,
+) -> Result<ExtractedIndex, SemanticError> {
     let mut documents = Vec::new();
     let mut local_occurrence_ranges: BTreeMap<String, Vec<SourceRange>> = BTreeMap::new();
+    let mut definition_enclosing_ranges: BTreeMap<String, BTreeMap<SourceRange, SourceRange>> = BTreeMap::new();
+    let mut unreadable_occurrences = Vec::new();
+    let mut named_occurrences = 0usize;
+    let mut readable_occurrences = 0usize;
     // Accumulate occurrences per SCIP symbol string, preserving whether a definition was seen.
     struct Acc {
         descriptor: Option<Descriptor>,
@@ -145,10 +197,25 @@ pub fn translate_index(index: &scip_types::Index, provenance: &AnalyzerProvenanc
             if occ.symbol.is_empty() {
                 continue;
             }
-            let Some(range) = read_range(&occ.range) else {
+            named_occurrences += 1;
+            let parsed = parse_scip_symbol(&occ.symbol);
+            let is_definition = occ.symbol_roles & DEFINITION_ROLE_BIT != 0;
+            let role = if is_definition {
+                OccurrenceRole::Definition
+            } else {
+                OccurrenceRole::Reference
+            };
+            let Some(range) = read_position(typed_range_position(&occ.typed_range), &occ.range) else {
+                if let Some(descriptor) = parsed.descriptor {
+                    unreadable_occurrences.push(UnreadableOccurrence {
+                        document_path: doc.relative_path.clone(),
+                        descriptor,
+                        role,
+                    });
+                }
                 continue;
             };
-            let parsed = parse_scip_symbol(&occ.symbol);
+            readable_occurrences += 1;
             if parsed.descriptor.is_none() {
                 local_occurrence_ranges
                     .entry(doc.relative_path.clone())
@@ -156,12 +223,18 @@ pub fn translate_index(index: &scip_types::Index, provenance: &AnalyzerProvenanc
                     .push(range);
                 continue;
             }
-            let is_definition = occ.symbol_roles & DEFINITION_ROLE_BIT != 0;
-            let role = if is_definition {
-                OccurrenceRole::Definition
-            } else {
-                OccurrenceRole::Reference
-            };
+            if is_definition
+                && let Some(enclosing) = read_position(
+                    typed_enclosing_position(&occ.typed_enclosing_range),
+                    &occ.enclosing_range,
+                )
+            {
+                definition_enclosing_ranges
+                    .entry(doc.relative_path.clone())
+                    .or_default()
+                    .entry(range)
+                    .or_insert(enclosing);
+            }
             let entry = by_symbol.entry(occ.symbol.clone()).or_insert_with(|| Acc {
                 descriptor: parsed.descriptor.clone(),
                 occurrences: Vec::new(),
@@ -174,6 +247,13 @@ pub fn translate_index(index: &scip_types::Index, provenance: &AnalyzerProvenanc
                 role,
             });
         }
+    }
+
+    if named_occurrences > 0 && readable_occurrences == 0 {
+        return Err(SemanticError::UnreadablePositions {
+            analyzer_name: provenance.analyzer_name.clone(),
+            analyzer_version: provenance.analyzer_version.clone(),
+        });
     }
 
     let symbols = by_symbol
@@ -195,7 +275,7 @@ pub fn translate_index(index: &scip_types::Index, provenance: &AnalyzerProvenanc
         })
         .collect();
 
-    ExtractedIndex {
+    Ok(ExtractedIndex {
         provenance: provenance.clone(),
         documents,
         symbols,
@@ -203,7 +283,9 @@ pub fn translate_index(index: &scip_types::Index, provenance: &AnalyzerProvenanc
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges,
-    }
+        definition_enclosing_ranges,
+        unreadable_occurrences,
+    })
 }
 
 #[cfg(test)]
@@ -276,7 +358,7 @@ mod tests {
             analyzer_name: "rust-analyzer".to_string(),
             analyzer_version: "test".to_string(),
         };
-        let translated = translate_index(&index, &provenance);
+        let translated = translate_index(&index, &provenance).unwrap();
 
         let f = translated
             .symbols
@@ -326,7 +408,7 @@ mod tests {
             analyzer_name: "scip-python".to_string(),
             analyzer_version: "test".to_string(),
         };
-        let translated = translate_index(&index, &provenance);
+        let translated = translate_index(&index, &provenance).unwrap();
 
         let lines = LineIndex::new(source);
         assert_eq!(translated.symbols.len(), 1);
@@ -370,12 +452,63 @@ mod tests {
             analyzer_name: "scip-python".to_string(),
             analyzer_version: "test".to_string(),
         };
-        let translated = translate_index(&index, &provenance);
+        let translated = translate_index(&index, &provenance).unwrap();
 
         assert_eq!(
             translated.local_occurrence_ranges["m.py"],
             [SourceRange::new(0, 0, 0, 1), SourceRange::new(1, 0, 1, 1)]
         );
         assert_eq!(translated.symbols.len(), 1, "only the parsable symbol is persisted");
+    }
+
+    fn one_occurrence_index(occurrence: scip_types::Occurrence) -> scip_types::Index {
+        let mut doc = scip_types::Document::new();
+        doc.relative_path = "m.py".to_string();
+        doc.occurrences = vec![occurrence];
+        let mut index = scip_types::Index::new();
+        index.documents = vec![doc];
+        index
+    }
+
+    fn test_provenance() -> AnalyzerProvenance {
+        AnalyzerProvenance {
+            analyzer_name: "scip-python".to_string(),
+            analyzer_version: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_multi_line_typed_position_is_read() {
+        let mut occ = scip_types::Occurrence::new();
+        occ.symbol = "scip-python python p 0 f().".to_string();
+        let mut range = scip_types::MultiLineRange::new();
+        range.start_line = 2;
+        range.start_character = 4;
+        range.end_line = 5;
+        range.end_character = 1;
+        occ.set_multi_line_range(range);
+
+        let translated = translate_index(&one_occurrence_index(occ), &test_provenance()).unwrap();
+
+        assert_eq!(translated.symbols[0].occurrences[0].range, SourceRange::new(2, 4, 5, 1));
+    }
+
+    #[test]
+    fn an_unrecognized_typed_encoding_falls_back_to_the_legacy_encoding() {
+        use protobuf::Message;
+
+        let mut occ = scip_types::Occurrence::new();
+        occ.symbol = "scip-python python p 0 f().".to_string();
+        occ.range = vec![0, 3, 4];
+        // A typed variant this release does not know arrives as an unknown field.
+        occ.special_fields
+            .mut_unknown_fields()
+            .add_length_delimited(99, vec![8, 1]);
+        let bytes = one_occurrence_index(occ).write_to_bytes().unwrap();
+        let index = scip_types::Index::parse_from_bytes(&bytes).unwrap();
+
+        let translated = translate_index(&index, &test_provenance()).unwrap();
+
+        assert_eq!(translated.symbols[0].occurrences[0].range, SourceRange::new(0, 3, 0, 4));
     }
 }

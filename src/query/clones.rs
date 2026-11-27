@@ -12,7 +12,6 @@ use serde::Serialize;
 
 use crate::graph::backend_language;
 use crate::graph::clone::{SharedRun, comparable_tokens, contained_symbols, guaranteed_fragment_length, shared_runs};
-use crate::graph::corpus::row_contributes;
 use crate::graph::range::{ByteSpan, PositionIndex};
 use crate::graph::store::{GraphStore, SymbolRow};
 use crate::graph::syntax::{Language, SpelledToken, SyntaxTree};
@@ -122,8 +121,8 @@ impl<'s> IndexedTexts<'s> {
     }
 
     /// A symbol's comparable tokens, exactly as the build computed them for its fingerprints: the
-    /// same call over the same span of the same text, cutting the corpus-contributing symbols the
-    /// store holds within the span under the build's containment rule.
+    /// same call over the same span of the same text, cutting the symbols with a corpus passage
+    /// that the store holds within the span under the build's containment rule.
     fn tokens(&mut self, row: &SymbolRow) -> Result<Vec<SpelledToken>, QueryError> {
         let (Some(document), Some((start, end))) = (row.document_path.as_deref(), row.span) else {
             return Err(QueryError::MissingIndexedText(row.canonical_id.to_string()));
@@ -137,12 +136,7 @@ impl<'s> IndexedTexts<'s> {
                 .ok_or_else(|| QueryError::MissingIndexedText(document.to_string()))?;
             self.trees.insert(document.to_string(), tree);
         }
-        let within: Vec<SymbolRow> = self
-            .store
-            .symbols_overlapping_span(document, start, end)?
-            .into_iter()
-            .filter(row_contributes)
-            .collect();
+        let within = self.store.corpus_symbols_overlapping_span(document, start, end)?;
         let candidates = within
             .iter()
             .filter_map(|other| Some((&other.canonical_id, other.span?)));
@@ -303,7 +297,7 @@ impl QueryEngine<'_> {
                     kind: CloneKind::WholeSymbol,
                     certainty,
                     symbol: symbol_view(&row),
-                    location: location_of(&row),
+                    location: location_of(self.store, &row)?,
                     fragment: None,
                 })
             })
@@ -401,6 +395,7 @@ impl QueryEngine<'_> {
                 span_start: span.start,
                 span_end: span.end,
                 line_column: index.span(span.start, span.end).into(),
+                name: None,
             }
         };
         let subject_document = subject
@@ -414,7 +409,7 @@ impl QueryEngine<'_> {
                     .document_path
                     .as_deref()
                     .expect("a re-spelled symbol has a document");
-                CloneItem {
+                Ok(CloneItem {
                     kind: CloneKind::Fragment,
                     certainty: if run.exact {
                         CloneCertainty::ExactClone
@@ -427,10 +422,10 @@ impl QueryEngine<'_> {
                         other_run: locate(other_document, other_span),
                     }),
                     symbol: symbol_view(&row),
-                    location: location_of(&row),
-                }
+                    location: location_of(self.store, &row)?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, QueryError>>()?;
         Ok((items, not_compared))
     }
 
@@ -458,7 +453,7 @@ impl QueryEngine<'_> {
                 .ok_or_else(|| QueryError::MissingSymbol(id.clone()))?;
             members.push(CloneMember {
                 symbol: symbol_view(&row),
-                location: location_of(&row),
+                location: location_of(self.store, &row)?,
                 exact_set,
             });
         }

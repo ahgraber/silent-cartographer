@@ -18,7 +18,7 @@ use crate::identity::CanonicalId;
 use crate::semantic::model::{AnalyzerProvenance, EnvironmentFacts};
 
 use output::{
-    Answer, ContentLines, EmptyScope, Location, OverridePart, OverrideRelations, Provenance, SymbolView,
+    Answer, ContentLines, EmptyScope, Location, NameLocation, OverridePart, OverrideRelations, Provenance, SymbolView,
     UNCONFIRMED_CANDIDATES_MAX, UnconfirmedUse, UnconfirmedUses, UnresolvedCallView, UnresolvedCalls,
 };
 use resolve::{Resolution, SourcePosition, resolve, resolve_position};
@@ -250,7 +250,7 @@ impl<'a> QueryEngine<'a> {
         let (provenance, freshness) = self.provenance_and_freshness()?;
         match self.resolve(reference)? {
             Resolution::Unique(row) => {
-                let payload = self.detail_of(&row, detail, max_lines, from);
+                let payload = self.detail_of(&row, detail, max_lines, from)?;
                 Ok(Answer::found(vec![payload], provenance, freshness))
             }
             Resolution::Ambiguous(rows) => {
@@ -275,7 +275,7 @@ impl<'a> QueryEngine<'a> {
         let (provenance, freshness) = self.provenance_and_freshness()?;
         match resolve_position(self.store, document, position)? {
             Resolution::Unique(row) => {
-                let payload = self.detail_of(&row, detail, max_lines, from);
+                let payload = self.detail_of(&row, detail, max_lines, from)?;
                 Ok(Answer::found(vec![payload], provenance, freshness))
             }
             Resolution::Ambiguous(rows) => {
@@ -315,27 +315,39 @@ impl<'a> QueryEngine<'a> {
                 .contains(&subject.canonical_id)?
                 .into_iter()
                 .filter_map(|id| self.store.symbol(&id).ok().flatten())
-                .map(|row| {
+                .map(|row| -> Result<TraceItem, QueryError> {
                     let CappedContent {
                         content,
                         content_truncated,
                     } = projected_content(&row, detail, max_lines);
-                    TraceItem::symbol(symbol_view(&row), location_of(&row), content, content_truncated)
+                    let location = location_of(self.store, &row)?;
+                    Ok(TraceItem::symbol(
+                        symbol_view(&row),
+                        location,
+                        content,
+                        content_truncated,
+                    ))
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
             TraceRelation::Containers => self
                 .store
                 .containers(&subject.canonical_id)?
                 .into_iter()
                 .filter_map(|id| self.store.symbol(&id).ok().flatten())
-                .map(|row| {
+                .map(|row| -> Result<TraceItem, QueryError> {
                     let CappedContent {
                         content,
                         content_truncated,
                     } = projected_content(&row, detail, max_lines);
-                    TraceItem::symbol(symbol_view(&row), location_of(&row), content, content_truncated)
+                    let location = location_of(self.store, &row)?;
+                    Ok(TraceItem::symbol(
+                        symbol_view(&row),
+                        location,
+                        content,
+                        content_truncated,
+                    ))
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
             TraceRelation::References => {
                 let occs = self.store.references_of(&subject.canonical_id)?;
                 let mut items = Vec::with_capacity(occs.len());
@@ -378,26 +390,38 @@ impl<'a> QueryEngine<'a> {
                 .edge_sources(EdgeKind::Imports, &subject.canonical_id)?
                 .into_iter()
                 .filter_map(|id| self.store.symbol(&id).ok().flatten())
-                .map(|row| {
+                .map(|row| -> Result<TraceItem, QueryError> {
                     let CappedContent {
                         content,
                         content_truncated,
                     } = projected_content(&row, detail, max_lines);
-                    TraceItem::symbol(symbol_view(&row), location_of(&row), content, content_truncated)
+                    let location = location_of(self.store, &row)?;
+                    Ok(TraceItem::symbol(
+                        symbol_view(&row),
+                        location,
+                        content,
+                        content_truncated,
+                    ))
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
             TraceRelation::Implementers | TraceRelation::Implements => self
                 .hierarchy_relatives(&subject.canonical_id, relation == TraceRelation::Implements)?
                 .into_iter()
                 .filter_map(|id| self.store.symbol(&id).ok().flatten())
-                .map(|row| {
+                .map(|row| -> Result<TraceItem, QueryError> {
                     let CappedContent {
                         content,
                         content_truncated,
                     } = projected_content(&row, detail, max_lines);
-                    TraceItem::symbol(symbol_view(&row), location_of(&row), content, content_truncated)
+                    let location = location_of(self.store, &row)?;
+                    Ok(TraceItem::symbol(
+                        symbol_view(&row),
+                        location,
+                        content,
+                        content_truncated,
+                    ))
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
         };
 
         let answer = if items.is_empty() {
@@ -529,11 +553,13 @@ impl<'a> QueryEngine<'a> {
         }
         let items = rows
             .iter()
-            .map(|row| FindItem {
-                symbol: symbol_view(row),
-                location: location_of(row),
+            .map(|row| {
+                Ok(FindItem {
+                    symbol: symbol_view(row),
+                    location: location_of(self.store, row)?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, QueryError>>()?;
         Ok(Answer::found(items, provenance, freshness))
     }
 
@@ -541,12 +567,18 @@ impl<'a> QueryEngine<'a> {
     /// `[from, from + max_lines)` (1-based). Every content-bearing detail passes through the single
     /// [`window_content`] cap point; a `location` detail carries no content, so the window is
     /// irrelevant to it.
-    fn detail_of(&self, row: &SymbolRow, detail: Detail, max_lines: Option<usize>, from: usize) -> SymbolDetail {
+    fn detail_of(
+        &self,
+        row: &SymbolRow,
+        detail: Detail,
+        max_lines: Option<usize>,
+        from: usize,
+    ) -> Result<SymbolDetail, QueryError> {
         let view = symbol_view(row);
         let (payload, content_lines, content_truncated) = match detail {
             Detail::Location => (
                 DetailPayload::Location {
-                    location: location_of(row),
+                    location: location_of(self.store, row)?,
                 },
                 None,
                 false,
@@ -576,12 +608,12 @@ impl<'a> QueryEngine<'a> {
                 (DetailPayload::Body { body }, content_lines, content_truncated)
             }
         };
-        SymbolDetail {
+        Ok(SymbolDetail {
             symbol: view,
             payload,
             content_lines,
             content_truncated,
-        }
+        })
     }
 
     /// The `test_rule` of the declaration a reference site is attributed to: its enclosing
@@ -617,6 +649,7 @@ impl<'a> QueryEngine<'a> {
                     span_start: call.span.0,
                     span_end: call.span.1,
                     line_column: call.line_column.into(),
+                    name: None,
                 },
                 enclosing: call.enclosing_id,
             })
@@ -747,7 +780,7 @@ impl<'a> QueryEngine<'a> {
                     symbol: symbol_view(&row),
                     kind: r.kind,
                     distance: r.depth,
-                    location: location_of(&row),
+                    location: location_of(self.store, &row)?,
                 });
             } else {
                 beyond_exists = true;
@@ -894,6 +927,7 @@ impl TraceItem {
                 span_start: occ.span.0,
                 span_end: occ.span.1,
                 line_column: occ.line_column.into(),
+                name: None,
             },
             enclosing: occ.enclosing_id,
             test_rule,
@@ -1009,6 +1043,7 @@ fn unconfirmed_use(row: UnconfirmedUseRow) -> UnconfirmedUse {
         span_start,
         span_end,
         line_column: discrepancy.line_column.into(),
+        name: None,
     });
     if discrepancy.outcome == "duplicate_ambiguous" {
         let total = candidates.len();
@@ -1040,17 +1075,28 @@ fn unconfirmed_use(row: UnconfirmedUseRow) -> UnconfirmedUse {
     }
 }
 
-/// The definition location of a symbol, if it has a definition span.
-fn location_of(row: &SymbolRow) -> Option<Location> {
-    match (&row.document_path, row.span) {
-        (Some(doc), Some((start, end))) => Some(Location {
-            document_path: doc.clone(),
-            span_start: start,
-            span_end: end,
-            line_column: row.line_column.into(),
+/// The definition location of a symbol, if it has a definition span: the span, and the position of
+/// the symbol's name read from its stored definition occurrence. A document's own module, which has
+/// a span and no header end, carries no name position.
+fn location_of(store: &GraphStore, row: &SymbolRow) -> Result<Option<Location>, QueryError> {
+    let (Some(doc), Some((start, end))) = (&row.document_path, row.span) else {
+        return Ok(None);
+    };
+    let name = match row.header_end {
+        Some(_) => store.name_position_of(row)?.map(|name| NameLocation {
+            span_start: name.span.0,
+            span_end: name.span.1,
+            line_column: name.line_column.into(),
         }),
-        _ => None,
-    }
+        None => None,
+    };
+    Ok(Some(Location {
+        document_path: doc.clone(),
+        span_start: start,
+        span_end: end,
+        line_column: row.line_column.into(),
+        name,
+    }))
 }
 
 /// The content a `trace`/`dependents` row projects at `detail`, capped to its first `max_lines`

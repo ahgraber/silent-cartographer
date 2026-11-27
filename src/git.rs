@@ -380,6 +380,18 @@ impl GitRepo {
         Ok(String::from_utf8(capture.stdout).ok())
     }
 
+    /// The content of the workspace-relative `path` in the git index (`git show :<prefix><path>`), with
+    /// the same absent and non-UTF-8 handling as [`GitRepo::show`].
+    pub fn show_staged(&self, path: &str) -> Result<Option<String>, GitError> {
+        self.show("", path)
+    }
+
+    /// The content of the workspace-relative `path` in the working tree, or `None` when the file is
+    /// absent, unreadable, or not valid UTF-8.
+    pub fn read_working_file(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(path)).ok()
+    }
+
     /// Every tracked path under the invocation directory (`git ls-files -z`, split on NUL, empties
     /// dropped). Paths are relative to the invocation directory, so they share the workspace-relative
     /// vocabulary of the index and of the diff — the caller subtracts this set from the discovered

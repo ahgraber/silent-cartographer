@@ -226,6 +226,8 @@ fn build_n_discrepancy_groups_in(language: Language, n: usize) -> (tempfile::Tem
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("index.db");
@@ -738,7 +740,13 @@ fn status_reports_per_rule_acceptance_buckets() {
     );
 
     // The refusal counts sit alongside the acceptance buckets.
-    for refusal in ["text_mismatch", "semantic_only", "duplicate_ambiguous", "syntax_only"] {
+    for refusal in [
+        "text_mismatch",
+        "semantic_only",
+        "duplicate_ambiguous",
+        "unreadable_position",
+        "syntax_only",
+    ] {
         assert!(alignment[refusal].is_u64(), "{refusal} reported alongside: {report}");
     }
 }
@@ -752,7 +760,7 @@ fn accounting_line_renders_every_bucket() {
     // Every bucket non-zero and distinct, in rule order. The array length is the rule count, so
     // this literal stops compiling when the vocabulary grows — which is what keeps "every bucket"
     // meaning every bucket.
-    let accounting = JoinAccounting::with_counts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 13, 14, 15, 16);
+    let accounting = JoinAccounting::with_counts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 13, 14, 15, 17, 16);
     let line = build_accounting_line(&accounting);
 
     // The rendered line in full. Pinned because `build` prints it to a human on every invocation:
@@ -761,7 +769,7 @@ fn accounting_line_renders_every_bucket() {
         line,
         "built: aligned=78 (exact=1 crate_root=2 operator_desugar=3 module_span=4 self_keyword=5 \
          module_name=6 self_name=7 module_marker=8 import_alias=9 range_literal=10 use_list_self=11 \
-         super_keyword=12) text_mismatch=13 semantic_only=14 duplicate_ambiguous=15 syntax_only=16"
+         super_keyword=12) text_mismatch=13 semantic_only=14 duplicate_ambiguous=15 unreadable_position=17 syntax_only=16"
     );
 
     let aligned_total: u64 = line
@@ -793,6 +801,7 @@ fn accounting_line_renders_every_bucket() {
         ("text_mismatch", accounting.text_mismatch),
         ("semantic_only", accounting.semantic_only),
         ("duplicate_ambiguous", accounting.duplicate_ambiguous),
+        ("unreadable_position", accounting.unreadable_position),
         ("syntax_only", accounting.syntax_only),
     ] {
         assert!(
@@ -811,7 +820,7 @@ fn build_json_projection_carries_every_bucket() {
     // Every bucket non-zero and distinct, in rule order. The array length is the rule count, so
     // this literal stops compiling when the vocabulary grows — which is what keeps "every bucket"
     // meaning every bucket.
-    let accounting = JoinAccounting::with_counts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 13, 14, 15, 16);
+    let accounting = JoinAccounting::with_counts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 13, 14, 15, 17, 16);
     let json = build_accounting_json(&accounting);
 
     let aligned = json["aligned"]
@@ -844,6 +853,7 @@ fn build_json_projection_carries_every_bucket() {
         ("text_mismatch", accounting.text_mismatch),
         ("semantic_only", accounting.semantic_only),
         ("duplicate_ambiguous", accounting.duplicate_ambiguous),
+        ("unreadable_position", accounting.unreadable_position),
         ("syntax_only", accounting.syntax_only),
     ] {
         assert_eq!(
@@ -926,6 +936,8 @@ fn duplicated_group_index() -> ExtractedIndex {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -1028,6 +1040,8 @@ fn descriptors_differing_only_in_segment_kind_are_separate_duplicated_groups() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let sources: Vec<(String, String)> = definitions
         .iter()
@@ -2090,6 +2104,8 @@ fn a_changed_declared_environment_rebuilds() {
         targets: Default::default(),
         environment: Some(environment_facts(&canonical_venv).unwrap()),
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let db = dir.path().join("index.db");
     let collected = collect_python_sources(dir.path()).unwrap();
@@ -4047,6 +4063,7 @@ fn a_non_forced_builds_json_carries_neither_new_key() {
             "syntax_only",
             "text_mismatch",
             "undetermined_units",
+            "unreadable_position",
         ]
         .into()
     );
@@ -4166,4 +4183,111 @@ fn a_refused_forced_build_removes_no_leftover() {
     .expect_err("the answer is no");
     assert_eq!(classify(&err), ExitCode::Usage);
     assert!(leftover.exists(), "the leftover is kept");
+}
+
+/// The workspace's indexer, replaced by a stub that writes `index` in place of an empty index, then
+/// `build --force --yes` run over it.
+fn rebuild_over_emitted_index(workspace: &StatusWorkspace, index: &scip::types::Index) -> std::process::Output {
+    let emitted = workspace.dir.path().join("emitted.scip");
+    std::fs::write(&emitted, protobuf::Message::write_to_bytes(index).unwrap()).unwrap();
+    let tool = match workspace.language {
+        Language::Rust => "rust-analyzer",
+        Language::Python => "scip-python",
+    };
+    support::write_index_emitting_stub(&workspace.dir.path().join(".stub-bin"), tool, "1.85.0", &emitted);
+    workspace.run(&["build", "--language", workspace.language_flag(), "--force", "--yes"])
+}
+
+/// An index over the workspace's source file `a` whose occurrences are the definition of `a_one`
+/// with its position (when `readable`) and a reference to it with none.
+fn index_over_a(workspace: &StatusWorkspace, readable: bool) -> scip::types::Index {
+    let (symbol, range) = match workspace.language {
+        Language::Rust => ("rust-analyzer cargo status-fixture 0.1.0 a_one().", vec![0, 7, 12]),
+        Language::Python => ("scip-python python p 0 a_one().", vec![0, 4, 9]),
+    };
+    let mut definition = scip::types::Occurrence::new();
+    definition.symbol = symbol.to_string();
+    definition.symbol_roles = scip::types::SymbolRole::Definition as i32;
+    if readable {
+        definition.range = range;
+    }
+    let mut reference = scip::types::Occurrence::new();
+    reference.symbol = symbol.to_string();
+    let mut document = scip::types::Document::new();
+    document.relative_path = workspace.file("a");
+    document.occurrences = vec![definition, reference];
+    let mut index = scip::types::Index::new();
+    index.documents = vec![document];
+    index
+}
+
+// _(Position encodings)_ — an index none of whose occurrences carries a readable position is
+// refused naming the analyzer and its version, and the refusal exits with the general failure code.
+#[test]
+fn an_index_with_no_readable_position_is_refused_with_the_general_failure_code() {
+    for language in support::LANGUAGES {
+        let workspace = StatusWorkspace::build(language);
+        let out = rebuild_over_emitted_index(&workspace, &index_over_a(&workspace, false));
+
+        assert_eq!(out.status.code(), Some(ExitCode::General.code()), "{language:?}");
+        let message = String::from_utf8_lossy(&out.stderr);
+        let analyzer = match language {
+            Language::Rust => "rust-analyzer",
+            Language::Python => "scip-python",
+        };
+        assert!(
+            message.contains(&format!("{analyzer} 1.85.0 wrote an index"))
+                && message.contains("cannot read")
+                && message.contains("no index was built"),
+            "{language:?}: {message}"
+        );
+    }
+}
+
+// _(Position encodings)_ — a build refused for its positions leaves the existing store byte-identical.
+#[test]
+fn a_build_refused_for_unreadable_positions_leaves_the_existing_store_unchanged() {
+    for language in support::LANGUAGES {
+        let workspace = StatusWorkspace::build(language);
+        let db = workspace.dir.path().join("index.db");
+        let before = std::fs::read(&db).unwrap();
+
+        let out = rebuild_over_emitted_index(&workspace, &index_over_a(&workspace, false));
+
+        assert!(!out.status.success(), "{language:?}");
+        assert_eq!(std::fs::read(&db).unwrap(), before, "{language:?}");
+    }
+}
+
+// _(Position encodings)_ — an index in which only some occurrences are unreadable still builds.
+#[test]
+fn an_index_with_some_unreadable_occurrences_still_builds() {
+    for language in support::LANGUAGES {
+        let workspace = StatusWorkspace::build(language);
+        let out = rebuild_over_emitted_index(&workspace, &index_over_a(&workspace, true));
+
+        assert!(
+            out.status.success(),
+            "{language:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+// _(Position encodings)_ — an index with no occurrences has no position encoding to refuse.
+#[test]
+fn an_index_with_no_occurrences_is_not_refused_for_its_encoding() {
+    for language in support::LANGUAGES {
+        let workspace = StatusWorkspace::build(language);
+        let mut index = index_over_a(&workspace, true);
+        index.documents[0].occurrences.clear();
+
+        let out = rebuild_over_emitted_index(&workspace, &index);
+
+        assert!(
+            out.status.success(),
+            "{language:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

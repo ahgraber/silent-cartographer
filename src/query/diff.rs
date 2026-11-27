@@ -46,6 +46,9 @@ pub struct FileChange {
     pub post_path: Option<String>,
     /// The pre-change line ranges the change touched, in patch order.
     pub pre_ranges: Vec<LineRange>,
+    /// Each hunk's post-change line range, in patch order: entry `i` is the post-change side of
+    /// `pre_ranges[i]`. `count == 0` marks a hunk that only removes lines.
+    pub post_ranges: Vec<LineRange>,
 }
 
 /// Parse a unified patch — as produced with `--no-prefix --unified=0` — into per-file pre-change
@@ -63,7 +66,8 @@ pub struct FileChange {
 /// - `rename from <path>` / `rename to <path>` also supply the two paths — they are the only source
 ///   for a pure rename, whose section carries no `---`/`+++` lines and no hunks at all. They never
 ///   overwrite a path a `---`/`+++` line already established.
-/// - `@@ -<start>[,<count>] +… @@` yields one [`LineRange`]; an omitted `,<count>` means `1`.
+/// - `@@ -<start>[,<count>] +<start>[,<count>] @@` yields one pre-change and one post-change
+///   [`LineRange`]; an omitted `,<count>` means `1`.
 /// - A section that establishes no path at all — a binary-file difference, a mode-only change — is
 ///   dropped entirely: it contributes no pre-change range, and degrading to "no seed from this
 ///   section" is the intended behavior, never an error.
@@ -147,6 +151,7 @@ struct Section {
     pre_path: Option<String>,
     post_path: Option<String>,
     ranges: Vec<LineRange>,
+    post_ranges: Vec<LineRange>,
     /// Whether the first `@@` hunk header has been seen — header lines are recognized only before it.
     in_hunks: bool,
 }
@@ -154,9 +159,10 @@ struct Section {
 impl Section {
     /// Feed one patch line (already stripped of its trailing newline) into this section.
     fn consume(&mut self, line: &str) {
-        if let Some(range) = parse_hunk_header(line) {
+        if let Some((pre, post)) = parse_hunk_header(line) {
             self.in_hunks = true;
-            self.ranges.push(range);
+            self.ranges.push(pre);
+            self.post_ranges.push(post);
             return;
         }
         if self.in_hunks {
@@ -198,26 +204,29 @@ impl Section {
             pre_path: self.pre_path,
             post_path: self.post_path,
             pre_ranges: self.ranges,
+            post_ranges: self.post_ranges,
         })
     }
 }
 
-/// Parse a `@@ -<start>[,<count>] +… @@` hunk header line into its pre-change [`LineRange`], or `None`
-/// when `line` is not a hunk header.
-fn parse_hunk_header(line: &str) -> Option<LineRange> {
-    let rest = line.strip_prefix("@@ -")?;
-    let minus_end = rest.find(' ')?;
-    let minus = &rest[..minus_end];
-    let (start_str, count_str) = match minus.split_once(',') {
-        Some((start, count)) => (start, Some(count)),
-        None => (minus, None),
+/// Parse a `@@ -<start>[,<count>] +<start>[,<count>] @@` hunk header line into its pre-change and
+/// post-change [`LineRange`]s, or `None` when `line` is not a hunk header.
+fn parse_hunk_header(line: &str) -> Option<(LineRange, LineRange)> {
+    let (pre, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let post = rest.split(' ').next()?;
+    Some((parse_line_range(pre)?, parse_line_range(post)?))
+}
+
+/// Parse `<start>[,<count>]`; an omitted count means `1`.
+fn parse_line_range(text: &str) -> Option<LineRange> {
+    let (start, count) = match text.split_once(',') {
+        Some((start, count)) => (start, count.parse().ok()?),
+        None => (text, 1),
     };
-    let start: u32 = start_str.parse().ok()?;
-    let count: u32 = match count_str {
-        Some(count) => count.parse().ok()?,
-        None => 1,
-    };
-    Some(LineRange { start, count })
+    Some(LineRange {
+        start: start.parse().ok()?,
+        count,
+    })
 }
 
 /// Parse the path text following a `---`/`+++ `/`rename from `/`rename to ` prefix. `/dev/null` yields
@@ -501,6 +510,41 @@ rename to new_name.rs
         );
     }
 
+    // Each hunk's post-change range sits beside its pre-change range, in patch order, with an
+    // omitted count meaning 1 and a removal-only hunk carrying count 0.
+    #[test]
+    fn each_hunk_keeps_its_post_change_range() {
+        let patch = r#"diff --git file.rs file.rs
+--- file.rs
++++ file.rs
+@@ -5 +5,2 @@
+-old
++new
++new2
+@@ -12,0 +14,3 @@
++added1
++added2
++added3
+@@ -20,2 +23,0 @@
+-gone1
+-gone2
+@@ -30 +31 @@
+-before
++after
+"#;
+        let changes = parse_patch(patch);
+        assert_eq!(changes[0].pre_ranges.len(), 4);
+        assert_eq!(
+            changes[0].post_ranges,
+            vec![
+                LineRange { start: 5, count: 2 },
+                LineRange { start: 14, count: 3 },
+                LineRange { start: 23, count: 0 },
+                LineRange { start: 31, count: 1 },
+            ]
+        );
+    }
+
     // A removed line whose own text begins with `-- ` renders (with `--unified=0`) as a line starting
     // `--- `, which must not be mistaken for the file's `---` header — header recognition stops at the
     // section's first `@@` line, so the file paths survive intact.
@@ -591,18 +635,21 @@ rename to new_name.rs
             pre_path: Some("old/net.rs".to_string()),
             post_path: Some("new/net.rs".to_string()),
             pre_ranges: vec![],
+            post_ranges: vec![],
         };
         let unrelated = FileChange {
             kind: ChangeKind::Modified,
             pre_path: Some("other/thing.rs".to_string()),
             post_path: Some("other/thing.rs".to_string()),
             pre_ranges: vec![],
+            post_ranges: vec![],
         };
         let sibling = FileChange {
             kind: ChangeKind::Modified,
             pre_path: Some("src/network.rs".to_string()),
             post_path: Some("src/network.rs".to_string()),
             pre_ranges: vec![],
+            post_ranges: vec![],
         };
         let changes = vec![renamed.clone(), unrelated, sibling.clone()];
 

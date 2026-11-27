@@ -277,6 +277,24 @@ pub struct ExtractedIndex {
     /// joined or persisted.
     #[serde(default)]
     pub local_occurrence_ranges: BTreeMap<String, Vec<SourceRange>>,
+    /// Per document path, the enclosing range the backend supplied for a definition occurrence of a
+    /// global symbol, keyed by that occurrence's own range.
+    #[serde(default)]
+    pub definition_enclosing_ranges: BTreeMap<String, BTreeMap<SourceRange, SourceRange>>,
+    /// Occurrences of global symbols whose position the reader could not decode.
+    #[serde(default)]
+    pub unreadable_occurrences: Vec<UnreadableOccurrence>,
+}
+
+/// An occurrence of a global symbol that carries no readable position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadableOccurrence {
+    /// The document the occurrence appears in.
+    pub document_path: String,
+    /// The descriptor of the symbol the occurrence names.
+    pub descriptor: Descriptor,
+    /// The role the occurrence plays.
+    pub role: OccurrenceRole,
 }
 
 impl ExtractedIndex {
@@ -356,6 +374,8 @@ pub fn normalize(index: ExtractedIndex) -> ExtractedIndex {
         targets: index.targets,
         environment: index.environment,
         local_occurrence_ranges: index.local_occurrence_ranges,
+        definition_enclosing_ranges: index.definition_enclosing_ranges,
+        unreadable_occurrences: index.unreadable_occurrences,
     }
 }
 
@@ -417,6 +437,8 @@ mod tests {
             targets: Default::default(),
             environment: None,
             local_occurrence_ranges: Default::default(),
+            definition_enclosing_ranges: Default::default(),
+            unreadable_occurrences: Default::default(),
         }
     }
 

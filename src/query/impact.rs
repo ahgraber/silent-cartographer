@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::git::SeedMode;
-use crate::graph::range::PositionIndex;
+use crate::graph::range::{ByteSpan, PositionIndex};
 use crate::graph::store::{DEPENDENTS_HORIZON, SymbolRow};
+use crate::graph::syntax::{Language, MemberKind, SyntaxDeclaration, SyntaxTree};
 use crate::identity::CanonicalId;
 
-use super::diff::{FileChange, LineIndex};
+use super::diff::{FileChange, LineIndex, LineRange};
 use super::output::{Answer, LineColumns, Location, SymbolView};
 use super::{DependentsReport, OrderMode, QueryEngine, QueryError};
 
@@ -157,6 +158,11 @@ pub struct ImpactRequest<'a> {
     /// The pre-change content of each touched file, keyed by its pre-change path — the text the
     /// pre-change byte offsets index into.
     pub pre_contents: &'a BTreeMap<String, String>,
+    /// The post-change content of each touched file with an insertion-only range, keyed by its
+    /// post-change path. A file that could not be read has no entry.
+    pub post_contents: &'a BTreeMap<String, String>,
+    /// The language the post-change content is parsed as.
+    pub language: Language,
     /// The content hash of the workspace's discovered sources with this change reverted: the
     /// change's pre-change side as `build` would have seen it.
     pub pre_change_hash: &'a str,
@@ -204,11 +210,13 @@ impl QueryEngine<'_> {
 
         let seed_views: Vec<SeedView> = seeds
             .values()
-            .map(|row| SeedView {
-                symbol: super::symbol_view(row),
-                location: super::location_of(row),
+            .map(|row| {
+                Ok(SeedView {
+                    symbol: super::symbol_view(row),
+                    location: super::location_of(self.store, row)?,
+                })
             })
-            .collect();
+            .collect::<Result<_, QueryError>>()?;
 
         let dependents = self.union_dependents(seeds.keys(), request.depth, request.order)?;
 
@@ -242,11 +250,13 @@ impl QueryEngine<'_> {
     }
 
     /// Resolve every changed pre-change region in `request` to the seed declarations it touched,
-    /// applying the seed rule (overlap, minimality under containment, whole-file-span exclusion) to
-    /// each region and deduplicating survivors by canonical identity across hunks and files.
+    /// applying the seed rule ([`removal_seeds`] for a range that removes or replaces lines,
+    /// [`insertion_seeds`] for one that only inserts) to each region and deduplicating
+    /// survivors by canonical identity across hunks and files.
     ///
-    /// A region in a document the index does not hold, or a file whose pre-change content the
-    /// boundary could not read, is disclosed as an [`UnmappableRegion`] rather than silently dropped.
+    /// A region in a document the index does not hold, an insertion whose post-change content cannot
+    /// be resolved, or a file whose pre-change content the boundary could not read, is disclosed as
+    /// an [`UnmappableRegion`] rather than silently dropped.
     fn resolve_seeds(
         &self,
         request: &ImpactRequest<'_>,
@@ -276,10 +286,34 @@ impl QueryEngine<'_> {
             // One `LineIndex` per file, reused across every hunk it carries.
             let line_index = LineIndex::new(pre_text);
             let positions = PositionIndex::new(pre_text);
+            // Parsed at most once per file, and only when a seed field or variant needs its attributes.
+            let mut rust_tree: Option<Option<SyntaxTree>> = None;
+            // Parsed at most once per file, and only when the file has an insertion.
+            let mut post_change: Option<Option<PostChange>> = None;
 
-            for range in &change.pre_ranges {
+            for (index, range) in change.pre_ranges.iter().enumerate() {
                 let (start, end) = line_index.byte_range(*range);
-                if !holds {
+                // A range resolving to no symbol in a document the index does hold is a benign
+                // no-declaration region — contributes nothing, and is not unmappable.
+                let selected = if !holds {
+                    None
+                } else if range.count == 0 {
+                    let post = post_change
+                        .get_or_insert_with(|| PostChange::parse(request, change, &line_index))
+                        .as_ref();
+                    self.resolve_insertion(pre_path, pre_text, post, change.post_ranges.get(index))?
+                } else {
+                    let overlapping = self.store.symbols_overlapping_span(pre_path, start, end)?;
+                    Some(removal_seeds(overlapping, (start, end), &mut |row| {
+                        let tree = rust_tree.get_or_insert_with(|| SyntaxTree::parse(pre_text, Language::Rust));
+                        let (span_start, span_end) = row.span?;
+                        tree.as_ref()?.rust_member_form_start(ByteSpan {
+                            start: span_start,
+                            end: span_end,
+                        })
+                    }))
+                };
+                let Some(selected) = selected else {
                     unmappable.push(UnmappableRegion {
                         document_path: pre_path.clone(),
                         span_start: start,
@@ -287,17 +321,8 @@ impl QueryEngine<'_> {
                         line_column: positions.span(start, end).into(),
                     });
                     continue;
-                }
-                // A range resolving to no symbol in a document the index does hold is a benign
-                // no-declaration region — contributes nothing, and is not unmappable.
-                let overlapping = self.store.symbols_overlapping_span(pre_path, start, end)?;
-                let minimal = minimal_under_containment(overlapping);
-                let minimal = if range.count == 0 {
-                    drop_insertion_anchored_declaration_ends(minimal, &line_index, start)
-                } else {
-                    minimal
                 };
-                for row in drop_whole_file_span(minimal, pre_text) {
+                for row in selected {
                     seeds.entry(row.canonical_id.clone()).or_insert(row);
                 }
             }
@@ -310,6 +335,29 @@ impl QueryEngine<'_> {
                 .then_with(|| a.span_end.cmp(&b.span_end))
         });
         Ok((seeds, unmappable))
+    }
+
+    /// The seeds of a range that only inserts lines, resolved through the file's post-change text;
+    /// `None` when that cannot be done — the text was not read, the hunk's post-change range is
+    /// missing, or the text does not parse where the lines were inserted.
+    fn resolve_insertion(
+        &self,
+        pre_path: &str,
+        pre_text: &str,
+        post: Option<&PostChange>,
+        hunk: Option<&LineRange>,
+    ) -> Result<Option<Vec<SymbolRow>>, QueryError> {
+        let (Some(post), Some(hunk)) = (post, hunk) else {
+            return Ok(None);
+        };
+        match post.locate(*hunk, pre_text) {
+            Located::Unmappable => Ok(None),
+            Located::Nothing => Ok(Some(Vec::new())),
+            Located::Part { part, in_attributes } => {
+                let overlapping = self.store.symbols_overlapping_span(pre_path, part.0, part.1)?;
+                Ok(Some(insertion_seeds(overlapping, part, in_attributes)))
+            }
+        }
     }
 
     /// The union of `dependents` reached from every seed: one combined walk over the whole seed set
@@ -365,49 +413,287 @@ fn minimal_under_containment(rows: Vec<SymbolRow>) -> Vec<SymbolRow> {
         .collect()
 }
 
-/// For a pure insertion (anchored rather than covering removed text), drop any candidate whose span's
-/// final line starts at or before `anchor` — the byte offset the insertion's anchor line begins at.
-///
-/// An insertion has no pre-change text of its own, so the anchor (the start of the pre-change line it
-/// follows) is the only evidence of where it landed. That evidence is sound for an interior line of a
-/// declaration's body, but not when the anchor happens to fall on the declaration's own final line: a
-/// declaration inserted immediately after another one's closing brace anchors there too, and would
-/// otherwise report every dependent of a neighbour the caller never touched. Excluding a candidate
-/// whose final line starts at or before the anchor separates the two cases exactly: an interior
-/// insertion still seeds, while an insertion that only abuts a declaration's end does not.
-fn drop_insertion_anchored_declaration_ends(
-    rows: Vec<SymbolRow>,
-    line_index: &LineIndex,
-    anchor: usize,
-) -> Vec<SymbolRow> {
-    rows.into_iter()
-        .filter(|r| {
-            let (_, end) = r.span.expect("query selects span_start IS NOT NULL");
-            let final_line = line_index.line_of(end.saturating_sub(1));
-            let final_line_start = line_index.line_start(final_line);
-            anchor < final_line_start
-        })
-        .collect()
+/// Drop a document's own module — a row with a definition span and no header end — which encloses
+/// every declaration in the file and would otherwise attach every edit to it.
+fn drop_document_module(rows: Vec<SymbolRow>) -> Vec<SymbolRow> {
+    rows.into_iter().filter(|r| r.header_end.is_some()).collect()
 }
 
-/// Drop any candidate whose span reaches the end of the pre-change document apart from trailing
-/// whitespace — a file module's span, which would otherwise attach every edit in the file to it and
-/// make the typed-empty answer unreachable. An inline `mod` block's span is the block rather than the
-/// file, so it is unaffected unless the block is itself the whole file.
-///
-/// The tail is compared after trimming rather than by exact length because a declaration's parsed
-/// span stops at its last token: whether a file module's span takes in the file's final newline is a
-/// property of the grammar, not of the change being assessed, and a one-byte difference must not
-/// decide whether a comment-only edit reports the file's entire dependent set. A span reaching past
-/// the pre-change text (an index built from different content) also counts as covering it.
-fn drop_whole_file_span(rows: Vec<SymbolRow>, pre_text: &str) -> Vec<SymbolRow> {
-    rows.into_iter()
-        .filter(|r| {
-            let (start, end) = r.span.expect("query selects span_start IS NOT NULL");
-            let covers_document = start == 0 && pre_text.get(end..).is_none_or(|tail| tail.trim().is_empty());
-            !covers_document
+/// The post-change text of one file with an insertion, parsed once: where each pre-change range
+/// went, and the declarations the post-change syntax holds.
+struct PostChange {
+    tree: SyntaxTree,
+    declarations: Vec<SyntaxDeclaration>,
+    line_index: LineIndex,
+    hunks: HunkMap,
+}
+
+/// Where an insertion's lines landed relative to the pre-change declarations.
+#[derive(Debug, PartialEq, Eq)]
+enum Located {
+    /// The post-change syntax does not parse where the lines were inserted.
+    Unmappable,
+    /// No declaration present before the change contains the inserted lines.
+    Nothing,
+    /// The pre-change bytes of the innermost declaration that contains the inserted lines, and
+    /// whether the lines are attributes of a Rust field or variant.
+    Part { part: (usize, usize), in_attributes: bool },
+}
+
+impl PostChange {
+    /// Parse `change`'s post-change content; `None` when it was not read or does not parse at all.
+    fn parse(request: &ImpactRequest<'_>, change: &FileChange, pre_index: &LineIndex) -> Option<Self> {
+        let text = request.post_contents.get(change.post_path.as_ref()?)?;
+        let tree = SyntaxTree::parse(text, request.language)?;
+        let line_index = LineIndex::new(text);
+        let hunks = HunkMap::new(change, pre_index, &line_index);
+        let declarations = tree.all_declarations();
+        Some(Self {
+            tree,
+            declarations,
+            line_index,
+            hunks,
         })
-        .collect()
+    }
+
+    /// Resolve the post-change range `hunk`, which only inserts lines, against `pre_text`.
+    fn locate(&self, hunk: LineRange, pre_text: &str) -> Located {
+        let Some(inserted) = inserted_text(self.tree.source(), &self.line_index, hunk) else {
+            return Located::Nothing;
+        };
+        let lines = ByteSpan {
+            start: inserted.lines.0,
+            end: inserted.lines.1,
+        };
+        if self.tree.has_error_within(lines) {
+            return Located::Unmappable;
+        }
+        let Some(declaration) = innermost_declaration(&self.declarations, &inserted) else {
+            return Located::Nothing;
+        };
+        let Some(part) = pre_change_part(&self.hunks, declaration.full_span, pre_text) else {
+            return Located::Nothing;
+        };
+        let in_attributes = matches!(declaration.member, Some(MemberKind::Field | MemberKind::Variant))
+            && self
+                .tree
+                .rust_member_form_start(declaration.full_span)
+                .is_some_and(|form_start| inserted.content.0 < form_start);
+        Located::Part { part, in_attributes }
+    }
+}
+
+/// The pre-change and post-change byte regions of every hunk of one file, in patch order.
+struct HunkMap {
+    /// `(pre-change region, post-change region)`; an empty region is the point a hunk sits at.
+    regions: Vec<((usize, usize), (usize, usize))>,
+}
+
+impl HunkMap {
+    fn new(change: &FileChange, pre: &LineIndex, post: &LineIndex) -> Self {
+        let regions = change
+            .pre_ranges
+            .iter()
+            .zip(&change.post_ranges)
+            .map(|(pre_range, post_range)| (line_region(pre, *pre_range), line_region(post, *post_range)))
+            .collect();
+        Self { regions }
+    }
+
+    /// The pre-change offset of post-change `offset`. A byte after a hunk moves by what the hunks
+    /// before it added or removed; one inside a hunk's changed text has no pre-change counterpart and
+    /// maps to the start of the hunk's pre-change region, or its end when `toward_end`.
+    fn to_pre_change(&self, offset: usize, toward_end: bool) -> usize {
+        let mut mapped = offset;
+        for ((pre_start, pre_end), (post_start, post_end)) in &self.regions {
+            if *post_end <= offset {
+                mapped = pre_end + (offset - post_end);
+            } else if *post_start < offset {
+                return if toward_end { *pre_end } else { *pre_start };
+            } else {
+                break;
+            }
+        }
+        mapped
+    }
+}
+
+/// The bytes `range` covers in the text `index` describes: the lines it names, or for a range with no
+/// lines the point after the line it follows.
+fn line_region(index: &LineIndex, range: LineRange) -> (usize, usize) {
+    if range.count == 0 {
+        let point = index.line_start(range.start + 1);
+        (point, point)
+    } else {
+        (
+            index.line_start(range.start),
+            index.line_start(range.start + range.count),
+        )
+    }
+}
+
+/// The lines an insertion added to the post-change text, and the part of them between the first and
+/// last non-blank byte.
+#[derive(Debug, PartialEq, Eq)]
+struct InsertedText {
+    lines: (usize, usize),
+    content: (usize, usize),
+}
+
+/// The text the post-change range `hunk` inserted; `None` when every inserted line is blank.
+fn inserted_text(post_text: &str, post_index: &LineIndex, hunk: LineRange) -> Option<InsertedText> {
+    let lines = line_region(post_index, hunk);
+    let text = post_text.get(lines.0..lines.1)?;
+    let trimmed = text.trim();
+    let start = lines.0 + (text.len() - text.trim_start().len());
+    (!trimmed.is_empty()).then_some(InsertedText {
+        lines,
+        content: (start, start + trimmed.len()),
+    })
+}
+
+/// The innermost declaration whose span contains the inserted text and does not lie wholly inside it:
+/// a declaration the insertion adds whole has no stored row, so the one enclosing it is used instead.
+fn innermost_declaration<'a>(
+    declarations: &'a [SyntaxDeclaration],
+    inserted: &InsertedText,
+) -> Option<&'a SyntaxDeclaration> {
+    declarations
+        .iter()
+        .filter(|d| {
+            let span = d.full_span;
+            span.start <= inserted.content.0
+                && inserted.content.1 <= span.end
+                && !(inserted.lines.0 <= span.start && span.end <= inserted.lines.1)
+        })
+        .min_by_key(|d| d.full_span.end - d.full_span.start)
+}
+
+/// The pre-change bytes of the post-change declaration `span`, without the whitespace that borders
+/// where the lines were inserted; `None` when nothing but whitespace is left.
+fn pre_change_part(hunks: &HunkMap, span: ByteSpan, pre_text: &str) -> Option<(usize, usize)> {
+    let start = hunks.to_pre_change(span.start, false);
+    let end = hunks.to_pre_change(span.end, true);
+    let text = pre_text.get(start..end)?;
+    let (trimmed_start, trimmed_end) = (
+        start + text.len() - text.trim_start().len(),
+        start + text.trim_end().len(),
+    );
+    (trimmed_start < trimmed_end).then_some((trimmed_start, trimmed_end))
+}
+
+/// The seeds a range that only inserts lines selects: the innermost declaration containing `part`, the
+/// pre-change bytes the insertion's declaration had, then the member chain when the lines are a
+/// field's or variant's attributes.
+fn insertion_seeds(overlapping: Vec<SymbolRow>, part: (usize, usize), in_attributes: bool) -> Vec<SymbolRow> {
+    let candidates = drop_document_module(overlapping);
+    let containing = candidates
+        .iter()
+        .filter(|c| span_of(c).0 <= part.0 && part.1 <= span_of(c).1)
+        .cloned()
+        .collect();
+    let mut seeds = minimal_under_containment(containing);
+    add_member_chain(&mut seeds, &candidates, &mut |_| in_attributes);
+    seeds
+}
+
+/// The seeds a range that removes or replaces lines selects among the declarations it overlaps.
+///
+/// A candidate lying inside another candidate's touched header is dropped. Of the rest, a candidate
+/// whose header the range touches is a seed, and so is one enclosing no other remaining candidate.
+/// A seed field, variant, or class-level variable then seeds its enclosing declarations as
+/// [`add_member_chain`] describes.
+///
+/// `member_form_start` gives, for a Rust field or variant row, the offset where its own declaration
+/// form begins after its attributes; it is called only for a seed field or variant.
+fn removal_seeds(
+    overlapping: Vec<SymbolRow>,
+    range: (usize, usize),
+    member_form_start: &mut dyn FnMut(&SymbolRow) -> Option<usize>,
+) -> Vec<SymbolRow> {
+    let candidates = drop_document_module(overlapping);
+    let touched: Vec<&SymbolRow> = candidates.iter().filter(|c| touches_header(c, range)).collect();
+    let remaining: Vec<&SymbolRow> = candidates
+        .iter()
+        .filter(|c| !touched.iter().any(|t| inside_header(c, t)))
+        .collect();
+    let mut seeds: Vec<SymbolRow> = remaining
+        .iter()
+        .filter(|c| touches_header(c, range) || !remaining.iter().any(|other| encloses(c, other)))
+        .map(|c| (*c).clone())
+        .collect();
+    add_member_chain(&mut seeds, &candidates, &mut |seed| {
+        member_form_start(seed).is_some_and(|form_start| {
+            let (start, _) = span_of(seed);
+            start < form_start && range.0 < form_start && start < range.1
+        })
+    });
+    seeds
+}
+
+/// Add the declarations a seed member also seeds to `seeds`. A change inside the attributes of a
+/// field or variant seeds each enclosing candidate up to and including the first that is not a field
+/// or variant. A class-level variable seeds its class; a module-level variable seeds nothing further.
+///
+/// `attributes_touched` says whether the change is inside a seed field's or variant's attributes; it
+/// is called only for a seed field or variant.
+fn add_member_chain(
+    seeds: &mut Vec<SymbolRow>,
+    candidates: &[SymbolRow],
+    attributes_touched: &mut dyn FnMut(&SymbolRow) -> bool,
+) {
+    let field = MemberKind::Field.symbol_kind_tag();
+    let variant = MemberKind::Variant.symbol_kind_tag();
+    let variable = MemberKind::ClassVariable.symbol_kind_tag();
+    let mut chained = Vec::new();
+    for seed in seeds.iter() {
+        let mut enclosing: Vec<&SymbolRow> = candidates.iter().filter(|c| encloses(c, seed)).collect();
+        enclosing.sort_by_key(|c| span_of(c).1 - span_of(c).0);
+        if (seed.kind == field || seed.kind == variant) && attributes_touched(seed) {
+            for outer in enclosing {
+                chained.push(outer.clone());
+                if outer.kind != field && outer.kind != variant {
+                    break;
+                }
+            }
+        } else if seed.kind == variable
+            && let Some(class) = enclosing.first().filter(|c| c.kind == CLASS_KIND)
+        {
+            chained.push((*class).clone());
+        }
+    }
+    for row in chained {
+        if !seeds.iter().any(|s| s.canonical_id == row.canonical_id) {
+            seeds.push(row);
+        }
+    }
+}
+
+/// The stored kind of a class, the only declaration a class-level variable sits directly inside.
+const CLASS_KIND: &str = "type";
+
+fn span_of(row: &SymbolRow) -> (usize, usize) {
+    row.span.expect("query selects span_start IS NOT NULL")
+}
+
+/// Whether `range` intersects `[span start, header end)` of `row`.
+fn touches_header(row: &SymbolRow, range: (usize, usize)) -> bool {
+    let header_end = row.header_end.map_or(0, |(offset, _)| offset);
+    range.0 < header_end && span_of(row).0 < range.1
+}
+
+/// Whether `row`'s span lies inside the header of `outer`, a declaration with a different span.
+fn inside_header(row: &SymbolRow, outer: &SymbolRow) -> bool {
+    let (start, end) = span_of(row);
+    let header_end = outer.header_end.map_or(0, |(offset, _)| offset);
+    span_of(outer) != (start, end) && span_of(outer).0 <= start && end <= header_end
+}
+
+/// Whether `outer`'s span contains `inner`'s and is not equal to it. Same-descriptor twins have equal
+/// spans and so never enclose each other.
+fn encloses(outer: &SymbolRow, inner: &SymbolRow) -> bool {
+    let (outer, inner) = (span_of(outer), span_of(inner));
+    outer.0 <= inner.0 && inner.1 <= outer.1 && outer != inner
 }
 
 /// The mode label an answer reports.
@@ -586,6 +872,7 @@ pub(crate) fn shell_quote(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::graph::join::JoinAccounting;
+    use crate::graph::range::LineColumn;
     use crate::graph::store::{EdgeKind, GraphStore, IndexMetadata, PersistedClass};
     use crate::identity::WorkspaceId;
     use crate::query::HorizonDisclosure;
@@ -593,8 +880,30 @@ mod tests {
     use crate::query::output::Outcome;
     use crate::semantic::model::AnalyzerProvenance;
 
-    /// An in-workspace symbol row with a definition span, minimal in every other field.
+    /// An in-workspace symbol row with a definition span whose header is its whole span, minimal in
+    /// every other field.
     fn symbol_at(id: &str, document: &str, start: usize, end: usize) -> SymbolRow {
+        SymbolRow {
+            header_end: Some((end, LineColumn { line: 1, column: 1 })),
+            ..plain_row(id, document, start, end)
+        }
+    }
+
+    /// A braced declaration of `text` over `start..end`, whose header ends where its body's `{` begins.
+    fn braced_at(id: &str, document: &str, text: &str, start: usize, end: usize) -> SymbolRow {
+        let body = start + text[start..end].find('{').expect("a braced declaration");
+        SymbolRow {
+            header_end: Some((body, LineColumn { line: 1, column: 1 })),
+            ..plain_row(id, document, start, end)
+        }
+    }
+
+    /// A document's own module row: a definition span and no header end.
+    fn module_at(id: &str, document: &str, start: usize, end: usize) -> SymbolRow {
+        plain_row(id, document, start, end)
+    }
+
+    fn plain_row(id: &str, document: &str, start: usize, end: usize) -> SymbolRow {
         SymbolRow {
             canonical_id: CanonicalId::from_raw(id.to_string()),
             display_name: id.rsplit("::").next().unwrap_or(id).to_string(),
@@ -648,7 +957,30 @@ mod tests {
             pre_path: Some(pre_path.to_string()),
             post_path: Some(pre_path.to_string()),
             pre_ranges: ranges,
+            post_ranges: Vec::new(),
         }
+    }
+
+    static NO_POST_CONTENTS: BTreeMap<String, String> = BTreeMap::new();
+
+    /// A change whose only hunk inserts `added` after pre-change line `after_line` of `pre_text`, with
+    /// the post-change text that insertion produces.
+    fn insertion(pre_text: &str, after_line: u32, added: &str) -> (FileChange, BTreeMap<String, String>) {
+        let point = LineIndex::new(pre_text).line_start(after_line + 1);
+        let post_text = format!("{}{added}{}", &pre_text[..point], &pre_text[point..]);
+        let post_start = post_text[..point].matches('\n').count() as u32 + 1;
+        let mut change = modified_change(
+            "doc.rs",
+            vec![LineRange {
+                start: after_line,
+                count: 0,
+            }],
+        );
+        change.post_ranges = vec![LineRange {
+            start: post_start,
+            count: added.matches('\n').count() as u32,
+        }];
+        (change, BTreeMap::from([("doc.rs".to_string(), post_text)]))
     }
 
     fn request<'a>(
@@ -663,6 +995,8 @@ mod tests {
             base_revision: "abcdef0123456789",
             changes,
             pre_contents,
+            post_contents: &NO_POST_CONTENTS,
+            language: Language::Rust,
             pre_change_hash,
             index_hash,
             db: "index.db",
@@ -688,22 +1022,22 @@ mod tests {
         let text = "mod m {\nimpl T {\nfn one() {\n  body1\n}\nfn two() {\n  body2\n}\n}\n}\n".to_string();
         // module spans the whole file.
         store
-            .insert_symbol(&symbol_at("ws::doc::m", "doc.rs", 0, text.len()))
+            .insert_symbol(&module_at("ws::doc::m", "doc.rs", 0, text.len()))
             .unwrap();
         let type_start = text.find("impl T").unwrap();
         let type_end = text.rfind("}\n}\n").unwrap() + "}\n".len(); // ends after the type's closing brace
         store
-            .insert_symbol(&symbol_at("ws::doc::m::T", "doc.rs", type_start, type_end))
+            .insert_symbol(&braced_at("ws::doc::m::T", "doc.rs", &text, type_start, type_end))
             .unwrap();
         let one_start = text.find("fn one").unwrap();
         let one_end = text.find("fn two").unwrap();
         store
-            .insert_symbol(&symbol_at("ws::doc::m::T::one", "doc.rs", one_start, one_end))
+            .insert_symbol(&braced_at("ws::doc::m::T::one", "doc.rs", &text, one_start, one_end))
             .unwrap();
         let two_start = text.find("fn two").unwrap();
         let two_end = type_end - "}\n".len();
         store
-            .insert_symbol(&symbol_at("ws::doc::m::T::two", "doc.rs", two_start, two_end))
+            .insert_symbol(&braced_at("ws::doc::m::T::two", "doc.rs", &text, two_start, two_end))
             .unwrap();
         Fixture { store, text }
     }
@@ -821,16 +1155,15 @@ mod tests {
             two_start
         };
         store
-            .insert_symbol(&symbol_at("ws::doc::one", "doc.rs", one_start, one_end))
+            .insert_symbol(&braced_at("ws::doc::one", "doc.rs", &text, one_start, one_end))
             .unwrap();
         store
-            .insert_symbol(&symbol_at("ws::doc::two", "doc.rs", two_start, text.len()))
+            .insert_symbol(&braced_at("ws::doc::two", "doc.rs", &text, two_start, text.len()))
             .unwrap();
         AdjacentFixture { store, text }
     }
 
-    // An insertion anchored on an interior line of a declaration's body still seeds that declaration:
-    // the anchor is real evidence the caller's change landed inside it.
+    // An insertion on an interior line of a declaration's body seeds that declaration.
     #[test]
     fn insertion_inside_a_method_body_still_seeds_it() {
         let fixture = build_adjacent_fixture(false);
@@ -839,17 +1172,14 @@ mod tests {
         let engine = engine(&fixture.store, hash);
 
         let body1_line = fixture.text.lines().position(|l| l.contains("body1")).unwrap() as u32 + 1;
-        let change = modified_change(
-            "doc.rs",
-            vec![LineRange {
-                start: body1_line,
-                count: 0,
-            }],
-        );
+        let (change, post_contents) = insertion(&fixture.text, body1_line, "    added();\n");
         let changes = vec![change];
         let mut pre_contents = BTreeMap::new();
         pre_contents.insert("doc.rs".to_string(), fixture.text.clone());
-        let req = request(&changes, &pre_contents, hash, hash);
+        let req = ImpactRequest {
+            post_contents: &post_contents,
+            ..request(&changes, &pre_contents, hash, hash)
+        };
 
         let answer = engine.impact(&req).unwrap();
         let Outcome::Found { results } = answer.outcome else {
@@ -864,8 +1194,7 @@ mod tests {
     }
 
     // A declaration inserted immediately after another one's closing brace — no blank line between —
-    // seeds neither: the anchor sits on the preceding declaration's own final line, which is the
-    // neighbour's evidence, not the caller's.
+    // seeds neither: no declaration present before the change contains it.
     #[test]
     fn insertion_immediately_after_a_declaration_seeds_neither() {
         let fixture = build_adjacent_fixture(false);
@@ -875,17 +1204,14 @@ mod tests {
 
         // Line 3 is `one`'s closing brace; the insertion follows it.
         let close_line = fixture.text.lines().position(|l| l == "}").unwrap() as u32 + 1;
-        let change = modified_change(
-            "doc.rs",
-            vec![LineRange {
-                start: close_line,
-                count: 0,
-            }],
-        );
+        let (change, post_contents) = insertion(&fixture.text, close_line, "fn added() {}\n");
         let changes = vec![change];
         let mut pre_contents = BTreeMap::new();
         pre_contents.insert("doc.rs".to_string(), fixture.text.clone());
-        let req = request(&changes, &pre_contents, hash, hash);
+        let req = ImpactRequest {
+            post_contents: &post_contents,
+            ..request(&changes, &pre_contents, hash, hash)
+        };
 
         let answer = engine.impact(&req).unwrap();
         let Outcome::Found { results } = answer.outcome else {
@@ -905,13 +1231,32 @@ mod tests {
 
         // The blank line is line 4; the insertion follows it.
         let blank_line = fixture.text.lines().position(|l| l.is_empty()).unwrap() as u32 + 1;
-        let change = modified_change(
-            "doc.rs",
-            vec![LineRange {
-                start: blank_line,
-                count: 0,
-            }],
-        );
+        let (change, post_contents) = insertion(&fixture.text, blank_line, "fn added() {}\n");
+        let changes = vec![change];
+        let mut pre_contents = BTreeMap::new();
+        pre_contents.insert("doc.rs".to_string(), fixture.text.clone());
+        let req = ImpactRequest {
+            post_contents: &post_contents,
+            ..request(&changes, &pre_contents, hash, hash)
+        };
+
+        let answer = engine.impact(&req).unwrap();
+        let Outcome::Found { results } = answer.outcome else {
+            panic!("expected found");
+        };
+        assert!(results[0].seeds.is_empty(), "{:?}", results[0]);
+    }
+
+    // An insertion whose file has no post-change content is disclosed as unmappable, and seeds nothing.
+    #[test]
+    fn an_insertion_without_post_change_content_is_unmappable() {
+        let fixture = build_adjacent_fixture(false);
+        let hash = "h";
+        write_metadata(&fixture.store, hash);
+        let engine = engine(&fixture.store, hash);
+
+        let body1_line = fixture.text.lines().position(|l| l.contains("body1")).unwrap() as u32 + 1;
+        let (change, _) = insertion(&fixture.text, body1_line, "    added();\n");
         let changes = vec![change];
         let mut pre_contents = BTreeMap::new();
         pre_contents.insert("doc.rs".to_string(), fixture.text.clone());
@@ -922,10 +1267,12 @@ mod tests {
             panic!("expected found");
         };
         assert!(results[0].seeds.is_empty(), "{:?}", results[0]);
+        assert_eq!(results[0].unmappable.len(), 1, "{:?}", results[0]);
+        assert_eq!(results[0].seed_outcome, SeedOutcome::NoneResolvable);
     }
 
-    // A removal spanning a whole declaration is unaffected by the insertion-anchor exclusion: it is a
-    // real edit to that declaration's own text, not a bare anchor, so it still seeds it.
+    // A removal spanning a whole declaration is a real edit to that declaration's own text, so it
+    // seeds it.
     #[test]
     fn removal_spanning_a_declaration_is_unaffected() {
         let fixture = build_adjacent_fixture(false);
@@ -998,10 +1345,10 @@ mod tests {
         let start = doc.find("fn twin").unwrap();
         let end = doc.find('}').unwrap() + 1;
         store
-            .insert_symbol(&symbol_at("ws::doc::twin#0", "doc.rs", start, end))
+            .insert_symbol(&braced_at("ws::doc::twin#0", "doc.rs", &doc, start, end))
             .unwrap();
         store
-            .insert_symbol(&symbol_at("ws::doc::twin#1", "doc.rs", start, end))
+            .insert_symbol(&braced_at("ws::doc::twin#1", "doc.rs", &doc, start, end))
             .unwrap();
         let hash = "h";
         write_metadata(&store, hash);
@@ -1093,6 +1440,7 @@ mod tests {
             pre_path: None,
             post_path: Some("new.rs".to_string()),
             pre_ranges: vec![LineRange { start: 0, count: 0 }],
+            post_ranges: vec![LineRange { start: 1, count: 1 }],
         };
         let changes = vec![change];
         let pre_contents = BTreeMap::new();
@@ -1409,6 +1757,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: "path with space/index.db",
@@ -1474,6 +1824,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: ".c10r/index.db",
@@ -1517,6 +1869,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: "index.db",
@@ -1555,6 +1909,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: "index.db",
@@ -1606,6 +1962,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: "index.db",
@@ -1635,6 +1993,8 @@ mod tests {
                 base_revision: "0123456789abcdef",
                 changes: &changes,
                 pre_contents: &pre_contents,
+                post_contents: &pre_contents,
+                language: Language::Rust,
                 pre_change_hash: "different",
                 index_hash: "h",
                 db: "index.db",
@@ -1667,6 +2027,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: "index.db",
@@ -1711,6 +2073,8 @@ mod tests {
                 base_revision: "0123456789abcdef",
                 changes: &changes,
                 pre_contents: &pre_contents,
+                post_contents: &pre_contents,
+                language: Language::Rust,
                 pre_change_hash: "different",
                 index_hash: "h",
                 db: "index.db",
@@ -1753,6 +2117,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: "path with space/index.db",
@@ -1788,6 +2154,8 @@ mod tests {
             base_revision: "0123456789abcdef",
             changes: &changes,
             pre_contents: &pre_contents,
+            post_contents: &pre_contents,
+            language: Language::Rust,
             pre_change_hash: "different",
             index_hash: "h",
             db: "index.db",
@@ -1818,5 +2186,248 @@ mod tests {
         let recovery = recovery_recipe(&request(&changes, &pre_contents, "different", "h"));
         assert!(!Exactness::Exact.is_approximate());
         assert!(Exactness::Approximate { recovery }.is_approximate());
+    }
+
+    /// A row with the given kind, span, and header end (`None` for a document's own module).
+    fn row(id: &str, kind: &str, span: (usize, usize), header_end: Option<usize>) -> SymbolRow {
+        let mut row = plain_row(id, "doc", span.0, span.1);
+        row.kind = kind.to_string();
+        row.header_end = header_end.map(|offset| (offset, LineColumn { line: 1, column: 1 }));
+        row
+    }
+
+    /// The ids `removal_seeds` selects for `rows` and `range`, sorted, with `forms` giving each member's
+    /// attribute-end offset.
+    fn selected(rows: Vec<SymbolRow>, range: (usize, usize), forms: &[(&str, usize)]) -> Vec<String> {
+        let mut ids: Vec<String> = removal_seeds(rows, range, &mut |row| {
+            forms
+                .iter()
+                .find(|(id, _)| *id == row.canonical_id.as_str())
+                .map(|(_, form_start)| *form_start)
+        })
+        .iter()
+        .map(|r| r.canonical_id.as_str().to_string())
+        .collect();
+        ids.sort();
+        ids
+    }
+
+    // A candidate inside the touched header of another is not a seed; the header's owner is.
+    #[test]
+    fn a_parameter_inside_a_touched_header_is_not_a_seed() {
+        let rows = vec![
+            row("fn", "function", (0, 100), Some(40)),
+            row("param", "variable", (10, 20), Some(20)),
+        ];
+        assert_eq!(selected(rows, (12, 15), &[]), vec!["fn"]);
+    }
+
+    // A range touching a header seeds its owner even though a member it encloses is also overlapped;
+    // a range clear of the header seeds only the narrowest enclosing candidate.
+    #[test]
+    fn a_header_touch_or_the_narrowest_enclosure_decides_the_seeds() {
+        let rows = || {
+            vec![
+                row("outer", "function", (0, 100), Some(40)),
+                row("inner", "function", (50, 80), Some(60)),
+            ]
+        };
+        assert_eq!(selected(rows(), (10, 55), &[]), vec!["inner", "outer"]);
+        assert_eq!(selected(rows(), (65, 70), &[]), vec!["inner"]);
+    }
+
+    // Same-span twins never eliminate each other.
+    #[test]
+    fn equal_spans_both_survive() {
+        let rows = vec![
+            row("twin#0", "constant", (0, 50), Some(50)),
+            row("twin#1", "constant", (0, 50), Some(50)),
+        ];
+        assert_eq!(selected(rows, (10, 20), &[]), vec!["twin#0", "twin#1"]);
+    }
+
+    // A row with no header end is a document's own module, and is never a seed.
+    #[test]
+    fn a_row_without_a_header_end_is_never_a_seed() {
+        let module = || row("module", "module", (0, 200), None);
+        assert!(selected(vec![module()], (10, 20), &[]).is_empty());
+        let rows = vec![module(), row("fn", "function", (0, 200), Some(30))];
+        assert_eq!(selected(rows, (100, 110), &[]), vec!["fn"]);
+    }
+
+    // A change inside a field's attributes also seeds the enclosing type; a change after them does not.
+    #[test]
+    fn a_field_attribute_change_also_seeds_its_struct() {
+        let rows = || {
+            vec![
+                row("struct", "type", (0, 200), Some(30)),
+                row("field", "field", (100, 150), Some(150)),
+            ]
+        };
+        let forms = [("field", 120)];
+        assert_eq!(selected(rows(), (105, 110), &forms), vec!["field", "struct"]);
+        assert_eq!(selected(rows(), (130, 140), &forms), vec!["field"]);
+    }
+
+    // The chain climbs through variants and stops at the first declaration that is not a variant or field.
+    #[test]
+    fn a_variant_field_attribute_change_seeds_up_to_the_enum() {
+        let rows = vec![
+            row("enum", "type", (0, 300), Some(20)),
+            row("variant", "enum_member", (100, 200), Some(120)),
+            row("field", "field", (150, 180), Some(180)),
+        ];
+        assert_eq!(
+            selected(rows, (152, 155), &[("field", 160)]),
+            vec!["enum", "field", "variant"]
+        );
+    }
+
+    // A class-level variable also seeds its class; a module-level variable seeds only itself.
+    #[test]
+    fn a_class_level_variable_also_seeds_its_class() {
+        let class_rows = vec![
+            row("class", "type", (0, 200), Some(15)),
+            row("variable", "variable", (50, 100), Some(100)),
+        ];
+        assert_eq!(selected(class_rows, (60, 70), &[]), vec!["class", "variable"]);
+        let module_rows = vec![
+            row("module", "module", (0, 400), None),
+            row("variable", "variable", (50, 100), Some(100)),
+        ];
+        assert_eq!(selected(module_rows, (60, 70), &[]), vec!["variable"]);
+    }
+
+    // An insertion into the only declaration of a file seeds it, now that only the document's own
+    // module is excluded.
+    #[test]
+    fn an_insertion_into_a_whole_file_declaration_seeds_it() {
+        let text = "fn only() {\n    body\n}\n";
+        let rows = vec![
+            row("module", "module", (0, text.len()), None),
+            row("only", "function", (0, text.len() - 1), Some(11)),
+        ];
+        let seeds = insertion_seeds(rows, (0, text.len() - 1), false);
+        let ids: Vec<&str> = seeds.iter().map(|r| r.canonical_id.as_str()).collect();
+        assert_eq!(ids, vec!["only"]);
+    }
+
+    // Inserted lines that are a field's attributes seed the struct too; any other insertion into the
+    // field seeds only the field.
+    #[test]
+    fn inserted_attribute_lines_seed_the_field_and_its_struct() {
+        let rows = || {
+            vec![
+                row("struct", "type", (0, 200), Some(30)),
+                row("field", "field", (100, 150), Some(150)),
+            ]
+        };
+        let ids = |in_attributes| -> Vec<String> {
+            let mut ids: Vec<String> = insertion_seeds(rows(), (100, 150), in_attributes)
+                .iter()
+                .map(|r| r.canonical_id.as_str().to_string())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(true), vec!["field", "struct"]);
+        assert_eq!(ids(false), vec!["field"]);
+    }
+
+    /// A syntax declaration spanning `start..end`.
+    fn declaration(start: usize, end: usize) -> SyntaxDeclaration {
+        SyntaxDeclaration {
+            node_kind: "function_item".to_string(),
+            name_span: ByteSpan { start, end: start },
+            full_span: ByteSpan { start, end },
+            member: None,
+        }
+    }
+
+    // The innermost declaration containing the inserted text is chosen, except one the insertion adds
+    // whole, which the declaration enclosing it replaces.
+    #[test]
+    fn the_innermost_declaration_not_wholly_inserted_is_chosen() {
+        let inserted = InsertedText {
+            lines: (40, 60),
+            content: (44, 58),
+        };
+        let spans = |list: &[(usize, usize)]| -> Vec<SyntaxDeclaration> {
+            list.iter().map(|&(start, end)| declaration(start, end)).collect()
+        };
+        let chosen = |list: &[(usize, usize)]| {
+            innermost_declaration(&spans(list), &inserted).map(|d| (d.full_span.start, d.full_span.end))
+        };
+        // The narrower of two enclosing declarations.
+        assert_eq!(chosen(&[(0, 200), (30, 100)]), Some((30, 100)));
+        // A declaration the inserted lines make whole is skipped; its enclosure is used.
+        assert_eq!(chosen(&[(0, 200), (44, 58)]), Some((0, 200)));
+        // A declaration that extends past the inserted lines on one side is not wholly inside them.
+        assert_eq!(chosen(&[(0, 200), (44, 90)]), Some((44, 90)));
+        // Declarations beside or short of the inserted text do not contain it.
+        assert_eq!(chosen(&[(0, 40), (60, 90), (44, 50)]), None);
+        assert_eq!(chosen(&[]), None);
+    }
+
+    // Offsets map from the post-change text back across every hunk of the file: a byte after a hunk
+    // moves back by what the hunks before it added, and one inside inserted text maps to the point the
+    // text was inserted at.
+    #[test]
+    fn post_change_offsets_map_back_across_the_hunks() {
+        let pre = "a\nb\nc\nd\n";
+        let post = "a\nX\nY\nb\nc\nZ\nd\n";
+        let change = FileChange {
+            kind: ChangeKind::Modified,
+            pre_path: Some("doc.rs".to_string()),
+            post_path: Some("doc.rs".to_string()),
+            pre_ranges: vec![LineRange { start: 1, count: 0 }, LineRange { start: 3, count: 0 }],
+            post_ranges: vec![LineRange { start: 2, count: 2 }, LineRange { start: 6, count: 1 }],
+        };
+        let map = HunkMap::new(&change, &LineIndex::new(pre), &LineIndex::new(post));
+        // (post-change offset, toward the end, pre-change offset)
+        let cases = [
+            (0, false, 0),
+            (2, false, 2),
+            (4, false, 2),
+            (4, true, 2),
+            (6, false, 2),
+            (8, true, 4),
+            (10, false, 6),
+            (11, true, 6),
+            (12, false, 6),
+        ];
+        for (offset, toward_end, expected) in cases {
+            assert_eq!(map.to_pre_change(offset, toward_end), expected, "offset {offset}");
+        }
+    }
+
+    // A declaration's pre-change part drops the inserted text and the whitespace bordering the point
+    // it was inserted at; nothing is left when only whitespace remains.
+    #[test]
+    fn the_pre_change_part_skips_whitespace_at_the_insertion_point() {
+        let pre = "fn f() {\n    a();\n}\n";
+        let post = "fn f() {\n    a();\n    b();\n}\n";
+        let change = FileChange {
+            kind: ChangeKind::Modified,
+            pre_path: Some("doc.rs".to_string()),
+            post_path: Some("doc.rs".to_string()),
+            pre_ranges: vec![LineRange { start: 2, count: 0 }],
+            post_ranges: vec![LineRange { start: 3, count: 1 }],
+        };
+        let map = HunkMap::new(&change, &LineIndex::new(pre), &LineIndex::new(post));
+        let span = |start, end| ByteSpan { start, end };
+        let whole = post.len() - 1;
+        assert_eq!(pre_change_part(&map, span(0, whole), pre), Some((0, pre.len() - 1)));
+        // A declaration that begins in the inserted lines keeps the bytes after them.
+        let inserted_start = post.find("    b();").unwrap();
+        assert_eq!(
+            pre_change_part(&map, span(inserted_start + 4, whole), pre),
+            Some((pre.find('}').unwrap(), pre.len() - 1))
+        );
+        // One that lies inside the inserted lines has nothing left.
+        assert_eq!(
+            pre_change_part(&map, span(inserted_start + 4, inserted_start + 9), pre),
+            None
+        );
     }
 }

@@ -169,6 +169,7 @@ chrome-profile
 !tests/fixtures/rust-conformance/*.scip
 !tests/fixtures/unresolved-calls/*/*.scip
 !tests/fixtures/method-overrides/*/*.scip
+!tests/fixtures/declaration-spans/*/*.scip
 !tests/fixtures/method-overrides/rust/src/bin/
 # The Rust conformance project's binary targets live under `src/bin/`.
 !tests/fixtures/rust-conformance/src/bin/

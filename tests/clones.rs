@@ -2655,6 +2655,361 @@ fn clones_of_shorter(db: &Path, root: &Path) -> anyhow::Result<String> {
     )
 }
 
+const ATTR_HELPER_1: Segments = &[
+    ("m1", SegmentKind::Module),
+    ("alpha", SegmentKind::Method),
+    ("helper_one", SegmentKind::Method),
+];
+const ATTR_HELPER_2: Segments = &[
+    ("m2", SegmentKind::Module),
+    ("alpha", SegmentKind::Method),
+    ("helper_two", SegmentKind::Method),
+];
+
+/// Two functions `alpha` that differ only in an attribute (Rust) or a decorator (Python).
+fn attributed_pair(language: Language) -> (&'static str, &'static str, Vec<Decl<'static>>) {
+    let (doc, source, withins) = match language {
+        Language::Rust => (
+            "src/attr.rs",
+            "\
+// plain
+pub fn alpha(x: u32, y: u32) -> u32 {
+    let total = x + y;
+    total * 3
+}
+
+#[inline]
+pub fn alpha(x: u32, y: u32) -> u32 {
+    let total = x + y;
+    total * 3
+}
+",
+            ["// plain\npub fn alpha(", "#[inline]\npub fn alpha("],
+        ),
+        Language::Python => (
+            "attr.py",
+            "\
+@first
+def alpha(x, y):
+    total = x + y
+    return total * 3
+
+
+@second(1)
+def alpha(x, y):
+    total = x + y
+    return total * 3
+",
+            ["@first\ndef alpha(", "@second(1)\ndef alpha("],
+        ),
+    };
+    let decls = vec![
+        decl(ALPHA_1, SymbolKind::Function, withins[0]),
+        decl(ALPHA_2, SymbolKind::Function, withins[1]),
+    ];
+    (doc, source, decls)
+}
+
+/// The `similar` answer through the command handler, as JSON or as the human rendering.
+fn similar_output(db: &Path, root: &Path, reference: &str, json: bool) -> String {
+    silent_cartographer::commands::run_similar(
+        db,
+        root,
+        "rust-analyzer",
+        Some(reference),
+        None,
+        Detail::Signature,
+        10,
+        false,
+        &[],
+        0,
+        None,
+        json,
+        false,
+        PositionUnit::Line,
+    )
+    .unwrap()
+}
+
+/// The `similar` answer as JSON through the command handler.
+fn similar_json(db: &Path, root: &Path, reference: &str) -> Value {
+    serde_json::from_str(&similar_output(db, root, reference, true)).unwrap()
+}
+
+// _(A Rust attribute present in only one copy is disregarded)_ — the attribute sits on the whole
+// function.
+#[test]
+fn a_rust_attribute_present_in_one_copy_is_disregarded() {
+    let (doc, source, decls) = attributed_pair(Language::Rust);
+    let store = support::declared_store(Language::Rust, doc, source, &decls);
+    let plain = store
+        .clone_keys_of(&decl_id(ALPHA_1))
+        .unwrap()
+        .expect("a leaf has keys");
+    let attributed = store
+        .clone_keys_of(&decl_id(ALPHA_2))
+        .unwrap()
+        .expect("a leaf has keys");
+    assert_eq!(plain.0, attributed.0, "the formatting-insensitive keys are shared");
+}
+
+// _(Python decorators that differ are disregarded)_
+#[test]
+fn python_decorators_that_differ_are_disregarded() {
+    let (doc, source, decls) = attributed_pair(Language::Python);
+    let store = support::declared_store(Language::Python, doc, source, &decls);
+    let first = store
+        .clone_keys_of(&decl_id(ALPHA_1))
+        .unwrap()
+        .expect("a leaf has keys");
+    let second = store
+        .clone_keys_of(&decl_id(ALPHA_2))
+        .unwrap()
+        .expect("a leaf has keys");
+    assert_eq!(first.0, second.0, "the formatting-insensitive keys are shared");
+}
+
+// _(A copy that differs only in an attribute or decorator is marked exact)_
+#[test]
+fn a_copy_differing_only_in_an_attribute_or_decorator_is_marked_exact() {
+    for language in LANGUAGES {
+        let (doc, source, decls) = attributed_pair(language);
+        let dir = tempfile::tempdir().unwrap();
+        let db = build_source(language, doc, source, &decls, dir.path());
+        let answer = similar_json(&db, dir.path(), "m1::alpha");
+        let row = answer["outcome"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["symbol"]["canonical_id"] == decl_id(ALPHA_2).as_str())
+            .unwrap_or_else(|| panic!("{language:?}: the copy is a row: {answer}"));
+        assert_eq!(row["clone_certainty"], "exact_clone", "{language:?}: {answer}");
+    }
+}
+
+/// Two long functions `alpha` that are not whole clones, because each holds a nested function of
+/// its own name. Their shared block differs in one place: in the second copy an attribute sits on
+/// the statement between `result` and `bonus`.
+fn attributed_fragment_source() -> (&'static str, String, Vec<Decl<'static>>) {
+    let function = |module: &str, helper: &str, attribute: &str| {
+        format!(
+            "\
+// {module}
+pub fn alpha(items: &[u32], scale: u32) -> u32 {{
+    let mut total = 0;
+    for item in items {{
+        if *item > scale {{ total += item * scale; }} else {{ total += item + scale; }}
+    }}
+    let result = total * 2 + scale;
+    {attribute}let spare = result / 3 + scale * 5;
+    let bonus = spare - result * 2;
+    let extra = bonus % 7 + spare + scale;
+    fn {helper}(value: u32) -> u32 {{ value + 1 }}
+    total + result + extra
+}}
+"
+        )
+    };
+    let source = format!(
+        "{}\n{}",
+        function("one", "helper_one", ""),
+        function("two", "helper_two", "#[allow(unused_variables)]\n    ")
+    );
+    let decls = vec![
+        decl(ALPHA_1, SymbolKind::Function, "// one\npub fn alpha("),
+        decl(ALPHA_2, SymbolKind::Function, "// two\npub fn alpha("),
+        decl(ATTR_HELPER_1, SymbolKind::Function, "fn helper_one("),
+        decl(ATTR_HELPER_2, SymbolKind::Function, "fn helper_two("),
+    ];
+    ("src/attr_fragments.rs", source, decls)
+}
+
+// _(Shared fragments are found across attributed copies)_ — one reported run, at or beyond the
+// guaranteed length, holds the lines on both sides of the statement that carries an attribute in the
+// other copy only. Rust only: a Python decorator applies to a nested definition, which is outside
+// the code its enclosing function contributes.
+#[test]
+fn shared_fragments_are_found_across_attributed_copies() {
+    let (doc, source, decls) = attributed_fragment_source();
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_source(Language::Rust, doc, &source, &decls, dir.path());
+
+    let answer = clones(&db, dir.path(), Some("m1::alpha"), None, 0, None);
+
+    let rows = fragments_naming(&answer, ALPHA_2);
+    let guaranteed = answer["guaranteed_fragment_length"].as_u64().unwrap();
+    let line_of = |text: &str| source.lines().position(|line| line.contains(text)).unwrap() as u64 + 1;
+    let (before, after) = (line_of("let result"), line_of("let bonus"));
+    let spanning = rows.iter().find(|row| {
+        let (start, end) = lines_of(&row["fragment"]["subject_run"]);
+        row["fragment"]["token_length"].as_u64().unwrap() >= guaranteed && start <= before && after <= end
+    });
+    assert!(
+        spanning.is_some(),
+        "one run of at least {guaranteed} tokens spans lines {before} to {after}: {answer}"
+    );
+}
+
+// _(A macro-generated function carries no key)_
+#[test]
+fn a_macro_generated_function_carries_no_key() {
+    let store = declaration_spans_rust_store();
+    for path in ["macros::first_check", "macros::second_check"] {
+        assert_eq!(
+            store.clone_keys_of(&declaration_spans_id(path)).unwrap(),
+            None,
+            "{path}"
+        );
+    }
+}
+
+// _(A macro-generated function contributes no evidence)_ — and keeps its search passage.
+#[test]
+fn a_macro_generated_function_contributes_no_evidence() {
+    let store = declaration_spans_rust_store();
+    for path in ["macros::first_check", "macros::second_check"] {
+        let id = declaration_spans_id(path);
+        assert_eq!(store.clone_token_count_of(&id).unwrap(), None, "{path}");
+        assert!(store.clone_fingerprints_of(&id).unwrap().is_empty(), "{path}");
+        assert!(
+            store.semantic_render_of(&id).unwrap().is_some(),
+            "{path} keeps its passage"
+        );
+    }
+}
+
+fn declaration_spans_id(path: &str) -> silent_cartographer::identity::CanonicalId {
+    silent_cartographer::identity::CanonicalId::from_raw(format!("test-ws::declaration-spans::{path}"))
+}
+
+fn declaration_spans_rust_store() -> silent_cartographer::graph::store::GraphStore {
+    let mut store = silent_cartographer::graph::store::GraphStore::open_in_memory().unwrap();
+    silent_cartographer::graph::ingest(
+        &mut store,
+        &support::ws(),
+        Some("/test-ws"),
+        &support::declaration_spans_rust_index(),
+        &support::declaration_spans_rust_sources(),
+    )
+    .unwrap();
+    store
+}
+
+const LOCAL_HOST: Segments = &[("host", SegmentKind::Method)];
+const LOCAL_TYPE: Segments = &[("host", SegmentKind::Method), ("Local", SegmentKind::Type)];
+const LOCAL_FIRST: Segments = &[
+    ("host", SegmentKind::Method),
+    ("Local", SegmentKind::Type),
+    ("first", SegmentKind::Term),
+];
+const LOCAL_SECOND: Segments = &[
+    ("host", SegmentKind::Method),
+    ("Local", SegmentKind::Type),
+    ("second", SegmentKind::Term),
+];
+
+// Internal-invariant test: the query re-spells what the build fingerprinted.
+// _(The fingerprints a query computes equal those the build persisted)_ — for a function holding a
+// local type with fields (Rust) or class-level variables (Python).
+#[test]
+fn query_time_fingerprints_equal_the_persisted_ones_around_local_members() {
+    for language in LANGUAGES {
+        let (doc, source, field_kind, withins) = match language {
+            Language::Rust => (
+                "src/local.rs",
+                "\
+pub fn host(items: &[u32], scale: u32) -> u32 {
+    struct Local { first: u32, second: u32 }
+    let mut total = 0;
+    for item in items {
+        if *item > scale { total += item * scale; } else { total += item + scale; }
+    }
+    let result = total * 2 + scale;
+    let bonus = result / 3 + scale * 5;
+    let spare = bonus - result * 2;
+    result + spare
+}
+",
+                SymbolKind::Field,
+                ["fn host(", "struct Local", "first: u32", "second: u32"],
+            ),
+            Language::Python => (
+                "local.py",
+                "\
+def host(items, scale):
+    class Local:
+        first = 1
+        second = 2
+
+    total = 0
+    for item in items:
+        if item > scale:
+            total += item * scale
+        else:
+            total += item + scale
+    result = total * 2 + scale
+    bonus = result // 3 + scale * 5
+    spare = bonus - result * 2
+    return result + spare
+",
+                SymbolKind::Constant,
+                ["def host(", "class Local", "first = 1", "second = 2"],
+            ),
+        };
+        let decls = vec![
+            decl(LOCAL_HOST, SymbolKind::Function, withins[0]),
+            decl(LOCAL_TYPE, SymbolKind::Type, withins[1]),
+            decl(LOCAL_FIRST, field_kind, withins[2]),
+            decl(LOCAL_SECOND, field_kind, withins[3]),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let db = build_source(language, doc, source, &decls, dir.path());
+        let store = silent_cartographer::graph::store::GraphStore::open(&db).unwrap();
+        let sources = vec![(doc.to_string(), source.to_string())];
+        let engine = QueryEngine::new(&store, backend_provenance(language), content_hash(&sources), None);
+        let host = store.symbol(&decl_id(LOCAL_HOST)).unwrap().unwrap();
+        let mut persisted = store.clone_fingerprints_of(&host.canonical_id).unwrap();
+        assert!(!persisted.is_empty(), "{language:?}: the host carries fingerprints");
+        let tokens = engine.comparable_tokens_of(&host).unwrap();
+        let mut computed = silent_cartographer::graph::clone::winnow(
+            &tokens,
+            silent_cartographer::graph::clone::FRAGMENT_KGRAM_LENGTH,
+            silent_cartographer::graph::clone::FRAGMENT_WINDOW,
+        );
+        persisted.sort();
+        computed.sort();
+        assert_eq!(computed, persisted, "{language:?}");
+    }
+}
+
+// _(A member subject has no comparable content)_ — a Rust struct field and a Python class-level
+// variable (under each Python indexer) are not compared, which is distinct from a typed-empty answer.
+#[test]
+fn a_member_subject_has_no_comparable_content() {
+    let rust = (
+        support::declaration_spans_rust_index(),
+        support::declaration_spans_rust_sources(),
+        "test-ws::declaration-spans::model::Settings::items",
+    );
+    let python = ["index.scip", "ty-scip.scip"].map(|file| {
+        (
+            support::declaration_spans_python_index_from(file),
+            support::declaration_spans_python_sources(),
+            "test-ws::declaration-spans::pkg::session::SessionInterface::retries",
+        )
+    });
+    for (index, sources, subject) in std::iter::once(rust).chain(python) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        silent_cartographer::commands::build_from_index(&db, "test-ws", dir.path(), &index, &sources).unwrap();
+        let answer = similar_json(&db, dir.path(), subject);
+        assert_eq!(answer["outcome"]["outcome"], "not_comparable", "{subject}: {answer}");
+        let human = similar_output(&db, dir.path(), subject, false);
+        assert!(human.contains("is not compared"), "{subject}: {human}");
+        assert!(human.contains("its container can be compared"), "{subject}: {human}");
+    }
+}
+
 // _(A damaged index is refused with its remedy)_ — a `clones` query whose subject's document holds
 // no indexed text names the document, says the query was not answered, and names the forced build.
 #[test]

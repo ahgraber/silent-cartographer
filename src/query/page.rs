@@ -1026,6 +1026,7 @@ mod tests {
                 span_start: 0,
                 span_end: 1,
                 line_column: crate::query::output::LineColumns::from(None),
+                name: None,
             },
             enclosing: None,
         };

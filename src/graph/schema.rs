@@ -54,7 +54,7 @@
 /// columns on `symbols`, and the semantic-index identity in `index_metadata`. The index is derived,
 /// replayable data, so rebuild is the migration — a build replaces an older store of its own
 /// wholesale and a query refuses it with recovery guidance (the replace-or-refuse contract).
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// The DDL that creates the full schema. Idempotent via `IF NOT EXISTS`.
 pub const SCHEMA_SQL: &str = r#"
@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS index_metadata (
     text_mismatch_count            INTEGER NOT NULL DEFAULT 0,
     semantic_only_count            INTEGER NOT NULL DEFAULT 0,
     duplicate_ambiguous_count      INTEGER NOT NULL DEFAULT 0,
+    unreadable_position_count      INTEGER NOT NULL DEFAULT 0,
     syntax_only_count              INTEGER NOT NULL DEFAULT 0
 );
 
@@ -126,6 +127,10 @@ CREATE TABLE IF NOT EXISTS source_files (
 -- symbol that is not duplicated.
 -- `duplicate_descriptor` is the JSON serialization of that descriptor with its segment kinds, which
 -- `duplicate_key` omits; twins group on it so descriptors differing only in a kind stay separate.
+-- A definition span starts at the first attribute or decorator and excludes the leading doc comment.
+-- Fields, enum variants, and Python module-level and class-level variables carry full spans; a
+-- parameter or local keeps its name as its span; a function the syntax tree does not declare takes
+-- the indexer's enclosing range when that range belongs to one definition.
 -- `start_line`, `start_column`, `end_line`, and `end_column` locate the span in lines and columns
 -- from 1 (lines end at LF, CRLF, or a lone CR; columns count characters; the end is exclusive); they
 -- are NULL exactly when the span is. `occurrences` and `join_discrepancies` carry the same four.
@@ -144,11 +149,12 @@ CREATE TABLE IF NOT EXISTS source_files (
 -- closed). The predicate and its provenance are one column so they cannot disagree.
 -- `clone_formatting_key` and `clone_substitution_key` are the clone-equivalence keys over a leaf
 -- symbol's spelled token sequence: the formatting-insensitive key collides exactly when two token
--- sequences are identical after comments and whitespace are disregarded; the substitution-insensitive
--- key collides exactly when they additionally match under a consistent one-to-one substitution of
--- identifiers and literal values. Both are NULL for containers (a container "clone" over interface
--- text would assert a body equivalence the key never examined), for externals, and for symbols whose
--- source spelled no tokens.
+-- sequences are identical after comments, whitespace, and attributes or decorators are disregarded;
+-- the substitution-insensitive key collides exactly when they additionally match under a consistent
+-- one-to-one substitution of identifiers and literal values. Both are NULL for containers (a
+-- container "clone" over interface text would assert a body equivalence the key never examined), for
+-- externals, for fields, variants, and class-level variables, for a function whose span the indexer
+-- supplied, and for symbols whose source spelled no tokens.
 CREATE TABLE IF NOT EXISTS symbols (
     canonical_id     TEXT    PRIMARY KEY,
     display_name     TEXT    NOT NULL,
@@ -197,7 +203,7 @@ CREATE INDEX IF NOT EXISTS clone_fingerprints_by_hash ON clone_fingerprints(hash
 -- its provenance. Aligned reference occurrences carry
 -- `enclosing_id`, the nearest enclosing persisted declaration (NULL means the module/file itself is
 -- the attribution). `locality` is the locality rule ('defining_document', 'module_chain',
--- 'target_metadata', 'unit_membership', or 'declaration_scope') that selected this attribution's twin,
+-- 'target_metadata', 'unit_membership', 'declaration_scope', or 'preceding_binding') that selected this attribution's twin,
 -- for an occurrence resolved from a duplicated descriptor's group; NULL for an ordinary (non-duplicated)
 -- attribution.
 CREATE TABLE IF NOT EXISTS occurrences (
@@ -234,7 +240,8 @@ CREATE INDEX IF NOT EXISTS edges_by_src ON edges(kind, src_id);
 CREATE INDEX IF NOT EXISTS edges_by_dst ON edges(kind, dst_id);
 
 -- One row per non-aligned semantic occurrence, the inspectable detail behind the aggregate join
--- counts. `outcome` is 'text_mismatch', 'semantic_only', or 'duplicate_ambiguous'. `expected_name`
+-- counts. `outcome` is 'text_mismatch', 'semantic_only', 'duplicate_ambiguous', or
+-- 'unreadable_position'. `expected_name`
 -- is the occurrence's expected name token; `found_text` is the source text at the location, truncated
 -- to a bounded length, with `found_text_shortened` set when it was cut. The span columns are NULL when
 -- the occurrence's coordinates could not be normalized onto the source — typed absence, never a

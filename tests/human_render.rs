@@ -123,7 +123,7 @@ fn get_renders_line_and_column_by_default_and_byte_offsets_on_request() {
     let end = start + "pub fn connect(&self) {}".len();
     let by_line = get(&[]);
     assert!(
-        by_line.lines().any(|l| l.trim() == format!("{}:4:9", support::DOC)),
+        by_line.lines().any(|l| l.trim() == format!("{}:4:16", support::DOC)),
         "the default rendering names line and column: {by_line}"
     );
     let by_byte = get(&["--position", "byte"]);
@@ -133,6 +133,119 @@ fn get_renders_line_and_column_by_default_and_byte_offsets_on_request() {
             .any(|l| l.trim() == format!("{}:{start}-{end}", support::DOC)),
         "the byte unit names the byte span: {by_byte}"
     );
+}
+
+/// The output of `get <reference> --detail location` against `db`, as JSON or as the human rendering.
+fn get_location(dir: &Path, db: &Path, reference: &str, json: bool) -> String {
+    let mut command = c10r(dir);
+    command.arg("--db").arg(db);
+    if json {
+        command.arg("--json");
+    }
+    let out = command
+        .args(["get", reference, "--detail", "location"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+// _(The default human rendering names line and column)_ — a symbol whose name starts after column 1
+// is named at its name.
+#[test]
+fn the_default_rendering_names_the_line_and_column_of_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_fixture_db(dir.path());
+    let start = support::SOURCE.find("open").unwrap();
+    let (line, column) = support::line_col(support::SOURCE, start);
+    let human = get_location(dir.path(), &db, "net::open", false);
+    assert!(
+        human
+            .lines()
+            .any(|l| l.trim() == format!("{}:{}:{}", support::DOC, line + 1, column + 1)),
+        "the rendering names the line and column of the name: {human}"
+    );
+}
+
+// _(An attributed symbol's location covers its span and names its name)_ — the span starts at the
+// attribute, the location carries the position of the name, and the rendering names the name.
+#[test]
+fn an_attributed_symbols_location_covers_its_span_and_names_its_name() {
+    use silent_cartographer::graph::syntax::Language;
+    use silent_cartographer::identity::SegmentKind;
+    use silent_cartographer::semantic::model::SymbolKind;
+
+    let source = "#[derive(Parser)]\npub struct Opts {\n    pub verbose: bool,\n}\n";
+    let segments: &[(&str, SegmentKind)] = &[("Opts", SegmentKind::Type)];
+    let decls = [support::Decl {
+        segments,
+        kind: SymbolKind::Type,
+        within: "pub struct Opts",
+    }];
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    let index = support::declared_index(Language::Rust, "src/opts.rs", source, &decls);
+    silent_cartographer::commands::build_from_index(
+        &db,
+        "test-ws",
+        dir.path(),
+        &index,
+        &[("src/opts.rs".to_string(), source.to_string())],
+    )
+    .unwrap();
+    let id = support::decl_id(segments);
+
+    let json: serde_json::Value = serde_json::from_str(&get_location(dir.path(), &db, id.as_str(), true)).unwrap();
+    let location = &json["outcome"]["results"][0]["payload"]["location"];
+    assert_eq!(location["span_start"], 0, "{json}");
+    let name_start = source.find("Opts").unwrap();
+    assert_eq!(
+        location["name"],
+        serde_json::json!({
+            "span_start": name_start,
+            "span_end": name_start + "Opts".len(),
+            "start_line": 2,
+            "start_column": 12,
+            "end_line": 2,
+            "end_column": 16,
+        }),
+        "{json}"
+    );
+
+    let human = get_location(dir.path(), &db, id.as_str(), false);
+    assert!(
+        human.lines().any(|l| l.trim() == "src/opts.rs:2:12"),
+        "the rendering names the line and column of Opts: {human}"
+    );
+}
+
+// _(A decorated function's location names its name)_ — under each Python indexer, the rendering
+// names the `def` line, not the decorator's.
+#[test]
+fn a_decorated_functions_location_names_its_name() {
+    for file in ["index.scip", "ty-scip.scip"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        silent_cartographer::commands::build_from_index(
+            &db,
+            "test-ws",
+            dir.path(),
+            &support::declaration_spans_python_index_from(file),
+            &support::declaration_spans_python_sources(),
+        )
+        .unwrap();
+        let human = get_location(dir.path(), &db, "test-ws::declaration-spans::pkg::handlers::run", false);
+        // `def run(request):` follows the decorator on the next line; the name starts at column 5.
+        assert!(
+            human.lines().any(|l| l.trim() == "pkg/handlers.py:21:5"),
+            "{file}: the rendering names the line and column of `run`: {human}"
+        );
+    }
 }
 
 /// The `canonical_id` of each result in a `--json` answer, in serialized order.
@@ -1335,6 +1448,27 @@ fn a_refused_use_with_no_location_renders_its_position_as_unknown() {
 
     let stdout = human_trace(dir.path(), &db, "alpha", "references", &[]);
     assert!(stdout.contains("  at m.rs (position unknown)  "), "{stdout}");
+}
+
+// _(A use whose position could not be read is disclosed)_ — human half: the rendering states that the
+// position could not be read and does not claim the use is "here".
+#[test]
+fn a_use_whose_position_could_not_be_read_renders_that_it_could_not_be_read() {
+    use silent_cartographer::semantic::model::OccurrenceRole;
+
+    for language in support::LANGUAGES {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, sources) = support::alpha_with_unreadable_occurrences(language, &[OccurrenceRole::Reference]);
+        let db = build_db(dir.path(), "unreadable-ws", &index, &sources);
+
+        let stdout = human_trace(dir.path(), &db, "alpha", "references", &[]);
+        let line = line_starting(&stdout, &format!("  at {} (position unknown)", sources[0].0));
+        assert!(
+            line.ends_with("its position could not be read"),
+            "{language:?}: {stdout}"
+        );
+        assert!(!line.contains("here"), "{language:?}: {line}");
+    }
 }
 
 // A shortened multi-line receiver holding a terminal-control character renders on one line, with the

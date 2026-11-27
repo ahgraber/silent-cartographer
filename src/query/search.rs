@@ -166,7 +166,7 @@ impl QueryEngine<'_> {
             let Some(row) = self.store.symbol(&id)? else {
                 return Err(QueryError::MissingSymbol(id));
             };
-            items.push(search_item(&row, detail, max_lines));
+            items.push(search_item(self.store, &row, detail, max_lines)?);
         }
         Ok(Answer::found(items, provenance, freshness).estimated(semantic_index))
     }
@@ -176,7 +176,8 @@ impl QueryEngine<'_> {
     /// with BM25 over the subject's render words), beneath the deterministic clone-certainty class.
     ///
     /// The subject never appears in its own answer. An ambiguous subject reference yields the typed
-    /// candidate set; a corpus offering no other symbol is a typed-empty answer.
+    /// candidate set; a subject with no corpus passage is not comparable; a corpus offering no other
+    /// symbol is a typed-empty answer.
     pub fn similar(
         &self,
         reference: &str,
@@ -229,6 +230,9 @@ impl QueryEngine<'_> {
     ) -> Result<Answer<SimilarItem>, QueryError> {
         let (provenance, freshness) = self.provenance_and_freshness()?;
         let semantic_index = self.semantic_index_view()?;
+        if self.store.semantic_render_of(&subject.canonical_id)?.is_none() {
+            return Ok(Answer::not_comparable(provenance, freshness).estimated(semantic_index));
+        }
         let candidates = similar_candidates(self.store, subject)?;
         if candidates.is_empty() {
             return Ok(Answer::empty(provenance, freshness).estimated(semantic_index));
@@ -364,7 +368,7 @@ pub fn similar_items(
                 symbol: symbol_view(&row),
                 clone_certainty: candidate.clone_certainty,
                 relations: relations.labels(store, &row)?,
-                location: location_of(&row),
+                location: location_of(store, &row)?,
                 content,
                 content_truncated,
             })
@@ -640,7 +644,7 @@ impl QueryEngine<'_> {
             Ok(MutualMember {
                 symbol: symbol_view(&row),
                 relations,
-                location: location_of(&row),
+                location: location_of(self.store, &row)?,
                 content,
                 content_truncated,
             })
@@ -681,17 +685,22 @@ pub fn exclude_relations(mut answer: Answer<SimilarItem>, excluded: &[RelationLa
 }
 
 /// Build one `search` row: identity, location, and content at the requested detail.
-fn search_item(row: &SymbolRow, detail: Detail, max_lines: Option<usize>) -> SearchItem {
+fn search_item(
+    store: &GraphStore,
+    row: &SymbolRow,
+    detail: Detail,
+    max_lines: Option<usize>,
+) -> Result<SearchItem, QueryError> {
     let CappedContent {
         content,
         content_truncated,
     } = projected_row_content(row, detail, max_lines);
-    SearchItem {
+    Ok(SearchItem {
         symbol: symbol_view(row),
-        location: location_of(row),
+        location: location_of(store, row)?,
         content,
         content_truncated,
-    }
+    })
 }
 
 /// The content a `search`/`similar` row carries at `detail`: none at location detail (the

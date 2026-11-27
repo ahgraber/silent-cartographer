@@ -188,6 +188,8 @@ pub fn fixture_index() -> ExtractedIndex {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -228,6 +230,8 @@ pub fn one_doc_index(path: &str, symbols: Vec<ExtractedSymbol>) -> ExtractedInde
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -298,7 +302,7 @@ fn rust_index_at(root: &std::path::Path) -> ExtractedIndex {
         analyzer_name: index.metadata.tool_info.name.clone(),
         analyzer_version: index.metadata.tool_info.version.clone(),
     };
-    finish_rust_translation(&index, &provenance, root)
+    finish_rust_translation(&index, &provenance, root).expect("committed index has readable positions")
 }
 
 /// The Rust fixture's sources, `(scip_document_path, text)`, read from the committed project.
@@ -350,19 +354,36 @@ pub fn python_fixture_index_from(file: &str) -> ExtractedIndex {
 /// The committed Python index `file` under the fixture directory `root`, translated as
 /// [`python_fixture_index_from`] does.
 fn python_index_at(root: &std::path::Path, file: &str) -> ExtractedIndex {
+    translate_python_index(&read_scip_index(root, file), root)
+}
+
+/// The raw SCIP index `file` under the fixture directory `root`.
+///
+/// # Panics
+///
+/// Panics if `file` is missing or fails to parse as a SCIP protobuf.
+pub fn read_scip_index(root: &std::path::Path, file: &str) -> scip::types::Index {
+    let bytes = std::fs::read(root.join(file)).expect("checked-in fixture index present");
+    protobuf::Message::parse_from_bytes(&bytes).expect("valid SCIP protobuf")
+}
+
+/// A raw Python SCIP `index` taken through the shared translation and normalization, as
+/// [`python_fixture_index_from`] takes a committed one.
+pub fn translate_python_index(index: &scip::types::Index, root: &std::path::Path) -> ExtractedIndex {
     use silent_cartographer::semantic::python_adapter::{PythonIndexer, finish_translation};
     use silent_cartographer::semantic::scip::translate_index;
 
-    let path = root.join(file);
-    let bytes = std::fs::read(&path).expect("checked-in Python fixture index present");
-    let index: scip::types::Index = protobuf::Message::parse_from_bytes(&bytes).expect("valid SCIP protobuf");
     let provenance = AnalyzerProvenance {
         analyzer_name: index.metadata.tool_info.name.clone(),
         analyzer_version: index.metadata.tool_info.version.clone(),
     };
     let indexer =
         PythonIndexer::from_analyzer_name(&provenance.analyzer_name).expect("committed fixture from a known indexer");
-    finish_translation(translate_index(&index, &provenance), indexer, root)
+    finish_translation(
+        translate_index(index, &provenance).expect("committed index has readable positions"),
+        indexer,
+        root,
+    )
 }
 
 /// The Python fixture's sources, `(scip_document_path, text)`, read from the committed project.
@@ -481,6 +502,64 @@ pub fn method_overrides_rust_sources() -> Vec<(String, String)> {
     )
 }
 
+/// The committed declaration-spans Python fixture directory (`tests/fixtures/declaration-spans/python`).
+pub fn declaration_spans_python_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/declaration-spans/python")
+}
+
+/// The declaration-spans Python fixture index named `file` (`index.scip` or `ty-scip.scip`).
+pub fn declaration_spans_python_index_from(file: &str) -> ExtractedIndex {
+    python_index_at(&declaration_spans_python_root(), file)
+}
+
+/// The declaration-spans Python fixture's sources, `(scip_document_path, text)`.
+pub fn declaration_spans_python_sources() -> Vec<(String, String)> {
+    read_sources(
+        &declaration_spans_python_root(),
+        &[
+            "pkg/__init__.py",
+            "pkg/blueprint.py",
+            "pkg/config.py",
+            "pkg/constants.py",
+            "pkg/defaults.py",
+            "pkg/guards.py",
+            "pkg/handlers.py",
+            "pkg/lead.py",
+            "pkg/requests.py",
+            "pkg/session.py",
+            "pkg/sole.py",
+            "pkg/sole_user.py",
+            "pkg/use.py",
+        ],
+    )
+}
+
+/// The committed declaration-spans Rust fixture directory (`tests/fixtures/declaration-spans/rust`).
+pub fn declaration_spans_rust_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/declaration-spans/rust")
+}
+
+/// The declaration-spans Rust fixture index.
+pub fn declaration_spans_rust_index() -> ExtractedIndex {
+    rust_index_at(&declaration_spans_rust_root())
+}
+
+/// The declaration-spans Rust fixture's sources, `(scip_document_path, text)`.
+pub fn declaration_spans_rust_sources() -> Vec<(String, String)> {
+    read_sources(
+        &declaration_spans_rust_root(),
+        &[
+            "src/bare.rs",
+            "src/lib.rs",
+            "src/macros.rs",
+            "src/model.rs",
+            "src/sole.rs",
+            "src/sole_user.rs",
+            "src/usage.rs",
+        ],
+    )
+}
+
 /// Write an executable stub tool that answers `--version` with `version`, and — for any other
 /// invocation carrying `--output <path>`, the shape both `rust-analyzer` and `scip-python` are run
 /// with — writes an empty file at `<path>` and exits successfully. An empty SCIP index is a valid one
@@ -535,6 +614,30 @@ pub fn write_refusing_stub(dir: &std::path::Path, name: &str, version: &str, mes
         name,
         &format!(
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"{version}\"\n  exit 0\nfi\necho '{message}' >&2\nexit 1\n"
+        ),
+    )
+}
+
+/// Write an executable stub indexer that answers `--version` with `version` and, for any other
+/// invocation carrying `--output <path>`, copies the SCIP index file `index` to `<path>`.
+pub fn write_index_emitting_stub(
+    dir: &std::path::Path,
+    name: &str,
+    version: &str,
+    index: &std::path::Path,
+) -> std::path::PathBuf {
+    write_executable(
+        dir,
+        name,
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then\n  echo \"{version}\"\n  exit 0\nfi\n\
+             while [ $# -gt 0 ]; do\n\
+             \x20 if [ \"$1\" = \"--output\" ]; then\n    cp '{}' \"$2\"\n    exit 0\n  fi\n\
+             \x20 shift\n\
+             done\n\
+             exit 1\n",
+            index.display()
         ),
     )
 }
@@ -668,6 +771,41 @@ pub fn declared_index(
     let mut index = one_doc_index(doc, symbols);
     index.provenance = backend_provenance(language);
     index
+}
+
+/// The descriptor of the function `alpha` that [`alpha_with_unreadable_occurrences`] declares.
+pub fn alpha_descriptor() -> Descriptor {
+    Descriptor::new("poscrate", vec![DescriptorSegment::new("alpha", SegmentKind::Term)])
+}
+
+/// A one-document index over `language`'s source declaring the function `alpha`, with one
+/// unreadable occurrence of `alpha` per entry of `roles`, paired with the document's source.
+pub fn alpha_with_unreadable_occurrences(
+    language: silent_cartographer::graph::syntax::Language,
+    roles: &[OccurrenceRole],
+) -> (ExtractedIndex, Vec<(String, String)>) {
+    use silent_cartographer::graph::syntax::Language;
+    use silent_cartographer::semantic::model::UnreadableOccurrence;
+
+    let (doc, source) = match language {
+        Language::Rust => ("m.rs", "fn alpha() {}\n"),
+        Language::Python => ("m.py", "def alpha(): pass\n"),
+    };
+    let decl = Decl {
+        segments: &[("alpha", SegmentKind::Term)],
+        kind: SymbolKind::Function,
+        within: "alpha",
+    };
+    let mut index = declared_index(language, doc, source, &[decl]);
+    index.unreadable_occurrences = roles
+        .iter()
+        .map(|&role| UnreadableOccurrence {
+            document_path: doc.to_string(),
+            descriptor: alpha_descriptor(),
+            role,
+        })
+        .collect();
+    (index, vec![(doc.to_string(), source.to_string())])
 }
 
 /// The 1-based line of the first occurrence of `needle` in `source`.
@@ -1043,6 +1181,8 @@ pub fn duplicate_widgets(copies: usize) -> (ExtractedIndex, Vec<(String, String)
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     (index, sources)
 }

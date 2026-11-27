@@ -440,6 +440,8 @@ mod tests {
             targets,
             environment: None,
             local_occurrence_ranges: Default::default(),
+            definition_enclosing_ranges: Default::default(),
+            unreadable_occurrences: Default::default(),
         }
     }
 

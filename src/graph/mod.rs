@@ -11,6 +11,7 @@ pub mod range;
 pub mod rank;
 pub mod schema;
 pub mod store;
+mod supplied;
 pub mod syntax;
 pub mod units;
 
@@ -32,7 +33,8 @@ use store::{
     DiscrepancyRow, EdgeKind, Freshness, GraphStore, IndexMetadata, OccurrenceRow, PersistedClass, RecordedTargets,
     SymbolRow, UnresolvedCallRow, shorten_quoted_text,
 };
-use syntax::Language;
+use supplied::SuppliedSpans;
+use syntax::{Language, MemberKind};
 use units::{UndeterminedUnits, Unit, assign_units, declared_from, document_units, single_parent_map};
 
 /// An error during ingest.
@@ -338,9 +340,23 @@ pub fn ingest_with_params(
             .or_insert(Some(&aligned.symbol));
     }
 
-    // A name -> identity index over persisted type symbols, so an `impl` block attributes its
-    // members to the type it implements.
-    let mut type_by_name: HashMap<String, CanonicalId> = HashMap::new();
+    // The member kind of each symbol whose definition aligned to a member declaration. The syntax
+    // node decides it under every backend, whatever kind the backend gave the symbol.
+    let member_of: HashMap<&CanonicalId, MemberKind> = def_name_span
+        .iter()
+        .filter_map(|(id, (doc, name_span))| {
+            let member = prepared.get(doc)?.declaration_at(*name_span)?.member?;
+            Some((id, member))
+        })
+        .collect();
+
+    // The definitions whose span the backend supplied. Read again below by attribution and tier
+    // content; the duplicate-detection pass reads `supplied.contains(id)` to leave these out.
+    let supplied = SuppliedSpans::build(index, &identities, &prepared, &def_name_span);
+
+    // The persisted in-workspace type and trait symbols with their names, so an `impl` block attributes
+    // its members to the type it implements. An enum variant is not a type an `impl` can name.
+    let mut workspace_types: HashMap<&CanonicalId, &str> = HashMap::new();
     // The identities of every persisted module-kind symbol, so the pass below can recognize a module
     // definition occurrence without re-deriving `sym.kind` from `def_name_span` (which holds only one
     // document per symbol and so cannot answer "is this a module").
@@ -349,15 +365,20 @@ pub fn ingest_with_params(
         let Some(Some(id)) = identities.get(idx) else {
             continue;
         };
-        if matches!(sym.kind, SymbolKind::Type | SymbolKind::Trait)
+        if sym.class == SymbolClass::InWorkspace
+            && matches!(sym.kind, SymbolKind::Type | SymbolKind::Trait)
+            && !member_of.contains_key(id)
             && let Some(name) = sym.terminal_name()
         {
-            type_by_name.entry(name.to_string()).or_insert_with(|| id.clone());
+            workspace_types.insert(id, name);
         }
         if sym.kind == SymbolKind::Module {
             module_ids.insert(id.clone());
         }
     }
+
+    let references_at = references_at(&join_result.aligned);
+    let impl_types = impl_types(&prepared, &workspace_types, &references_at);
 
     // The module symbol defined in each document, so a module-scope reference has a real importer.
     // With duplicate crate roots split into distinct symbols upstream, each module symbol (including
@@ -481,7 +502,7 @@ pub fn ingest_with_params(
             duplicate_keys.push((id.clone(), key.as_str().to_string(), kinded));
             duplicate_members.entry(descriptor).or_default().push(id.clone());
         }
-        let content = definition_content(sym, id, &def_name_span, &prepared);
+        let content = definition_content(sym, id, &def_name_span, &prepared, &supplied);
         let symbol_line_column = match (&content.document_path, content.span) {
             (Some(document), Some((start, end))) => line_column(document, start, end),
             _ => None,
@@ -496,7 +517,10 @@ pub fn ingest_with_params(
         symbol_rows.push(SymbolRow {
             canonical_id: id.clone(),
             display_name,
-            kind: kind_tag(sym.kind).to_string(),
+            kind: member_of
+                .get(id)
+                .map_or_else(|| kind_tag(sym.kind), |member| member.symbol_kind_tag())
+                .to_string(),
             class,
             document_path: content.document_path,
             span: content.span,
@@ -517,11 +541,22 @@ pub fn ingest_with_params(
     // corpus purposes counts contributing children only — a symbol enclosing nothing but name-only
     // symbols (a Python function over its parameter symbols) stays a leaf — so both containment
     // signals below filter through this set.
+    //
+    // A field, a variant, and a class-level variable never contribute, whatever their content.
+    let may_contribute = |id: &CanonicalId| member_of.get(id).is_none_or(|member| member.may_contribute());
     let contributing: std::collections::HashSet<&CanonicalId> = symbol_rows
         .iter()
-        .filter(|row| corpus::row_contributes(row))
+        .filter(|row| may_contribute(&row.canonical_id) && corpus::row_contributes(row))
         .map(|row| &row.canonical_id)
         .collect();
+
+    let attribution = Attribution {
+        definitions_at: &definitions_at,
+        impl_types: &impl_types,
+        member_of: &member_of,
+        supplied: &supplied,
+        prepared: &prepared,
+    };
 
     // Persist aligned occurrences, attributing references to the nearest enclosing persisted symbol.
     for aligned in &join_result.aligned {
@@ -530,17 +565,7 @@ pub fn ingest_with_params(
             OccurrenceRole::Reference => "reference",
         };
         let enclosing_id = if aligned.role == OccurrenceRole::Reference {
-            let source = prepared
-                .get(&aligned.document_path)
-                .map(|doc| doc.tree.source())
-                .unwrap_or_default();
-            enclosing_symbol(
-                &aligned.enclosing,
-                &aligned.document_path,
-                source,
-                &definitions_at,
-                &type_by_name,
-            )
+            attribution.declaration(aligned)
         } else {
             None
         };
@@ -582,7 +607,7 @@ pub fn ingest_with_params(
         {
             continue;
         }
-        if let Some(parent) = parent_of_definition(aligned, &prepared, &definitions_at, &type_by_name) {
+        if let Some(parent) = parent_of_definition(aligned, &prepared, &definitions_at, &impl_types) {
             store.insert_edge(EdgeKind::Contains, &parent, &aligned.symbol)?;
             contains_pairs.push((parent.clone(), aligned.symbol.clone()));
             if contributing.contains(&aligned.symbol) {
@@ -599,26 +624,10 @@ pub fn ingest_with_params(
         if aligned.role != OccurrenceRole::Reference {
             continue;
         }
-        let source = prepared
-            .get(&aligned.document_path)
-            .map(|doc| doc.tree.source())
-            .unwrap_or_default();
-        match enclosing_symbol(
-            &aligned.enclosing,
-            &aligned.document_path,
-            source,
-            &definitions_at,
-            &type_by_name,
-        ) {
-            // A reference from inside a declaration: the declaration uses the referenced symbol.
-            Some(user) => store.insert_edge(EdgeKind::Uses, &user, &aligned.symbol)?,
-            // A module-scope reference (no narrower enclosing declaration): the enclosing module
-            // imports the referenced symbol, when the module is persisted.
-            None => {
-                if let Some(module) = module_by_doc.get(&aligned.document_path) {
-                    store.insert_edge(EdgeKind::Imports, module, &aligned.symbol)?;
-                }
-            }
+        let declaration = attribution.declaration(aligned);
+        insert_dependency_edge(store, declaration.as_ref(), &module_by_doc, aligned)?;
+        if let Some(outer) = attribution.outer_scope(aligned, declaration.as_ref()) {
+            insert_dependency_edge(store, outer.as_ref(), &module_by_doc, aligned)?;
         }
     }
 
@@ -681,7 +690,7 @@ pub fn ingest_with_params(
         &contains_pairs,
         &hierarchy_pairs,
         &definitions_at,
-        &join_result.aligned,
+        &references_at,
     );
     for (method, overridden) in override_edges(language, &prepared, &override_context) {
         store.insert_edge(EdgeKind::Overrides, method, overridden)?;
@@ -721,7 +730,7 @@ pub fn ingest_with_params(
         index,
         &prepared,
         &definitions_at,
-        &type_by_name,
+        &impl_types,
         &module_by_doc,
         &line_column,
     ))?;
@@ -767,7 +776,7 @@ pub fn ingest_with_params(
     }
     let corpus_sources: Vec<corpus::CorpusSource<'_>> = symbol_rows
         .iter()
-        .filter(|row| row.class == PersistedClass::InWorkspace)
+        .filter(|row| row.class == PersistedClass::InWorkspace && may_contribute(&row.canonical_id))
         .map(|row| corpus::CorpusSource {
             canonical_id: &row.canonical_id,
             display_name: &row.display_name,
@@ -842,7 +851,8 @@ pub fn ingest_with_params(
     let (k, w) = (clone::FRAGMENT_KGRAM_LENGTH, clone::FRAGMENT_WINDOW);
     for source in &corpus_sources {
         let callable = matches!(source.kind, "function" | "method");
-        if !source.contributes() || (source.contains_persisted && !callable) {
+        if !source.contributes() || supplied.contains(source.canonical_id) || (source.contains_persisted && !callable)
+        {
             continue;
         }
         let (Some(path), Some(span)) = (source.document_path, source.span) else {
@@ -936,8 +946,8 @@ struct DefinitionContent {
 /// document as its body, its qualified name as its signature, and its signature followed by its
 /// module documentation as its interface (the signature alone when the document carries no
 /// documentation — the same fallback every symbol's interface obeys). Any other
-/// symbol matching no declaration persists its name-span text as body, signature, and interface
-/// alike — the honest, total degradation for a shape the declaration walk did not recognize. An
+/// symbol matching no declaration persists the span the backend supplied, when it supplied one (see
+/// [`SuppliedSpans`]), else its name-span text, as body, signature, and interface alike — the honest, total degradation for a shape the declaration walk did not recognize. An
 /// external symbol, or an in-workspace symbol whose document carries no source, persists no
 /// content.
 ///
@@ -948,6 +958,7 @@ fn definition_content(
     id: &CanonicalId,
     def_name_span: &HashMap<CanonicalId, (String, ByteSpan)>,
     prepared: &PreparedCorpus,
+    supplied: &SuppliedSpans,
 ) -> DefinitionContent {
     if sym.class == SymbolClass::External {
         return DefinitionContent::default();
@@ -973,6 +984,18 @@ fn definition_content(
             span_text: text,
             signature_text: Some(tiers.signature),
             interface_text: Some(tiers.interface),
+        };
+    }
+
+    if let Some((_, span)) = supplied.span_of(id) {
+        let text = source.get(span.start..span.end).map(str::to_string);
+        return DefinitionContent {
+            document_path: Some(doc.clone()),
+            span: Some((span.start, span.end)),
+            header_end: Some(span.end),
+            span_text: text.clone(),
+            signature_text: text.clone(),
+            interface_text: text,
         };
     }
 
@@ -1041,16 +1064,15 @@ pub fn attribution_comparisons() -> usize {
 /// definition-location map — one lookup per chain declaration. A location holding definitions of
 /// more than one persisted symbol resolves to no symbol, and the occurrence attributes as though no
 /// declaration enclosed it. An `impl_item` is not itself a persisted symbol — it associates its
-/// members with the type it implements — so it resolves to the persisted type whose terminal name
-/// equals the impl's type identifier, which is how a method attributes to its type. An empty chain
+/// members with the type it implements — so it resolves to the type [`impl_types`] decided for it,
+/// which is how a method attributes to its type. An empty chain
 /// (or no match) attributes to the module — represented as `None`, which the store reads as "the
 /// module/file itself".
 fn enclosing_symbol(
     chain: &[syntax::SyntaxDeclaration],
     document_path: &str,
-    source: &str,
     definitions_at: &HashMap<(&str, ByteSpan), Option<&CanonicalId>>,
-    type_by_name: &HashMap<String, CanonicalId>,
+    impl_types: &HashMap<(&str, ByteSpan), &CanonicalId>,
 ) -> Option<CanonicalId> {
     for decl in chain {
         #[cfg(test)]
@@ -1063,15 +1085,151 @@ fn enclosing_symbol(
             Some(None) => return None,
             None => {}
         }
-        // An impl block: resolve to the type it implements, by the type identifier's text.
+        // An impl block: resolve to the type it implements.
         if decl.node_kind == "impl_item"
-            && let Some(type_name) = source.get(decl.name_span.start..decl.name_span.end)
-            && let Some(id) = type_by_name.get(type_name)
+            && let Some(&id) = impl_types.get(&(document_path, decl.name_span))
         {
             return Some(id.clone());
         }
     }
     None
+}
+
+/// Every distinct identity aligned as a reference at each location. A name that denotes several
+/// symbols is visible as such, so it yields no edge and the result does not depend on occurrence
+/// order.
+fn references_at(aligned: &[AlignedOccurrence]) -> HashMap<(&str, ByteSpan), Vec<&CanonicalId>> {
+    let mut references_at: HashMap<(&str, ByteSpan), Vec<&CanonicalId>> = HashMap::new();
+    for occurrence in aligned.iter().filter(|o| o.role == OccurrenceRole::Reference) {
+        let ids = references_at
+            .entry((occurrence.document_path.as_str(), occurrence.name_span))
+            .or_default();
+        if !ids.contains(&&occurrence.symbol) {
+            ids.push(&occurrence.symbol);
+        }
+    }
+    references_at
+}
+
+/// The persisted type or trait each `impl` block's self type names, keyed by document and the span
+/// of the self type. A self type's name token resolves through the references aligned at exactly
+/// that token: one symbol, which must be a workspace type or trait, else no type. A token the
+/// indexer recorded nothing at resolves by its text to the one workspace type or trait of that
+/// name, else no type. A self type with no name token names no type.
+fn impl_types<'a>(
+    prepared: &'a PreparedCorpus,
+    workspace_types: &HashMap<&'a CanonicalId, &str>,
+    references_at: &HashMap<(&'a str, ByteSpan), Vec<&'a CanonicalId>>,
+) -> HashMap<(&'a str, ByteSpan), &'a CanonicalId> {
+    let mut by_name: HashMap<&str, Vec<&CanonicalId>> = HashMap::new();
+    for (&id, &name) in workspace_types {
+        by_name.entry(name).or_default().push(id);
+    }
+    let mut resolved = HashMap::new();
+    for (path, doc) in prepared.iter() {
+        for (type_span, name_span) in doc.tree.impl_self_types() {
+            let Some(name_span) = name_span else {
+                continue;
+            };
+            let id = match references_at.get(&(path, name_span)).map(Vec::as_slice) {
+                Some(&[id]) => workspace_types.contains_key(id).then_some(id),
+                Some(_) => None,
+                None => match doc
+                    .tree
+                    .text_at(name_span)
+                    .and_then(|name| by_name.get(name))
+                    .map(Vec::as_slice)
+                {
+                    Some(&[id]) => Some(id),
+                    _ => None,
+                },
+            };
+            if let Some(id) = id {
+                resolved.insert((path, type_span), id);
+            }
+        }
+    }
+    resolved
+}
+
+/// What attributing a reference occurrence to a declaration reads from the build.
+struct Attribution<'a> {
+    definitions_at: &'a HashMap<(&'a str, ByteSpan), Option<&'a CanonicalId>>,
+    impl_types: &'a HashMap<(&'a str, ByteSpan), &'a CanonicalId>,
+    member_of: &'a HashMap<&'a CanonicalId, MemberKind>,
+    supplied: &'a SuppliedSpans,
+    prepared: &'a PreparedCorpus,
+}
+
+impl Attribution<'_> {
+    /// The persisted declaration a reference occurrence attributes to: the definition whose
+    /// backend-supplied span contains it, which is narrower than any syntax declaration containing
+    /// that span, else the nearest persisted declaration of its enclosing chain. `None` attributes
+    /// to the module.
+    fn declaration(&self, aligned: &AlignedOccurrence) -> Option<CanonicalId> {
+        if let Some(id) = self
+            .supplied
+            .narrowest_at(&aligned.document_path, aligned.name_span.start)
+        {
+            return Some(id.clone());
+        }
+        enclosing_symbol(
+            &aligned.enclosing,
+            &aligned.document_path,
+            self.definitions_at,
+            self.impl_types,
+        )
+    }
+
+    /// The scope outside a reference's declaration that also depends on the referenced symbol, when
+    /// the declaration is a member, the declaration whose attributes or decorators hold the
+    /// reference, or a definition whose span the backend supplied. The scope is the nearest
+    /// persisted declaration outside that declaration and outside every member, or the module
+    /// (`Some(None)`). `None` when the reference's declaration is none of those.
+    fn outer_scope(
+        &self,
+        aligned: &AlignedOccurrence,
+        declaration: Option<&CanonicalId>,
+    ) -> Option<Option<CanonicalId>> {
+        let declaration = declaration?;
+        let doc = self.prepared.get(&aligned.document_path)?;
+        let narrow_definition = self.supplied.contains(declaration) || self.member_of.contains_key(declaration);
+        let by_attributes = !narrow_definition && doc.tree.within_attributes(aligned.name_span.start);
+        if !narrow_definition && !by_attributes {
+            return None;
+        }
+        let outside: Vec<syntax::SyntaxDeclaration> = aligned
+            .enclosing
+            .iter()
+            .skip(usize::from(by_attributes))
+            .filter(|decl| decl.member.is_none())
+            .cloned()
+            .collect();
+        Some(enclosing_symbol(
+            &outside,
+            &aligned.document_path,
+            self.definitions_at,
+            self.impl_types,
+        ))
+    }
+}
+
+/// Persist the dependency edge of a reference whose scope is `scope`: a `uses` edge from the
+/// declaration, or an `imports` edge from the document's module when `scope` is `None` and the
+/// module is persisted. Insertion is idempotent.
+fn insert_dependency_edge(
+    store: &GraphStore,
+    scope: Option<&CanonicalId>,
+    module_by_doc: &HashMap<String, CanonicalId>,
+    aligned: &AlignedOccurrence,
+) -> rusqlite::Result<()> {
+    match scope {
+        Some(user) => store.insert_edge(EdgeKind::Uses, user, &aligned.symbol),
+        None => match module_by_doc.get(&aligned.document_path) {
+            Some(module) => store.insert_edge(EdgeKind::Imports, module, &aligned.symbol),
+            None => Ok(()),
+        },
+    }
 }
 
 /// What the override pass reads: the persisted methods by container and name, the `type_hierarchy`
@@ -1084,10 +1242,8 @@ struct OverrideContext<'a> {
     methods: HashMap<&'a CanonicalId, HashMap<&'a str, Vec<&'a CanonicalId>>>,
     /// The `(class, base)` pairs of this build's `type_hierarchy` edges.
     hierarchy: std::collections::HashSet<(&'a CanonicalId, &'a CanonicalId)>,
-    /// Every distinct identity aligned as a reference at a location. Unlike the first-wins map the
-    /// `type_hierarchy` derivation reads, a name that denotes several symbols is visible as such,
-    /// so it yields no edge and the result does not depend on occurrence order.
-    references_at: HashMap<(&'a str, ByteSpan), Vec<&'a CanonicalId>>,
+    /// Every distinct identity aligned as a reference at a location, as [`references_at`] builds it.
+    references_at: &'a HashMap<(&'a str, ByteSpan), Vec<&'a CanonicalId>>,
     definitions_at: &'a HashMap<(&'a str, ByteSpan), Option<&'a CanonicalId>>,
 }
 
@@ -1097,7 +1253,7 @@ impl<'a> OverrideContext<'a> {
         contains: &'a [(CanonicalId, CanonicalId)],
         hierarchy: &'a [(CanonicalId, CanonicalId)],
         definitions_at: &'a HashMap<(&'a str, ByteSpan), Option<&'a CanonicalId>>,
-        aligned: &'a [join::AlignedOccurrence],
+        references_at: &'a HashMap<(&'a str, ByteSpan), Vec<&'a CanonicalId>>,
     ) -> Self {
         let symbols: HashMap<&CanonicalId, (&str, &str)> = symbol_rows
             .iter()
@@ -1112,15 +1268,6 @@ impl<'a> OverrideContext<'a> {
                     .entry(name)
                     .or_default()
                     .push(child);
-            }
-        }
-        let mut references_at: HashMap<(&str, ByteSpan), Vec<&CanonicalId>> = HashMap::new();
-        for occurrence in aligned.iter().filter(|o| o.role == OccurrenceRole::Reference) {
-            let ids = references_at
-                .entry((occurrence.document_path.as_str(), occurrence.name_span))
-                .or_default();
-            if !ids.contains(&&occurrence.symbol) {
-                ids.push(&occurrence.symbol);
             }
         }
         Self {
@@ -1284,8 +1431,12 @@ fn discrepancy_links(
             .flatten();
         match group {
             Some(members) => links.extend(members.iter().map(|id| (discrepancy_id, id.clone()))),
-            None if persisted.contains(&occ.symbol) => links.push((discrepancy_id, occ.symbol.clone())),
-            None => {}
+            None => links.extend(
+                occ.symbol
+                    .iter()
+                    .filter(|id| persisted.contains(id))
+                    .map(|id| (discrepancy_id, id.clone())),
+            ),
         }
     }
     links
@@ -1301,7 +1452,7 @@ fn unresolved_calls(
     index: &ExtractedIndex,
     prepared: &PreparedCorpus,
     definitions_at: &HashMap<(&str, ByteSpan), Option<&CanonicalId>>,
-    type_by_name: &HashMap<String, CanonicalId>,
+    impl_types: &HashMap<(&str, ByteSpan), &CanonicalId>,
     module_by_doc: &HashMap<String, CanonicalId>,
     line_column: &dyn Fn(&str, usize, usize) -> Option<LineColumnSpan>,
 ) -> Vec<UnresolvedCallRow> {
@@ -1331,13 +1482,12 @@ fn unresolved_calls(
                     .filter_map(move |&range| range_to_span(doc.tree.source(), &doc.line_index, range, encoding))
             })
             .collect();
-        let source = doc.tree.source();
         for call in doc.tree.calls() {
             if covered.contains(&call.name_span) {
                 continue;
             }
             let chain = doc.tree.enclosing_declarations(call.name_span.start);
-            let enclosing_id = enclosing_symbol(&chain, path, source, definitions_at, type_by_name)
+            let enclosing_id = enclosing_symbol(&chain, path, definitions_at, impl_types)
                 .or_else(|| module_by_doc.get(path).cloned());
             let receiver = call
                 .receiver_span
@@ -1363,19 +1513,13 @@ fn parent_of_definition(
     aligned: &AlignedOccurrence,
     prepared: &PreparedCorpus,
     definitions_at: &HashMap<(&str, ByteSpan), Option<&CanonicalId>>,
-    type_by_name: &HashMap<String, CanonicalId>,
+    impl_types: &HashMap<(&str, ByteSpan), &CanonicalId>,
 ) -> Option<CanonicalId> {
     let doc = prepared.get(&aligned.document_path)?;
     let chain = doc.tree.enclosing_declarations(aligned.name_span.start);
     let parent_chain: Vec<syntax::SyntaxDeclaration> =
         chain.into_iter().filter(|d| d.name_span != aligned.name_span).collect();
-    enclosing_symbol(
-        &parent_chain,
-        &aligned.document_path,
-        doc.tree.source(),
-        definitions_at,
-        type_by_name,
-    )
+    enclosing_symbol(&parent_chain, &aligned.document_path, definitions_at, impl_types)
 }
 
 /// Classify every persisted in-workspace symbol as test code or not, from statically observable
@@ -1611,6 +1755,8 @@ pub(crate) mod work_bound_fixture {
             targets: Default::default(),
             environment: None,
             local_occurrence_ranges: Default::default(),
+            definition_enclosing_ranges: Default::default(),
+            unreadable_occurrences: Default::default(),
         }
     }
 }

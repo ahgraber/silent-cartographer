@@ -722,12 +722,11 @@ fn an_unresolved_position_subject_is_absent_with_no_marker() {
     );
 }
 
-// _(A subject outside the corpus is typed absence with the marker)_ — a resolved subject that
-// contributes no passage (an external symbol) has no representation to compare. The corpus
-// holds other symbols, so a ranking pass would have produced found rows: the empty answer can only
-// come from the no-representation return, and it carries the marker and provenance.
+// _(A subject outside the corpus has no comparable content)_ — a resolved subject that contributes
+// no passage (an external symbol) is answered as not comparable. The corpus holds other symbols, so
+// the answer is distinct from the typed-empty answer of a corpus that holds only the subject.
 #[test]
-fn a_subject_with_no_passage_is_typed_absence_with_the_marker() {
+fn an_external_subject_is_not_comparable_and_keeps_the_marker() {
     let mut symbols = clone_symbols();
     symbols.push(one_occ_symbol(
         "depcrate",
@@ -746,12 +745,10 @@ fn a_subject_with_no_passage_is_typed_absence_with_the_marker() {
 
     let engine = engine_over(&store, &srcs);
     let answer = engine.similar("Widget", Detail::Signature, None).unwrap();
-    assert!(matches!(answer.outcome, Outcome::Empty));
-    // The marker and its provenance are one value, so carrying the marker is carrying the
-    // provenance — there is no longer a second thing to assert.
+    assert!(matches!(answer.outcome, Outcome::NotComparable), "{:?}", answer.outcome);
     assert!(
         matches!(answer.classification, Some(Classification::Estimation { .. })),
-        "the empty answer carries the marker and its provenance"
+        "the answer carries the estimation marker and its provenance"
     );
 }
 
@@ -2569,7 +2566,7 @@ def plain(x):
 pub fn core(x: u32) -> u32 { x + 1 }
 #[test]
 fn verifies_core() { core(1); }
-pub fn plain(text: &str) -> usize { text.len() }
+pub fn plain(text: &str) -> usize { text.trim().len() }
 ",
                 decls: vec![
                     decl(CORE, SymbolKind::Function, "pub fn core(x: u32)"),

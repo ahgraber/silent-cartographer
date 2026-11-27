@@ -141,6 +141,10 @@ pub enum LocalityRule {
     /// The innermost declaration enclosing the occurrence that contains any same-document twin's
     /// definition contains exactly one of them; that twin is selected.
     DeclarationScope,
+    /// A Python occurrence evaluated before a twin's own name is bound (inside its decorators, or
+    /// inside it when it is a variable assignment): the nearest preceding same-document twin that is
+    /// a statement of the same block is selected, and the twin itself never is.
+    PrecedingBinding,
 }
 
 impl LocalityRule {
@@ -152,6 +156,7 @@ impl LocalityRule {
             LocalityRule::TargetMetadata => "target_metadata",
             LocalityRule::UnitMembership => "unit_membership",
             LocalityRule::DeclarationScope => "declaration_scope",
+            LocalityRule::PrecedingBinding => "preceding_binding",
         }
     }
 }
@@ -168,6 +173,8 @@ pub enum JoinOutcome {
     /// A non-definition occurrence of a descriptor shared by more than one distinct definition: the
     /// backend cannot say which twin it means, so it is attributed to none.
     DuplicateAmbiguous,
+    /// The backend supplied no position for the occurrence that could be read in any encoding.
+    UnreadablePosition,
 }
 
 impl JoinOutcome {
@@ -178,6 +185,7 @@ impl JoinOutcome {
             JoinOutcome::TextMismatch => "text_mismatch",
             JoinOutcome::SemanticOnly => "semantic_only",
             JoinOutcome::DuplicateAmbiguous => "duplicate_ambiguous",
+            JoinOutcome::UnreadablePosition => "unreadable_position",
         }
     }
 }
@@ -208,8 +216,9 @@ pub struct AlignedOccurrence {
 /// An occurrence whose location did not reconcile with the syntax at that location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnalignedOccurrence {
-    /// The canonical identity of the symbol the occurrence belongs to.
-    pub symbol: CanonicalId,
+    /// The canonical identity of the symbol the occurrence belongs to. Absent for an
+    /// unreadable-position occurrence whose descriptor names no single persisted symbol.
+    pub symbol: Option<CanonicalId>,
     /// The document the occurrence sits in.
     pub document_path: String,
     /// The occurrence role.
@@ -232,7 +241,7 @@ pub struct UnalignedOccurrence {
 /// outcomes.
 ///
 /// The per-rule acceptance counts and the refusal counts (`text_mismatch + semantic_only +
-/// duplicate_ambiguous`) together equal the total semantic occurrences processed; `syntax_only`
+/// duplicate_ambiguous + unreadable_position`) together equal the total semantic occurrences processed; `syntax_only`
 /// counts unresolved syntactic constructs separately.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JoinAccounting {
@@ -246,6 +255,8 @@ pub struct JoinAccounting {
     pub semantic_only: u64,
     /// Non-definition occurrences of a descriptor shared by more than one distinct definition.
     pub duplicate_ambiguous: u64,
+    /// Occurrences whose position the backend supplied in no readable form.
+    pub unreadable_position: u64,
     /// Syntactic declarations the backend did not resolve to any symbol.
     pub syntax_only: u64,
 }
@@ -261,6 +272,7 @@ impl JoinAccounting {
         text_mismatch: u64,
         semantic_only: u64,
         duplicate_ambiguous: u64,
+        unreadable_position: u64,
         syntax_only: u64,
     ) -> Self {
         Self {
@@ -268,6 +280,7 @@ impl JoinAccounting {
             text_mismatch,
             semantic_only,
             duplicate_ambiguous,
+            unreadable_position,
             syntax_only,
         }
     }
@@ -282,6 +295,7 @@ impl JoinAccounting {
         text_mismatch: u64,
         semantic_only: u64,
         duplicate_ambiguous: u64,
+        unreadable_position: u64,
         syntax_only: u64,
     ) -> Self {
         let mut aligned = [0u64; AlignmentRule::COUNT];
@@ -293,6 +307,7 @@ impl JoinAccounting {
             text_mismatch,
             semantic_only,
             duplicate_ambiguous,
+            unreadable_position,
             syntax_only,
         }
     }
@@ -323,7 +338,11 @@ impl JoinAccounting {
 
     /// The total semantic occurrences processed (all acceptance buckets plus all refusal outcomes).
     pub fn total_semantic(&self) -> u64 {
-        self.aligned_total() + self.text_mismatch + self.semantic_only + self.duplicate_ambiguous
+        self.aligned_total()
+            + self.text_mismatch
+            + self.semantic_only
+            + self.duplicate_ambiguous
+            + self.unreadable_position
     }
 }
 
@@ -482,7 +501,7 @@ pub fn join(
                     range_to_span(doc.tree.source(), &doc.line_index, occ.range, encoding)
                 });
                 unaligned.push(UnalignedOccurrence {
-                    symbol: identity.clone(),
+                    symbol: Some(identity.clone()),
                     document_path: occ.document_path.clone(),
                     role: occ.role,
                     outcome: JoinOutcome::DuplicateAmbiguous,
@@ -497,7 +516,7 @@ pub fn join(
                 // No source for the document: cannot reconcile, count as semantic-only.
                 accounting.semantic_only += 1;
                 unaligned.push(UnalignedOccurrence {
-                    symbol: identity.clone(),
+                    symbol: Some(identity.clone()),
                     document_path: occ.document_path.clone(),
                     role: occ.role,
                     outcome: JoinOutcome::SemanticOnly,
@@ -516,7 +535,7 @@ pub fn join(
             let Some(span) = range_to_span(source, &doc.line_index, occ.range, encoding) else {
                 accounting.semantic_only += 1;
                 unaligned.push(UnalignedOccurrence {
-                    symbol: identity.clone(),
+                    symbol: Some(identity.clone()),
                     document_path: occ.document_path.clone(),
                     role: occ.role,
                     outcome: JoinOutcome::SemanticOnly,
@@ -558,7 +577,7 @@ pub fn join(
                     Some(name_span) => {
                         accounting.text_mismatch += 1;
                         unaligned.push(UnalignedOccurrence {
-                            symbol: identity.clone(),
+                            symbol: Some(identity.clone()),
                             document_path: occ.document_path.clone(),
                             role: occ.role,
                             outcome: JoinOutcome::TextMismatch,
@@ -571,7 +590,7 @@ pub fn join(
                     None if doc.tree.has_construct_at(span) => {
                         accounting.text_mismatch += 1;
                         unaligned.push(UnalignedOccurrence {
-                            symbol: identity.clone(),
+                            symbol: Some(identity.clone()),
                             document_path: occ.document_path.clone(),
                             role: occ.role,
                             outcome: JoinOutcome::TextMismatch,
@@ -584,7 +603,7 @@ pub fn join(
                     None => {
                         accounting.semantic_only += 1;
                         unaligned.push(UnalignedOccurrence {
-                            symbol: identity.clone(),
+                            symbol: Some(identity.clone()),
                             document_path: occ.document_path.clone(),
                             role: occ.role,
                             outcome: JoinOutcome::SemanticOnly,
@@ -704,17 +723,25 @@ pub fn join(
                 continue;
             }
 
-            // Document-grained locality first (defining-document, module-chain, then target
-            // membership); when all decline, declaration-scope locality tries to settle a
-            // same-document twin group from the occurrence's enclosing-declaration chain.
-            let selection = select_twin(&occ.document_path, twins, parent_of)
-                .or_else(|| select_twin_by_unit(&occ.document_path, twins, document_unit, &unit_of_identity))
-                .or_else(|| {
-                    let d = doc?;
-                    let span = span?;
-                    let encoding = index.encoding_for(&occ.document_path)?;
-                    select_twin_by_scope(&occ.document_path, span, twins, d, encoding)
+            // A Python occurrence evaluated before a twin's own name is bound is decided first, so no
+            // later rule can settle it to that twin. Otherwise document-grained locality runs
+            // (defining-document, module-chain, then target membership); when all decline,
+            // declaration-scope locality tries to settle a same-document twin group from the
+            // occurrence's enclosing-declaration chain.
+            let located = doc.zip(span).zip(index.encoding_for(&occ.document_path));
+            let preceding = located
+                .filter(|_| language == Language::Python)
+                .and_then(|((d, span), encoding)| {
+                    select_twin_by_preceding_binding(&occ.document_path, span, twins, d, encoding)
                 });
+            let selection = preceding.unwrap_or_else(|| {
+                select_twin(&occ.document_path, twins, parent_of)
+                    .or_else(|| select_twin_by_unit(&occ.document_path, twins, document_unit, &unit_of_identity))
+                    .or_else(|| {
+                        let ((d, span), encoding) = located?;
+                        select_twin_by_scope(&occ.document_path, span, twins, d, encoding)
+                    })
+            });
             let Some((twin_symbol, identity, locality)) = selection else {
                 record_group_ambiguous(
                     occ,
@@ -733,7 +760,7 @@ pub fn join(
                 // semantic-only, keyed to the locality-selected twin.
                 accounting.semantic_only += 1;
                 unaligned.push(UnalignedOccurrence {
-                    symbol: identity.clone(),
+                    symbol: Some(identity.clone()),
                     document_path: occ.document_path.clone(),
                     role: occ.role,
                     outcome: JoinOutcome::SemanticOnly,
@@ -792,8 +819,8 @@ pub fn join(
             JoinOutcome::TextMismatch => accounting.text_mismatch -= 1,
             JoinOutcome::SemanticOnly => accounting.semantic_only -= 1,
             JoinOutcome::DuplicateAmbiguous => accounting.duplicate_ambiguous -= 1,
-            // Refusals never carry the aligned outcome; nothing to release.
-            JoinOutcome::Aligned => {}
+            // Neither is a span-bearing refusal, so neither reaches the alias rule.
+            JoinOutcome::Aligned | JoinOutcome::UnreadablePosition => {}
         }
         accounting.accept(AlignmentRule::ImportAlias);
         let enclosing = prepared
@@ -805,7 +832,7 @@ pub fn join(
             .or_default()
             .push(name_span);
         aligned.push(AlignedOccurrence {
-            symbol: refusal.symbol,
+            symbol: refusal.symbol.expect("an alias-accepted refusal names its symbol"),
             document_path: refusal.document_path,
             name_span,
             role: refusal.role,
@@ -814,7 +841,33 @@ pub fn join(
             enclosing,
         });
     }
-    let unaligned = still_unaligned;
+    let mut unaligned = still_unaligned;
+
+    // Occurrences the backend gave no readable position: each is refused on its own outcome and
+    // carries no location. A reference links to its symbol only when its descriptor names exactly
+    // one persisted symbol.
+    for occ in &index.unreadable_occurrences {
+        let mut named = index
+            .symbols
+            .iter()
+            .zip(identities)
+            .filter(|(symbol, _)| symbol.descriptor.as_ref() == Some(&occ.descriptor));
+        let symbol = match (named.next(), named.next()) {
+            (Some((_, Some(identity))), None) => Some(identity.clone()),
+            _ => None,
+        };
+        accounting.unreadable_position += 1;
+        unaligned.push(UnalignedOccurrence {
+            symbol,
+            document_path: occ.document_path.clone(),
+            role: occ.role,
+            outcome: JoinOutcome::UnreadablePosition,
+            span: None,
+            expected_name: occ.descriptor.terminal_name().unwrap_or_default().to_string(),
+            found_text: None,
+            duplicate_group: None,
+        });
+    }
 
     // Syntax-only: declarations in a parsed document whose name node no aligned occurrence matched.
     for (path, doc) in &prepared {
@@ -858,7 +911,7 @@ fn alias_acceptance(
             continue;
         }
         let verified = aligned_here.iter().any(|(sp, id)| {
-            *id == refusal.symbol && (*sp == binding.target_token_span || *sp == binding.binding_span)
+            refusal.symbol.as_ref() == Some(id) && (*sp == binding.target_token_span || *sp == binding.binding_span)
         });
         if verified {
             return Some(name_span);
@@ -917,7 +970,7 @@ fn join_group_occurrence(
             Some(name_span) => {
                 accounting.text_mismatch += 1;
                 unaligned.push(UnalignedOccurrence {
-                    symbol: identity.clone(),
+                    symbol: Some(identity.clone()),
                     document_path: occ.document_path.clone(),
                     role: occ.role,
                     outcome: JoinOutcome::TextMismatch,
@@ -930,7 +983,7 @@ fn join_group_occurrence(
             None if doc.tree.has_construct_at(span) => {
                 accounting.text_mismatch += 1;
                 unaligned.push(UnalignedOccurrence {
-                    symbol: identity.clone(),
+                    symbol: Some(identity.clone()),
                     document_path: occ.document_path.clone(),
                     role: occ.role,
                     outcome: JoinOutcome::TextMismatch,
@@ -943,7 +996,7 @@ fn join_group_occurrence(
             None => {
                 accounting.semantic_only += 1;
                 unaligned.push(UnalignedOccurrence {
-                    symbol: identity.clone(),
+                    symbol: Some(identity.clone()),
                     document_path: occ.document_path.clone(),
                     role: occ.role,
                     outcome: JoinOutcome::SemanticOnly,
@@ -980,7 +1033,7 @@ fn record_group_ambiguous(
     // identity base. Groups whose descriptors differ only in segment kind share that base, so the
     // descriptor itself is recorded to tell them apart.
     unaligned.push(UnalignedOccurrence {
-        symbol: group_identity.clone(),
+        symbol: Some(group_identity.clone()),
         document_path: occ.document_path.clone(),
         role: occ.role,
         outcome: JoinOutcome::DuplicateAmbiguous,
@@ -1116,6 +1169,58 @@ fn select_twin_by_unit<'a>(
     super::exactly_one(belonging).map(|(symbol, identity, _)| (*symbol, *identity, LocalityRule::UnitMembership))
 }
 
+/// The twins defined in `document_path`, each with its definition byte span. `None` when any such
+/// twin's definition does not normalize onto the source.
+fn same_document_twins<'a>(
+    document_path: &str,
+    twins: &[(&'a ExtractedSymbol, &'a CanonicalId, &'a str)],
+    doc: &PreparedDocument,
+    encoding: crate::semantic::model::PositionEncoding,
+) -> Option<Vec<(ByteSpan, &'a ExtractedSymbol, &'a CanonicalId)>> {
+    let mut local_twins = Vec::new();
+    for (symbol, identity, def_doc) in twins {
+        if *def_doc != document_path {
+            continue;
+        }
+        let def = symbol.definition()?;
+        let def_span = range_to_span(doc.tree.source(), &doc.line_index, def.range, encoding)?;
+        local_twins.push((def_span, *symbol, *identity));
+    }
+    Some(local_twins)
+}
+
+/// Decide a Python occurrence that Python evaluates before it binds the name of one of its own twins
+/// D (inside D's decorators, or anywhere inside D when D is a variable assignment). D is never
+/// selected: the nearest same-document twin whose definition precedes the occurrence is selected when
+/// its declaration is a direct statement of the same block as D's, otherwise the occurrence is
+/// refused.
+///
+/// The outer `None` means the occurrence is in no such position and the other locality rules apply;
+/// `Some(None)` is a refusal.
+fn select_twin_by_preceding_binding<'a>(
+    document_path: &str,
+    span: ByteSpan,
+    twins: &[(&'a ExtractedSymbol, &'a CanonicalId, &'a str)],
+    doc: &PreparedDocument,
+    encoding: crate::semantic::model::PositionEncoding,
+) -> Option<Option<(&'a ExtractedSymbol, &'a CanonicalId, LocalityRule)>> {
+    let local_twins = same_document_twins(document_path, twins, doc, encoding)?;
+    let (bound_span, _, _) = local_twins
+        .iter()
+        .find(|(def_span, _, _)| doc.tree.precedes_binding(span.start, *def_span))?;
+    let preceding = local_twins
+        .iter()
+        .filter(|(def_span, _, _)| def_span.start < span.start && def_span != bound_span)
+        .max_by_key(|(def_span, _, _)| def_span.start);
+    Some(preceding.and_then(|(def_span, symbol, identity)| {
+        doc.tree.same_statement_block(*bound_span, *def_span).then_some((
+            *symbol,
+            *identity,
+            LocalityRule::PrecedingBinding,
+        ))
+    }))
+}
+
 /// Select the unique twin by declaration scope: the innermost declaration enclosing the occurrence
 /// whose full span contains at least one same-document twin's definition decides; exactly one twin
 /// inside it is selected, more than one declines, and a chain with no twin-bearing declaration
@@ -1132,16 +1237,7 @@ fn select_twin_by_scope<'a>(
     doc: &PreparedDocument,
     encoding: crate::semantic::model::PositionEncoding,
 ) -> Option<(&'a ExtractedSymbol, &'a CanonicalId, LocalityRule)> {
-    // Same-document twins with their definition byte spans.
-    let mut local_twins: Vec<(ByteSpan, &'a ExtractedSymbol, &'a CanonicalId)> = Vec::new();
-    for (symbol, identity, def_doc) in twins {
-        if *def_doc != document_path {
-            continue;
-        }
-        let def = symbol.definition()?;
-        let def_span = range_to_span(doc.tree.source(), &doc.line_index, def.range, encoding)?;
-        local_twins.push((def_span, symbol, identity));
-    }
+    let local_twins = same_document_twins(document_path, twins, doc, encoding)?;
     if local_twins.is_empty() {
         return None;
     }
@@ -1476,10 +1572,17 @@ fn is_relative_module_path(text: &str) -> bool {
 /// Whether a symbol is a legitimate target for the self-keyword rule: a plain type, or the impl
 /// symbol rust-analyzer actually resolves `Self` to — kind `Other` with an `impl` path segment in
 /// its descriptor (`impl` is a keyword, so the segment name can never collide with a user symbol).
-/// The impl-header base-name cross-check carries the rule's exactness either way.
+/// The impl-header base-name cross-check carries the rule's exactness either way. A type nested in a
+/// type is an enum variant, which no `impl` names, so it is not a target.
 fn is_self_target(symbol: &ExtractedSymbol) -> bool {
     match symbol.kind {
-        SymbolKind::Type => true,
+        SymbolKind::Type => !symbol.descriptor.as_ref().is_some_and(|d| {
+            d.segments
+                .iter()
+                .rev()
+                .nth(1)
+                .is_some_and(|parent| parent.kind == SegmentKind::Type)
+        }),
         SymbolKind::Other => symbol
             .descriptor
             .as_ref()

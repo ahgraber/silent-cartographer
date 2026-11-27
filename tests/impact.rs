@@ -405,7 +405,8 @@ fn rename_plus_edit_resolves_at_the_pre_change_path() {
 }
 
 // _(Deleted symbol)_ — with an index matching the pre-change state, deleting the indexed file still
-// resolves every declaration it held from the pre-change side and reports their dependents.
+// resolves every declaration it held from the pre-change side and reports their dependents. The
+// inline module `net` is one of them: it fills the file, and it is still not the file's own module.
 #[test]
 fn deleted_symbol_resolves_from_the_pre_change_side() {
     let (repo, db, _ws) = setup_repo_with_index();
@@ -421,6 +422,7 @@ fn deleted_symbol_resolves_from_the_pre_change_side() {
             "Client".to_string(),
             "connect".to_string(),
             "disconnect".to_string(),
+            "net".to_string(),
             "open".to_string(),
         ],
         "the whole deleted file's declarations resolve from the pre-change side: {report}"
@@ -569,26 +571,27 @@ fn bad_revspec_exits_usage_before_any_traversal() {
     );
 }
 
-// _(Comment-only change)_ — a change that adds a comment line in the gap between declarations exits
-// 0 and reports the typed-empty answer, not the file module's whole dependent set.
+/// The fixture source with a comment line added after the closing brace of `mod net`, where the
+/// only declaration that contains it is the file's own module.
+fn source_with_a_comment_outside_every_declaration() -> String {
+    let mut lines: Vec<&str> = support::SOURCE.lines().collect();
+    assert_eq!(
+        lines.last(),
+        Some(&"}"),
+        "the fixture ends with the closing brace of `mod net`"
+    );
+    lines.push("// just a comment");
+    let mut edited = lines.join("\n");
+    edited.push('\n');
+    edited
+}
+
+// _(Comment-only change)_ — a change that adds a comment line outside every declaration exits 0 and
+// reports the typed-empty answer, not the file module's whole dependent set.
 #[test]
 fn comment_only_change_exits_success_with_typed_empty_answer() {
     let (repo, db, _ws) = setup_repo_with_index();
-
-    // Inserted right after the `impl Client { ... }` block's closing brace (line 6): the insertion
-    // point's anchor sits in the gap between declarations, so the only span it overlaps is the
-    // file-spanning module's, which the whole-file-span exclusion drops.
-    //
-    // The source keeps its natural trailing newline, so the module's parsed span stops one byte
-    // short of the document's length — a declaration's span ends at its last token, and whether the
-    // file's final newline falls inside it is a property of the grammar. That one byte must not
-    // decide whether a comment edit reports the file's entire dependent set, which is why the
-    // exclusion compares the tail after trimming rather than by exact length.
-    let mut lines: Vec<&str> = support::SOURCE.lines().collect();
-    lines.insert(6, "    // just a comment");
-    let mut edited = lines.join("\n");
-    edited.push('\n');
-    repo.write(support::DOC, &edited);
+    repo.write(support::DOC, &source_with_a_comment_outside_every_declaration());
 
     let answer = run_impact_json(&repo, &db, &[]);
     let report = report(&answer);
@@ -613,11 +616,7 @@ fn comment_only_change_exits_success_with_typed_empty_answer() {
 #[test]
 fn a_comment_only_diff_renders_the_definite_none_line() {
     let (repo, db, _ws) = setup_repo_with_index();
-    let mut lines: Vec<&str> = support::SOURCE.lines().collect();
-    lines.insert(6, "    // just a comment");
-    let mut edited = lines.join("\n");
-    edited.push('\n');
-    repo.write(support::DOC, &edited);
+    repo.write(support::DOC, &source_with_a_comment_outside_every_declaration());
 
     let text = run_impact_human(&repo, &db, &[]);
     assert!(
@@ -625,6 +624,28 @@ fn a_comment_only_diff_renders_the_definite_none_line() {
         "{text}"
     );
     assert!(!text.contains("no resolved dependent recorded"), "{text}");
+}
+
+// _(An insertion seeds the innermost declaration that contains it)_ — a line added between the
+// declarations inside `mod net` belongs to that module. `net` fills the file, and it is still a
+// declaration with a header, unlike the file's own module, so it is the seed.
+#[test]
+fn a_line_inserted_inside_an_inline_module_seeds_that_module() {
+    let (repo, db, _ws) = setup_repo_with_index();
+    let mut lines: Vec<&str> = support::SOURCE.lines().collect();
+    assert!(lines[5].trim() == "}", "the fixture's line 6 closes the `impl` block");
+    lines.insert(6, "    // just a comment");
+    let mut edited = lines.join("\n");
+    edited.push('\n');
+    repo.write(support::DOC, &edited);
+
+    let answer = run_impact_json(&repo, &db, &[]);
+    let report = report(&answer);
+    assert_eq!(seed_names(report), vec!["net".to_string()], "{report}");
+    assert!(
+        report["unmappable"].is_null(),
+        "an insertion that parses is resolved, not unmappable: {report}"
+    );
 }
 
 // _(An impact answer with no dependents states what it cannot see)_ — `disconnect` has no caller, so
@@ -989,14 +1010,14 @@ fn a_diff_with_non_utf8_bytes_fails_naming_the_diff_and_the_cause() {
 
 // Line and column in answers.
 
-/// Every JSON object under `value` that carries byte offsets, in document order.
+/// Every JSON location under `value`, an object naming a document and byte offsets, in document order.
 fn byte_locations(value: &serde_json::Value) -> Vec<&serde_json::Value> {
     let mut found = Vec::new();
     let mut pending = vec![value];
     while let Some(next) = pending.pop() {
         match next {
             serde_json::Value::Object(map) => {
-                if map.contains_key("span_start") {
+                if map.contains_key("span_start") && map.contains_key("document_path") {
                     found.push(next);
                 }
                 pending.extend(map.values());
@@ -1017,6 +1038,11 @@ fn assert_line_column_matches_bytes(location: &serde_json::Value, sources: &[(St
         .find(|(path, _)| path == document)
         .expect("a known document")
         .1;
+    if let Some(name) = location.get("name") {
+        let mut named = name.clone();
+        named["document_path"] = document.into();
+        assert_line_column_matches_bytes(&named, sources);
+    }
     let start = location["span_start"].as_u64().expect("byte start") as usize;
     let end = location["span_end"].as_u64().expect("byte end") as usize;
     let expected = PositionIndex::new(source)
@@ -1121,6 +1147,8 @@ fn python_located_repo() -> LocatedRepo {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
 
     let repo = TestRepo::new();
@@ -1395,8 +1423,10 @@ fn location_renderings(answer: &serde_json::Value) -> Vec<(String, String)> {
         .into_iter()
         .map(|l| {
             let path = l["document_path"].as_str().unwrap();
+            // The line unit names the start of a symbol's name when the location carries it.
+            let start = l.get("name").unwrap_or(l);
             (
-                format!("{path}:{}:{}", l["start_line"], l["start_column"]),
+                format!("{path}:{}:{}", start["start_line"], start["start_column"]),
                 format!("{path}:{}-{}", l["span_start"], l["span_end"]),
             )
         })
@@ -1753,6 +1783,8 @@ fn diff_larger_than_64kib_seeds_every_touched_symbol() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     index.symbols.push(ExtractedSymbol {
         descriptor: Some(Descriptor::new(
@@ -3145,7 +3177,6 @@ fn a_changed_python_base_method_lists_its_override() {
 // _(Signature-only edit)_ over Python — adding a parameter on a method's declaration line seeds the
 // method, so the method's callers are its dependents.
 #[test]
-#[ignore = "fails on current code: a Python signature edit seeds the parameter, not the method"]
 fn a_python_signature_edit_seeds_the_method_and_returns_its_callers() {
     for file in ["index.scip", "ty-scip.scip"] {
         let repo = TestRepo::new();
@@ -3169,13 +3200,15 @@ fn a_python_signature_edit_seeds_the_method_and_returns_its_callers() {
 
         let answer = run_impact_json(&repo, &db, &[]);
         let report = report(&answer);
-        assert!(
-            seed_names(report).contains(&"speak".to_string()),
-            "{file}: the edited method is a seed: {report}"
+        assert_eq!(
+            seed_names(report),
+            vec!["speak".to_string()],
+            "{file}: the edited method is the only seed: {report}"
         );
-        assert!(
-            dependent_names(report).contains(&"use_plain".to_string()),
-            "{file}: the method's caller is a dependent: {report}"
+        assert_eq!(
+            dependent_distance(report, "use_plain"),
+            Some(1),
+            "{file}: the method's caller is a distance-one dependent: {report}"
         );
     }
 }
@@ -3364,4 +3397,672 @@ fn a_staged_rename_with_unstaged_edits_to_one_side_is_approximate() {
     let report = report(&answer);
     assert_eq!(seed_names(report), vec!["connect".to_string()], "{report}");
     assert_eq!(report["exactness"], "approximate", "{report}");
+}
+
+// Header and member seeding over the declaration-spans fixtures.
+
+const PYTHON_INDEXES: [&str; 2] = ["index.scip", "ty-scip.scip"];
+
+/// A repository holding the sources of a declaration-spans fixture, committed, with the fixture's
+/// committed index built over them.
+struct SpansRepo {
+    repo: TestRepo,
+    db: PathBuf,
+    sources: Vec<(String, String)>,
+}
+
+impl SpansRepo {
+    fn build(index: &ExtractedIndex, sources: Vec<(String, String)>) -> Self {
+        let repo = TestRepo::new();
+        for (path, text) in &sources {
+            repo.write(path, text);
+        }
+        repo.commit_all("add fixture sources");
+        let db = repo.path().join(".c10r/index.db");
+        build_from_index(&db, &workspace_id(&repo), repo.path(), index, &sources).unwrap();
+        SpansRepo { repo, db, sources }
+    }
+
+    fn rust() -> Self {
+        Self::build(
+            &support::declaration_spans_rust_index(),
+            support::declaration_spans_rust_sources(),
+        )
+    }
+
+    fn python(index_file: &str) -> Self {
+        Self::build(
+            &support::declaration_spans_python_index_from(index_file),
+            support::declaration_spans_python_sources(),
+        )
+    }
+
+    fn source(&self, path: &str) -> &str {
+        &self.sources.iter().find(|(p, _)| p == path).unwrap().1
+    }
+
+    /// Replace 1-based `line` of `path` in the working tree.
+    fn replace_line(&self, path: &str, line: usize, new_line: &str) {
+        self.repo.write(path, &edit_line(self.source(path), line, new_line));
+    }
+
+    /// Remove the 1-based lines `first..=last` of `path` from the working tree.
+    fn remove_lines(&self, path: &str, first: usize, last: usize) {
+        let kept: Vec<&str> = self
+            .source(path)
+            .lines()
+            .enumerate()
+            .filter(|(i, _)| !(first..=last).contains(&(i + 1)))
+            .map(|(_, line)| line)
+            .collect();
+        self.repo.write(path, &(kept.join("\n") + "\n"));
+    }
+
+    /// Insert whole lines into `path` in the working tree: each `(after, text)` places `text` after the
+    /// 1-based line `after` of the committed source (`0` for the top of the file). Every position
+    /// counts lines of the committed source, whatever the other insertions add.
+    fn insert_after(&self, path: &str, insertions: &[(usize, &str)]) {
+        let mut lines: Vec<&str> = self.source(path).lines().collect();
+        let mut ordered = insertions.to_vec();
+        ordered.sort_by_key(|(after, _)| std::cmp::Reverse(*after));
+        for (after, text) in ordered {
+            lines.splice(after..after, text.lines());
+        }
+        self.repo.write(path, &(lines.join("\n") + "\n"));
+    }
+
+    fn impact(&self) -> serde_json::Value {
+        run_impact_json(&self.repo, &self.db, &[])
+    }
+}
+
+/// The identity of every seed in a report, without the workspace and package segments, sorted.
+fn seed_paths(report: &serde_json::Value) -> Vec<String> {
+    let mut paths: Vec<String> = report["seeds"]
+        .as_array()
+        .expect("a seeds array")
+        .iter()
+        .map(|s| {
+            let id = s["symbol"]["canonical_id"].as_str().unwrap();
+            id.splitn(3, "::").nth(2).unwrap_or(id).to_string()
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// The distance of the detailed dependent named `name`, if the report has one.
+fn dependent_distance(report: &serde_json::Value, name: &str) -> Option<u64> {
+    report["dependents"]["detail"]
+        .as_array()?
+        .iter()
+        .find(|d| d["symbol"]["name"] == name)
+        .map(|d| d["distance"].as_u64().unwrap())
+}
+
+fn paths(expected: &[&str]) -> Vec<String> {
+    expected.iter().map(|p| p.to_string()).collect()
+}
+
+/// The identity of the function nested inside `SessionInterface::build`, which the two Python
+/// indexers scope differently.
+fn nested_finish(index_file: &str) -> &'static str {
+    match index_file {
+        "ty-scip.scip" => "SessionInterface::build::finish",
+        _ => "SessionInterface::finish",
+    }
+}
+
+// _(A signature line edit seeds the function, not its parameters)_ over Python, for each shape a
+// header edit takes: a changed default value, a decorated method's `def` line, a nested function's
+// `def` line, and one parameter line of a multi-line parameter list.
+#[test]
+fn a_python_header_edit_seeds_the_function_alone() {
+    for file in PYTHON_INDEXES {
+        let cases = [
+            (
+                "a changed default",
+                16,
+                "    def open(self, request, timeout=5):",
+                "SessionInterface::open",
+            ),
+            (
+                "a decorated def line",
+                33,
+                "    def build(request, extra):",
+                "SessionInterface::build",
+            ),
+            (
+                "a nested def line",
+                34,
+                "        def finish(value, more):",
+                nested_finish(file),
+            ),
+            (
+                "a multi-line parameter",
+                22,
+                "        value=1,",
+                "SessionInterface::configure",
+            ),
+        ];
+        for (case, line, edited, seed) in cases {
+            let spans = SpansRepo::python(file);
+            spans.replace_line("pkg/session.py", line, edited);
+            let answer = spans.impact();
+            assert_eq!(
+                seed_paths(report(&answer)),
+                vec![format!("pkg::session::{seed}")],
+                "{file}, {case}: {answer}"
+            );
+        }
+    }
+}
+
+// _(A one-line Rust type edit seeds the type and its members)_ — a one-line struct and a one-line enum.
+#[test]
+fn a_one_line_rust_type_edit_seeds_the_type_and_its_members() {
+    let cases = [
+        (
+            29,
+            "pub struct P { pub x: u32, pub y: u32, pub z: u32 }",
+            ["model::P", "model::P::x", "model::P::y"],
+        ),
+        (
+            45,
+            "pub enum Flag { On, Off, Maybe }",
+            ["model::Flag", "model::Flag::Off", "model::Flag::On"],
+        ),
+    ];
+    for (line, edited, expected) in cases {
+        let spans = SpansRepo::rust();
+        spans.replace_line("src/model.rs", line, edited);
+        let answer = spans.impact();
+        assert_eq!(seed_paths(report(&answer)), paths(&expected), "{answer}");
+    }
+}
+
+// _(A one-line struct-like variant edit seeds the variant and its field)_ — the enum is not a seed.
+#[test]
+fn a_one_line_struct_like_variant_edit_seeds_the_variant_and_its_field() {
+    let spans = SpansRepo::rust();
+    spans.replace_line("src/model.rs", 37, "    Suffix { suffix: Vec<u8> },");
+    let answer = spans.impact();
+    assert_eq!(
+        seed_paths(report(&answer)),
+        paths(&["model::Matcher::Suffix", "model::Matcher::Suffix::suffix"]),
+        "{answer}"
+    );
+}
+
+// _(A change to a field of a multi-line struct-like variant seeds the field)_.
+#[test]
+fn a_field_change_inside_a_multi_line_variant_seeds_the_field_alone() {
+    let spans = SpansRepo::rust();
+    spans.replace_line("src/model.rs", 41, "        flags: u16,");
+    let answer = spans.impact();
+    assert_eq!(
+        seed_paths(report(&answer)),
+        paths(&["model::Matcher::Detailed::flags"]),
+        "{answer}"
+    );
+}
+
+// _(A deleted type seeds the type and its members)_ — a struct with fields on their own lines and a
+// trait.
+#[test]
+fn a_deleted_rust_type_seeds_the_type_and_its_members() {
+    let cases = [
+        (
+            16,
+            27,
+            paths(&[
+                "model::Settings",
+                "model::Settings::basename",
+                "model::Settings::depth",
+                "model::Settings::hidden",
+                "model::Settings::items",
+                "model::Settings::lookup",
+            ]),
+        ),
+        (47, 49, paths(&["model::Describe", "model::Describe::describe"])),
+    ];
+    for (first, last, expected) in cases {
+        let spans = SpansRepo::rust();
+        spans.remove_lines("src/model.rs", first, last);
+        let answer = spans.impact();
+        assert_eq!(seed_paths(report(&answer)), expected, "{answer}");
+    }
+}
+
+// _(A deleted type seeds the type and its members)_ over Python — a class with class-level variables
+// and methods that take parameters seeds the class, its variables, its methods and the nested
+// function, and no parameter.
+#[test]
+fn a_deleted_python_class_seeds_the_class_and_its_members_but_no_parameter() {
+    for file in PYTHON_INDEXES {
+        let spans = SpansRepo::python(file);
+        spans.remove_lines("pkg/session.py", 4, 37);
+        let answer = spans.impact();
+        let mut expected: Vec<String> = [
+            "SessionInterface",
+            "SessionInterface::__init__",
+            "SessionInterface::argv",
+            "SessionInterface::build",
+            "SessionInterface::configure",
+            nested_finish(file),
+            "SessionInterface::headers",
+            "SessionInterface::label",
+            "SessionInterface::null_session_class",
+            "SessionInterface::open",
+            "SessionInterface::request_class",
+            "SessionInterface::retries",
+        ]
+        .iter()
+        .map(|p| format!("pkg::session::{p}"))
+        .collect();
+        expected.sort();
+        assert_eq!(seed_paths(report(&answer)), expected, "{file}: {answer}");
+    }
+}
+
+// _(A declaration that is the only content of its file is a seed)_ — a Rust file holding only an
+// attributed struct: an edit to its attribute or its header seeds the struct, and an edit inside its
+// body seeds the field; the file's module is never a seed, and the user in another file is a
+// distance-one dependent.
+#[test]
+fn the_only_declaration_of_a_rust_file_is_a_seed() {
+    let cases = [
+        ("an attribute edit", 1, "#[derive(Debug, Clone)]", "sole::Sole", "make"),
+        ("a header edit", 2, "pub struct Sole<T = u8> {", "sole::Sole", "make"),
+        ("a body edit", 3, "    pub value: u16,", "sole::Sole::value", "make"),
+    ];
+    for (case, line, edited, seed, user) in cases {
+        let spans = SpansRepo::rust();
+        spans.replace_line("src/sole.rs", line, edited);
+        let answer = spans.impact();
+        let report = report(&answer);
+        assert_eq!(seed_paths(report), paths(&[seed]), "{case}: {answer}");
+        assert_eq!(dependent_distance(report, user), Some(1), "{case}: {answer}");
+    }
+}
+
+// _(A declaration that is the only content of its file is a seed)_ — a Python file holding only a
+// function, for a header edit and for a body edit.
+#[test]
+fn the_only_declaration_of_a_python_file_is_a_seed() {
+    let cases = [
+        ("a header edit", 1, "def sole(value, extra):"),
+        ("a body edit", 2, "    return value + 1"),
+    ];
+    for file in PYTHON_INDEXES {
+        for (case, line, edited) in cases {
+            let spans = SpansRepo::python(file);
+            spans.replace_line("pkg/sole.py", line, edited);
+            let answer = spans.impact();
+            let report = report(&answer);
+            assert_eq!(
+                seed_paths(report),
+                paths(&["pkg::sole::sole"]),
+                "{file}, {case}: {answer}"
+            );
+            assert_eq!(
+                dependent_distance(report, "use_sole"),
+                Some(1),
+                "{file}, {case}: {answer}"
+            );
+        }
+    }
+}
+
+// _(A change to a Rust field's type seeds the field)_ — a type spanning two lines, changed on the
+// second; the struct is not a seed.
+#[test]
+fn a_change_to_a_rust_fields_type_seeds_the_field_not_the_struct() {
+    let spans = SpansRepo::rust();
+    spans.replace_line("src/model.rs", 24, "        &'static str,");
+    let answer = spans.impact();
+    assert_eq!(
+        seed_paths(report(&answer)),
+        paths(&["model::Settings::lookup"]),
+        "{answer}"
+    );
+}
+
+// _(A change to a Rust field's type seeds the field)_ — the field carries an attribute on the line
+// above; a change on the field's own line is outside the attribute, so the struct is not a seed.
+#[test]
+fn a_change_below_a_fields_attribute_seeds_the_field_not_the_struct() {
+    let spans = SpansRepo::rust();
+    let line = support::line_number(spans.source("src/model.rs"), "pub depth: usize,") as usize;
+    spans.replace_line("src/model.rs", line, "    pub depth: u64,");
+    let answer = spans.impact();
+    assert_eq!(
+        seed_paths(report(&answer)),
+        paths(&["model::Settings::depth"]),
+        "{answer}"
+    );
+}
+
+// _(A change inside a Rust field's attribute also seeds its struct)_.
+#[test]
+fn a_change_inside_a_fields_attribute_also_seeds_its_struct() {
+    let spans = SpansRepo::rust();
+    spans.replace_line("src/model.rs", 21, "    #[allow(unused)]");
+    let answer = spans.impact();
+    assert_eq!(
+        seed_paths(report(&answer)),
+        paths(&["model::Settings", "model::Settings::depth"]),
+        "{answer}"
+    );
+}
+
+// _(A change inside an attribute of a variant's field seeds up to the enum)_.
+#[test]
+fn a_change_inside_a_variant_fields_attribute_seeds_the_field_the_variant_and_the_enum() {
+    let spans = SpansRepo::rust();
+    spans.replace_line("src/model.rs", 39, "        #[allow(unused)]");
+    let answer = spans.impact();
+    assert_eq!(
+        seed_paths(report(&answer)),
+        paths(&[
+            "model::Matcher",
+            "model::Matcher::Detailed",
+            "model::Matcher::Detailed::pattern",
+        ]),
+        "{answer}"
+    );
+}
+
+// _(A change to a class-level variable's value also seeds its class)_ — a value spanning several
+// lines, changed after its first.
+#[test]
+fn a_change_to_a_class_level_variable_also_seeds_its_class() {
+    for file in PYTHON_INDEXES {
+        let spans = SpansRepo::python(file);
+        spans.replace_line("pkg/defaults.py", 6, "        \"/status\",");
+        let answer = spans.impact();
+        assert_eq!(
+            seed_paths(report(&answer)),
+            paths(&["pkg::defaults::Defaults", "pkg::defaults::Defaults::paths"]),
+            "{file}: {answer}"
+        );
+    }
+}
+
+// _(A change to a module-level variable seeds the variable only)_.
+#[test]
+fn a_change_to_a_module_level_variable_seeds_the_variable_only() {
+    for file in PYTHON_INDEXES {
+        let spans = SpansRepo::python(file);
+        spans.replace_line("pkg/config.py", 7, "    \"read\": 3,");
+        let answer = spans.impact();
+        assert_eq!(
+            seed_paths(report(&answer)),
+            paths(&["pkg::config::LIMITS"]),
+            "{file}: {answer}"
+        );
+    }
+}
+
+// Insertion seeding over the declaration-spans fixtures: an inserted line is resolved from the file's
+// post-change content.
+
+/// An insertion case: the file, the insertions `(after line, text)` into it, and the seeds expected.
+type InsertionCase = (&'static str, &'static [(usize, &'static str)], &'static [&'static str]);
+
+/// Assert that `answer` seeds exactly `expected` (compared without workspace and package segments).
+fn assert_seeds(answer: &serde_json::Value, expected: &[&str], context: &str) {
+    assert_eq!(seed_paths(report(answer)), paths(expected), "{context}: {answer}");
+}
+
+/// Assert that `answer` is the typed-empty answer: nothing seeded and nothing unmappable.
+fn assert_typed_empty(answer: &serde_json::Value, context: &str) {
+    let report = report(answer);
+    assert_eq!(
+        report["seed_outcome"], "no_indexed_symbol_touched",
+        "{context}: {answer}"
+    );
+    assert!(seed_names(report).is_empty(), "{context}: {answer}");
+    assert!(report["unmappable"].is_null(), "{context}: {answer}");
+}
+
+/// Run every Python insertion case under each Python indexer.
+fn check_python_insertions(cases: &[InsertionCase]) {
+    for file in PYTHON_INDEXES {
+        for (path, insertions, expected) in cases {
+            let spans = SpansRepo::python(file);
+            spans.insert_after(path, insertions);
+            assert_seeds(&spans.impact(), expected, &format!("{file}, {path}"));
+        }
+    }
+}
+
+/// Run every Rust insertion case.
+fn check_rust_insertions(cases: &[InsertionCase]) {
+    for (path, insertions, expected) in cases {
+        let spans = SpansRepo::rust();
+        spans.insert_after(path, insertions);
+        assert_seeds(&spans.impact(), expected, path);
+    }
+}
+
+// _(An insertion as the first line of a body seeds its declaration)_ — a Python method and a Rust
+// `impl` method.
+#[test]
+fn an_insertion_as_the_first_line_of_a_body_seeds_its_declaration() {
+    check_python_insertions(&[(
+        "pkg/session.py",
+        &[(16, "        timeout = 5\n")],
+        &["pkg::session::SessionInterface::open"],
+    )]);
+    check_rust_insertions(&[(
+        "src/model.rs",
+        &[(70, "        let _ = 1;\n")],
+        &["model::impl::Settings<'a>::size"],
+    )]);
+}
+
+// _(An attribute line added to a Rust field seeds what an edited attribute seeds)_ — a struct field
+// and a field of a struct-like variant.
+#[test]
+fn an_attribute_line_added_to_a_rust_field_seeds_what_an_edited_attribute_seeds() {
+    check_rust_insertions(&[
+        (
+            "src/model.rs",
+            &[(21, "    #[allow(unused)]\n")],
+            &["model::Settings", "model::Settings::depth"],
+        ),
+        (
+            "src/model.rs",
+            &[(39, "        #[allow(unused)]\n")],
+            &[
+                "model::Matcher",
+                "model::Matcher::Detailed",
+                "model::Matcher::Detailed::pattern",
+            ],
+        ),
+    ]);
+}
+
+// _(A line added inside a declaration's header seeds that declaration)_ — an added decorator and an
+// added parameter line on Python methods, an added attribute and an added parameter line on Rust
+// `impl` methods.
+#[test]
+fn a_line_added_inside_a_declarations_header_seeds_that_declaration() {
+    check_python_insertions(&[
+        (
+            "pkg/session.py",
+            &[(15, "    @staticmethod\n")],
+            &["pkg::session::SessionInterface::open"],
+        ),
+        (
+            "pkg/session.py",
+            &[(22, "        extra=0,\n")],
+            &["pkg::session::SessionInterface::configure"],
+        ),
+    ]);
+    check_rust_insertions(&[
+        (
+            "src/model.rs",
+            &[(58, "    #[must_use]\n")],
+            &["model::impl::Settings<'a>::new"],
+        ),
+        (
+            "src/model.rs",
+            &[(76, "        more: u8,\n")],
+            &["model::impl::Settings<'a>::combine"],
+        ),
+    ]);
+}
+
+// _(An insertion after a top-level declaration seeds nothing)_ — a new function directly after an
+// existing function's last line.
+#[test]
+fn an_insertion_after_a_top_level_declaration_seeds_nothing() {
+    for file in PYTHON_INDEXES {
+        let spans = SpansRepo::python(file);
+        spans.insert_after("pkg/handlers.py", &[(13, "def added():\n    return 2\n")]);
+        assert_typed_empty(&spans.impact(), file);
+    }
+    let spans = SpansRepo::rust();
+    spans.insert_after("src/model.rs", &[(95, "pub fn added() -> bool {\n    true\n}\n")]);
+    assert_typed_empty(&spans.impact(), "rust");
+}
+
+// _(A statement appended to a body seeds its declaration)_ — a Python method followed by another
+// method, and a Rust function whose last body line follows a nested function.
+#[test]
+fn a_statement_appended_to_a_body_seeds_its_declaration() {
+    check_python_insertions(&[(
+        "pkg/session.py",
+        &[(17, "        timeout = 1\n")],
+        &["pkg::session::SessionInterface::open"],
+    )]);
+    check_rust_insertions(&[("src/model.rs", &[(88, "    let _ = 1;\n")], &["model::measure"])]);
+}
+
+// _(A new member seeds its container)_ — a class-level variable, a field, and a variant.
+#[test]
+fn a_new_member_seeds_its_container() {
+    check_python_insertions(&[(
+        "pkg/defaults.py",
+        &[(3, "    scheme = \"http\"\n")],
+        &["pkg::defaults::Defaults"],
+    )]);
+    check_rust_insertions(&[
+        ("src/model.rs", &[(20, "    pub extra: bool,\n")], &["model::Settings"]),
+        ("src/model.rs", &[(36, "    Prefix(String),\n")], &["model::Matcher"]),
+    ]);
+}
+
+// _(A decorator or attribute added above an existing one seeds its declaration)_ — methods, top-level
+// functions, a field (which also seeds its struct), and the first line of a file.
+#[test]
+fn a_decorator_or_attribute_added_above_an_existing_one_seeds_its_declaration() {
+    check_python_insertions(&[
+        (
+            "pkg/session.py",
+            &[(27, "    @classmethod\n")],
+            &["pkg::session::SessionInterface::label"],
+        ),
+        (
+            "pkg/session.py",
+            &[(31, "    @classmethod\n")],
+            &["pkg::session::SessionInterface::build"],
+        ),
+        ("pkg/handlers.py", &[(19, "@traced\n")], &["pkg::handlers::run"]),
+        ("pkg/lead.py", &[(0, "@property\n")], &["pkg::lead::lead"]),
+    ]);
+    check_rust_insertions(&[
+        (
+            "src/model.rs",
+            &[(68, "    #[must_use]\n")],
+            &["model::impl::Settings<'a>::size"],
+        ),
+        ("src/model.rs", &[(83, "#[must_use]\n")], &["model::measure"]),
+        (
+            "src/model.rs",
+            &[(20, "    #[allow(unused)]\n")],
+            &["model::Settings", "model::Settings::depth"],
+        ),
+        ("src/sole.rs", &[(0, "#[allow(unused)]\n")], &["sole::Sole"]),
+    ]);
+}
+
+// _(An import added above the first declaration seeds nothing)_ — a Python file whose first line is a
+// decorated function and a Rust file whose first line is a struct.
+#[test]
+fn an_import_added_above_the_first_declaration_seeds_nothing() {
+    for file in PYTHON_INDEXES {
+        let spans = SpansRepo::python(file);
+        spans.insert_after("pkg/lead.py", &[(0, "import sys\n")]);
+        assert_typed_empty(&spans.impact(), file);
+    }
+    let spans = SpansRepo::rust();
+    spans.insert_after("src/bare.rs", &[(0, "use std::fmt;\n")]);
+    assert_typed_empty(&spans.impact(), "rust");
+}
+
+// _(An insertion is resolved in every seed mode)_ — a decorator or attribute above an existing one
+// plus a second insertion earlier in the same file, presented as a working-tree change, a staged
+// change, and a revision range.
+#[test]
+fn an_insertion_is_resolved_in_every_seed_mode() {
+    let check = |spans: SpansRepo, path: &str, insertions: &[(usize, &str)], expected: &[&str], context: &str| {
+        spans.insert_after(path, insertions);
+        assert_seeds(&spans.impact(), expected, &format!("{context}, working tree"));
+        spans.repo.git(&["add", path]);
+        assert_seeds(
+            &run_impact_json(&spans.repo, &spans.db, &["--staged"]),
+            expected,
+            &format!("{context}, staged"),
+        );
+        spans.repo.commit_all("insert lines");
+        assert_seeds(
+            &run_impact_json(&spans.repo, &spans.db, &["HEAD~1..HEAD"]),
+            expected,
+            &format!("{context}, range"),
+        );
+    };
+    for file in PYTHON_INDEXES {
+        check(
+            SpansRepo::python(file),
+            "pkg/session.py",
+            &[(16, "        timeout = 5\n"), (27, "    @classmethod\n")],
+            &[
+                "pkg::session::SessionInterface::label",
+                "pkg::session::SessionInterface::open",
+            ],
+            file,
+        );
+    }
+    check(
+        SpansRepo::rust(),
+        "src/model.rs",
+        &[(70, "        let _ = 1;\n"), (83, "#[must_use]\n")],
+        &["model::impl::Settings<'a>::size", "model::measure"],
+        "rust",
+    );
+}
+
+// _(An insertion that does not parse after the change is unmappable)_ — the inserted region is
+// disclosed and no declaration is seeded from it.
+#[test]
+fn an_insertion_that_does_not_parse_after_the_change_is_unmappable() {
+    let assert_unmappable = |answer: &serde_json::Value, path: &str, context: &str| {
+        let report = report(answer);
+        assert_eq!(report["seed_outcome"], "none_resolvable", "{context}: {answer}");
+        assert!(seed_names(report).is_empty(), "{context}: {answer}");
+        let regions = report["unmappable"].as_array().expect("an unmappable list");
+        assert_eq!(regions.len(), 1, "{context}: {answer}");
+        assert_eq!(regions[0]["document_path"], path, "{context}: {answer}");
+    };
+    for file in PYTHON_INDEXES {
+        let spans = SpansRepo::python(file);
+        spans.insert_after("pkg/session.py", &[(16, "        = = 1\n")]);
+        assert_unmappable(&spans.impact(), "pkg/session.py", file);
+    }
+    let spans = SpansRepo::rust();
+    spans.insert_after("src/model.rs", &[(70, "        let = ;\n")]);
+    assert_unmappable(&spans.impact(), "src/model.rs", "rust");
 }

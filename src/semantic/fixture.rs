@@ -45,6 +45,8 @@ impl FixtureEngine {
                 targets: Default::default(),
                 environment: None,
                 local_occurrence_ranges: Default::default(),
+                definition_enclosing_ranges: Default::default(),
+                unreadable_occurrences: Default::default(),
             },
             capabilities: Capabilities::none(),
             failure: Some(reason.into()),

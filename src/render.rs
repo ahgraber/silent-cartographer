@@ -192,7 +192,7 @@ pub fn to_human<T: HumanRender>(answer: &Answer<T>, styled: bool, unit: Position
         // empty says no convention-classified site was found — never that nothing tests the subject.
         Outcome::Absent => lines.push("absent: nothing resolved (a definite none, not a failure)".to_string()),
         Outcome::NotComparable => lines.push(
-            "not comparable: the subject has no comparable content (not the same as finding no clone)".to_string(),
+            "not comparable: the subject has no comparable content, so it is not compared (not the same as finding no clone); its container can be compared when it has comparable content".to_string(),
         ),
         Outcome::Empty => lines.push(match (&answer.classification, &answer.token_equivalence) {
             // The symbols named above were not compared, so the empty set covers only the rest.
@@ -457,6 +457,9 @@ fn describe_unconfirmed_use(unconfirmed: &UnconfirmedUse, name: &str) -> String 
         }
         ("text_mismatch", _, None) => {
             "the indexer placed a use of this symbol here, but no source text was found there".to_string()
+        }
+        ("unreadable_position", _, _) => {
+            "the indexer recorded a use of this symbol, but its position could not be read".to_string()
         }
         (reason, _, Some(found)) => format!(
             "the indexer recorded a use of this symbol here that was refused ({}), source text {found}",
@@ -1052,12 +1055,18 @@ fn push_content_window(lines: &mut Vec<String>, content_lines: Option<&ContentLi
     }
 }
 
-/// A location rendered as `path:line:column` of its start under the line unit, or as
-/// `path:start-end` in byte offsets under the byte unit — and under the line unit too when the
-/// location carries no line and column.
+/// A location rendered as `path:line:column` under the line unit, or as `path:start-end` in byte
+/// offsets under the byte unit — and under the line unit too when the location carries no line and
+/// column. The line unit names the start of the symbol's name when the location carries it, else the
+/// start of the span.
 fn location_text(location: &Location, unit: PositionUnit) -> String {
     let path = sanitize(&location.document_path);
-    match (unit, location.line_column.start_line, location.line_column.start_column) {
+    let start = location
+        .name
+        .as_ref()
+        .filter(|name| name.line_column.start_line.is_some() && name.line_column.start_column.is_some())
+        .map_or(location.line_column, |name| name.line_column);
+    match (unit, start.start_line, start.start_column) {
         (PositionUnit::Line, Some(line), Some(column)) => format!("{path}:{line}:{column}"),
         _ => format!("{path}:{}-{}", location.span_start, location.span_end),
     }

@@ -122,6 +122,119 @@ fn corpus_content_splits_leaf_and_container() {
     assert!(open.contains("connect(&c)"), "a leaf carries its own body");
 }
 
+/// The declaration-spans fixture identity at `path` below its package.
+fn declaration_spans_id(path: &str) -> CanonicalId {
+    CanonicalId::from_raw(format!("test-ws::declaration-spans::{path}"))
+}
+
+/// The declaration-spans Python fixture stores, one per committed Python indexer.
+fn declaration_spans_python_stores() -> Vec<(&'static str, GraphStore)> {
+    ["index.scip", "ty-scip.scip"]
+        .into_iter()
+        .map(|file| {
+            let mut store = GraphStore::open_in_memory().unwrap();
+            let index = support::declaration_spans_python_index_from(file);
+            ingest(
+                &mut store,
+                &ws(),
+                Some(WS_ROOT),
+                &index,
+                &support::declaration_spans_python_sources(),
+            )
+            .unwrap();
+            (file, store)
+        })
+        .collect()
+}
+
+// _(A struct with fields stays a leaf)_ — no field or variant contributes a passage, so the struct
+// and the enum derive their passages from their full bodies, members included.
+#[test]
+fn a_struct_with_fields_stays_a_leaf() {
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let index = support::declaration_spans_rust_index();
+    let sources = support::declaration_spans_rust_sources();
+    ingest(&mut store, &ws(), Some(WS_ROOT), &index, &sources).unwrap();
+    let reps = store.semantic_representations().unwrap();
+    for member in [
+        "model::P::x",
+        "model::P::y",
+        "model::Settings::items",
+        "model::Matcher::Regex",
+        "model::Matcher::Suffix",
+        "model::Matcher::Suffix::suffix",
+    ] {
+        assert!(
+            !reps.contains_key(declaration_spans_id(member).as_str()),
+            "{member} contributes no passage"
+        );
+    }
+    let p = &reps[declaration_spans_id("model::P").as_str()].render;
+    assert!(p.ends_with("pub struct P { pub x: u32, pub y: u32 }"), "{p}");
+    let matcher = &reps[declaration_spans_id("model::Matcher").as_str()].render;
+    assert!(matcher.contains("Suffix { suffix: String }"), "{matcher}");
+}
+
+// _(A Python class's attributes contribute nothing)_ — a class holding only class-level variables
+// is a leaf: it has no passage for any of them and its passage derives from its own source.
+#[test]
+fn a_python_class_with_only_attributes_stays_a_leaf() {
+    for (file, store) in declaration_spans_python_stores() {
+        let reps = store.semantic_representations().unwrap();
+        for attribute in ["host", "port", "paths"] {
+            let id = declaration_spans_id(&format!("pkg::defaults::Defaults::{attribute}"));
+            assert!(store.symbol(&id).unwrap().is_some(), "{file}: {attribute} is persisted");
+            assert!(!reps.contains_key(id.as_str()), "{file}: {attribute} has no passage");
+        }
+        let class = &reps[declaration_spans_id("pkg::defaults::Defaults").as_str()].render;
+        assert!(class.contains("host = \"localhost\""), "{file}: {class}");
+        assert!(class.contains("\"/health\""), "{file}: {class}");
+    }
+}
+
+// _(A module-level variable contributes its statement)_
+#[test]
+fn a_module_level_variable_contributes_its_statement() {
+    for (file, store) in declaration_spans_python_stores() {
+        let reps = store.semantic_representations().unwrap();
+        let render = &reps[declaration_spans_id("pkg::config::DEFAULT_PORTS").as_str()].render;
+        assert!(
+            render.ends_with("DEFAULT_PORTS = {\"http\": 80, \"https\": 443}"),
+            "{file}: {render}"
+        );
+        assert!(
+            render.contains("pkg config"),
+            "{file}: the identity leads the render: {render}"
+        );
+    }
+}
+
+// _(A module holding only variables contributes its interface)_ — the module's passage derives from
+// its interface tier, not its source, and each variable has a passage of its own.
+#[test]
+fn a_module_holding_only_variables_contributes_its_interface() {
+    for (file, store) in declaration_spans_python_stores() {
+        let reps = store.semantic_representations().unwrap();
+        let module = store
+            .symbol(&declaration_spans_id("pkg::constants"))
+            .unwrap()
+            .expect("the module is persisted");
+        let render = &reps[module.canonical_id.as_str()].render;
+        assert!(
+            render.ends_with(module.interface_text.as_deref().unwrap()),
+            "{file}: {render}"
+        );
+        assert!(
+            !render.contains("1.0"),
+            "{file}: no variable body rides through the module: {render}"
+        );
+        for variable in ["NAME", "VERSION", "PENDING"] {
+            let id = declaration_spans_id(&format!("pkg::constants::{variable}"));
+            assert!(reps.contains_key(id.as_str()), "{file}: {variable} has a passage");
+        }
+    }
+}
+
 // _(Scenario: Rebuilt representations are identical)_ — a second build over identical sources yields
 // byte-identical representations. The second build necessarily runs through the carry-forward path:
 // every render is unchanged, so every vector is carried rather than re-embedded, and the contract

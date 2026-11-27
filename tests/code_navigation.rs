@@ -145,6 +145,8 @@ fn py_synthetic_index(path: &str, symbols: Vec<ExtractedSymbol>) -> ExtractedInd
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -1536,6 +1538,8 @@ fn stale_after_a_changed_environment_is_fresh_once_the_refresh_command_runs() {
         targets: Default::default(),
         environment: Some(facts),
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let db = dir.path().join("index.db");
     silent_cartographer::commands::build_from_index(&db, "refresh-ws", dir.path(), &index, &collected).unwrap();
@@ -3408,6 +3412,8 @@ fn tr_store() -> GraphStore {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     ingest(&mut store, &ws(), Some(WS_ROOT), &index, &tr_sources()).unwrap();
@@ -3591,6 +3597,8 @@ fn trace_tests_python_site_returned() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let sources = vec![
         ("pkg/api.py".to_string(), api_source.to_string()),
@@ -3691,6 +3699,8 @@ fn py_synthetic_store(
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let sources: Vec<(String, String)> = docs.iter().map(|(p, s)| (p.to_string(), s.to_string())).collect();
     let mut store = GraphStore::open_in_memory().unwrap();
@@ -4688,10 +4698,10 @@ fn every_line_of_a_multi_line_header_returns_the_declaration() {
     });
 }
 
-// _(Scenario: An attribute outside the declaration)_ — Rust only: an attribute above a type is outside
-// the type's definition span, so its line returns the module. Python decorators lie inside the span.
+// An attribute above a type is inside the type's definition span, so its line returns the type, as
+// a Python decorator line does.
 #[test]
-fn a_rust_attribute_line_returns_the_enclosing_module() {
+fn a_rust_attribute_line_returns_the_item_it_applies_to() {
     let language = Language::Rust;
     let fixture = support::header_fixture(language);
     let store = fixture.store(language);
@@ -4700,7 +4710,7 @@ fn a_rust_attribute_line_returns_the_enclosing_module() {
         &fixture,
         &store,
         [fixture.line("#[derive(Debug)]")],
-        &[fixture.module_id()],
+        &[fixture.id(&["P"])],
     );
 }
 
@@ -5215,6 +5225,8 @@ fn duplicate_f_with_one_use(home: DuplicateUseHome) -> (ExtractedIndex, Vec<(Str
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     (index, sources)
 }
@@ -5327,6 +5339,44 @@ fn a_refused_use_with_no_location_keeps_its_document_and_reason() {
     assert!(refused.get("location").is_none(), "{refused}");
     assert!(refused.get("found_text").is_none(), "{refused}");
     assert!(refused.get("found_text_shortened").is_none(), "{refused}");
+}
+
+// _(A use whose position could not be read is disclosed)_ — JSON half: the use keeps its document
+// and the `unreadable_position` refusal kind, and carries neither a location nor source text.
+#[test]
+fn a_use_whose_position_could_not_be_read_is_disclosed_without_a_location() {
+    for language in support::LANGUAGES {
+        let (index, sources) = support::alpha_with_unreadable_occurrences(language, &[OccurrenceRole::Reference]);
+        let answer = references_json(&index, &sources, "alpha");
+
+        assert_eq!(answer["unconfirmed_uses"]["total"], 1, "{language:?}: {answer}");
+        let refused = &answer["unconfirmed_uses"]["uses"][0];
+        assert_eq!(refused["document_path"], sources[0].0.as_str(), "{language:?}");
+        assert_eq!(refused["reason"], "unreadable_position", "{language:?}");
+        assert!(refused.get("location").is_none(), "{language:?}: {refused}");
+        assert!(refused.get("found_text").is_none(), "{language:?}: {refused}");
+        assert!(refused.get("found_text_shortened").is_none(), "{language:?}: {refused}");
+    }
+}
+
+// _(The human status report names the unreadable count)_ — the report states the unreadable-position
+// count with the other refusal counts.
+#[test]
+fn the_human_status_report_names_the_unreadable_count() {
+    for language in support::LANGUAGES {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, sources) = support::alpha_with_unreadable_occurrences(language, &[OccurrenceRole::Reference]);
+        let db = dir.path().join("index.db");
+        silent_cartographer::commands::build_from_index(&db, "unreadable-ws", dir.path(), &index, &sources).unwrap();
+
+        let human = status_output(&db, dir.path(), false);
+        let lines: Vec<&str> = human.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| *line == "unreadable_position: 1")
+            .unwrap_or_else(|| panic!("{language:?}: the report states the count: {human}"));
+        assert_eq!(lines[at - 1], "duplicate_ambiguous: 0", "{language:?}: {human}");
+    }
 }
 
 // A use refused for mismatched text whose found text exceeds 200 characters carries its first 200

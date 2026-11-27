@@ -53,6 +53,8 @@ fn non_conformant_backend_is_rejected() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let engine = FixtureEngine::new(broken);
     let report = conformance::run(&engine, Path::new("."));
@@ -276,7 +278,7 @@ fn exemplar_scip_fixture_translates_and_passes_conformance() {
         analyzer_name: index.metadata.tool_info.name.clone(),
         analyzer_version: index.metadata.tool_info.version.clone(),
     };
-    let translated = translate_index(&index, &provenance);
+    let translated = translate_index(&index, &provenance).expect("exemplar has readable positions");
 
     // The translation is substantive: the method symbol arrives in-workspace with both roles.
     let connect = translated
@@ -437,6 +439,62 @@ fn generate_unresolved_calls_rust_fixture() {
     use silent_cartographer::semantic::rust_adapter::RustAdapter;
 
     let root = support::unresolved_calls_rust_root();
+    let adapter =
+        RustAdapter::new("rust-analyzer").expect("rust-analyzer is required: rustup component add rust-analyzer");
+    adapter.analyze(&root).expect("rust-analyzer scip runs");
+    assert!(root.join("index.scip").exists());
+
+    let version = adapter.provenance().analyzer_version;
+    std::fs::write(root.join("RUST-ANALYZER-VERSION"), format!("{version}\n")).expect("record tool version");
+}
+
+/// One-off generator for the declaration-spans Python fixture indexes. Run explicitly to (re)create them:
+/// `cargo test --test semantic_engine -- --ignored generate_declaration_spans_python_fixture`
+///
+/// Generates THROUGH the adapter for both indexers, like the unresolved-calls generator. Needs
+/// `uv`, `scip-python`, and `ty-scip` on PATH.
+#[test]
+#[ignore = "fixture generator; needs uv + scip-python + ty-scip; run explicitly to regenerate the declaration-spans Python indexes"]
+fn generate_declaration_spans_python_fixture() {
+    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer};
+
+    let root = support::declaration_spans_python_root();
+    let venv = root.join(".venv");
+    if !venv.is_dir() {
+        let status = std::process::Command::new("uv")
+            .args(["venv", "--no-project"])
+            .arg(&venv)
+            .status()
+            .expect("uv is required to create the fixture venv");
+        assert!(status.success(), "uv venv failed");
+    }
+
+    for (indexer, index_file, version_file) in [
+        (PythonIndexer::ScipPython, "index.scip", "SCIP-PYTHON-VERSION"),
+        (PythonIndexer::TyScip, "ty-scip.scip", "TY-SCIP-VERSION"),
+    ] {
+        let adapter = PythonAdapter::new(indexer, indexer.executable(), venv.clone(), "declaration-spans").expect(
+            "scip-python (npm install -g @sourcegraph/scip-python) and ty-scip (uv tool install ty-scip) are required",
+        );
+        let output = root.join(index_file);
+        adapter.write_scip_index(&root, &output).expect("indexer runs");
+        assert!(output.exists());
+        let version = adapter.provenance().analyzer_version;
+        std::fs::write(root.join(version_file), format!("{version}\n")).expect("record tool version");
+    }
+}
+
+/// One-off generator for the declaration-spans Rust fixture index. Run explicitly to (re)create it:
+/// `cargo test --release --test semantic_engine generate_declaration_spans_rust_fixture -- --ignored --exact`
+///
+/// Generates THROUGH the adapter. Needs `rust-analyzer` on PATH.
+#[test]
+#[ignore = "fixture generator; needs rust-analyzer; run explicitly to regenerate tests/fixtures/declaration-spans/rust/index.scip"]
+fn generate_declaration_spans_rust_fixture() {
+    use silent_cartographer::semantic::SemanticEngine;
+    use silent_cartographer::semantic::rust_adapter::RustAdapter;
+
+    let root = support::declaration_spans_rust_root();
     let adapter =
         RustAdapter::new("rust-analyzer").expect("rust-analyzer is required: rustup component add rust-analyzer");
     adapter.analyze(&root).expect("rust-analyzer scip runs");
@@ -633,6 +691,8 @@ fn nonconformant_backend_does_not_affect_the_other() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let broken = FixtureEngine::new(broken_index);
 
@@ -930,4 +990,228 @@ fn local_occurrence_ranges_persist_no_occurrence_rows() {
             local.1
         );
     }
+}
+
+/// Every row of `sql` in the store at `db`, each column as a dynamically typed value.
+fn table_rows(db: &Path, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut statement = conn.prepare(sql).unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect()
+}
+
+type FixtureSources = Vec<(String, String)>;
+
+/// The committed ty-scip fixture projects, with their sources.
+fn ty_scip_fixtures() -> Vec<(&'static str, std::path::PathBuf, FixtureSources)> {
+    vec![
+        (
+            "python-conformance",
+            support::python_fixture_root(),
+            support::python_fixture_sources(),
+        ),
+        (
+            "unresolved-calls",
+            support::unresolved_calls_python_root(),
+            support::unresolved_calls_python_sources(),
+        ),
+        (
+            "method-overrides",
+            support::method_overrides_python_root(),
+            support::method_overrides_python_sources(),
+        ),
+        (
+            "declaration-spans",
+            support::declaration_spans_python_root(),
+            support::declaration_spans_python_sources(),
+        ),
+    ]
+}
+
+// _(Position encodings)_ — an index carrying only typed positions yields the same graph as one
+// carrying both encodings, under ty-scip, which writes both.
+#[test]
+fn a_typed_only_index_yields_the_same_graph_as_one_carrying_both_encodings() {
+    use scip::types::occurrence::Typed_enclosing_range;
+
+    for (label, root, sources) in ty_scip_fixtures() {
+        let both = support::read_scip_index(&root, "ty-scip.scip");
+        let occurrences: Vec<_> = both.documents.iter().flat_map(|d| &d.occurrences).collect();
+        assert!(
+            !occurrences.is_empty()
+                && occurrences
+                    .iter()
+                    .all(|o| o.typed_range.is_some() && !o.range.is_empty()),
+            "{label}: every occurrence of the fixture carries both encodings"
+        );
+
+        let mut typed_only = both.clone();
+        for occurrence in typed_only.documents.iter_mut().flat_map(|d| &mut d.occurrences) {
+            occurrence.range.clear();
+            if matches!(
+                occurrence.typed_enclosing_range,
+                Some(
+                    Typed_enclosing_range::SingleLineEnclosingRange(_)
+                        | Typed_enclosing_range::MultiLineEnclosingRange(_)
+                )
+            ) {
+                occurrence.enclosing_range.clear();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut dumps = Vec::new();
+        for (name, index) in [("both", &both), ("typed-only", &typed_only)] {
+            let db = dir.path().join(format!("{name}.db"));
+            let mut store = GraphStore::open_or_replace(&db).unwrap();
+            let extracted = support::translate_python_index(index, &root);
+            silent_cartographer::graph::ingest(&mut store, &support::ws(), Some("/test-ws"), &extracted, &sources)
+                .unwrap();
+            drop(store);
+            dumps.push([
+                table_rows(&db, "SELECT * FROM symbols ORDER BY canonical_id"),
+                table_rows(
+                    &db,
+                    "SELECT symbol_id, document_path, span_start, span_end, start_line, start_column, end_line, \
+                     end_column, role, rule, enclosing_id, locality FROM occurrences ORDER BY 1, 2, 3, 4, 9",
+                ),
+                table_rows(&db, "SELECT kind, src_id, dst_id FROM edges ORDER BY 1, 2, 3"),
+            ]);
+        }
+        assert!(
+            !dumps[0][0].is_empty() && !dumps[0][1].is_empty(),
+            "{label}: the graph is not empty"
+        );
+        assert_eq!(dumps[0], dumps[1], "{label}: the two indexes yield the same graph");
+    }
+}
+
+// _(Position encodings)_ — an index carrying only legacy positions is read at those positions, under
+// rust-analyzer, which writes only the legacy encoding.
+#[test]
+fn a_legacy_only_index_is_read_at_its_legacy_positions() {
+    let index = support::read_scip_index(&support::rust_fixture_root(), "index.scip");
+    let provenance = AnalyzerProvenance {
+        analyzer_name: index.metadata.tool_info.name.clone(),
+        analyzer_version: index.metadata.tool_info.version.clone(),
+    };
+    let mut expected = Vec::new();
+    for document in &index.documents {
+        for occurrence in &document.occurrences {
+            assert!(occurrence.typed_range.is_none(), "the fixture carries no typed range");
+            if occurrence.symbol.is_empty() {
+                continue;
+            }
+            let range = match occurrence.range.as_slice() {
+                [sl, sc, ec] => SourceRange::new(*sl as u32, *sc as u32, *sl as u32, *ec as u32),
+                [sl, sc, el, ec] => SourceRange::new(*sl as u32, *sc as u32, *el as u32, *ec as u32),
+                _ => continue,
+            };
+            expected.push((document.relative_path.clone(), range));
+        }
+    }
+    assert!(!expected.is_empty());
+
+    let translated = silent_cartographer::semantic::scip::translate_index(&index, &provenance).unwrap();
+    let mut actual: Vec<(String, SourceRange)> = translated
+        .symbols
+        .iter()
+        .flat_map(|s| &s.occurrences)
+        .map(|o| (o.document_path.clone(), o.range))
+        .chain(
+            translated
+                .local_occurrence_ranges
+                .iter()
+                .flat_map(|(path, ranges)| ranges.iter().map(|r| (path.clone(), *r))),
+        )
+        .collect();
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected);
+    assert!(translated.unreadable_occurrences.is_empty());
+}
+
+// _(Position encodings)_ — agreeing encodings pass the conformance check, under ty-scip.
+#[test]
+fn agreeing_position_encodings_pass() {
+    let index = support::read_scip_index(&support::python_fixture_root(), "ty-scip.scip");
+    let agreement = conformance::check_position_encodings_agree(&index);
+    assert!(agreement.compared() > 0, "the fixture carries both encodings");
+    assert!(agreement.is_conformant(), "{:?}", agreement.violations());
+}
+
+// _(Position encodings)_ — an occurrence whose two encodings disagree fails the check and is named.
+#[test]
+fn disagreeing_position_encodings_fail_the_adapter() {
+    use scip::types::occurrence::Typed_range;
+
+    let mut index = support::read_scip_index(&support::python_fixture_root(), "ty-scip.scip");
+    let (path, symbol) = {
+        let document = &mut index.documents[0];
+        let occurrence = &mut document.occurrences[0];
+        match &mut occurrence.typed_range {
+            Some(Typed_range::SingleLineRange(range)) => range.start_character += 1,
+            Some(Typed_range::MultiLineRange(range)) => range.start_character += 1,
+            _ => panic!("the first occurrence carries a typed range"),
+        }
+        (document.relative_path.clone(), occurrence.symbol.clone())
+    };
+
+    let agreement = conformance::check_position_encodings_agree(&index);
+    assert!(!agreement.is_conformant());
+    let [violation] = agreement.violations() else {
+        panic!("exactly one occurrence disagrees: {:?}", agreement.violations());
+    };
+    assert_eq!(violation.clause, "position-encodings-agree");
+    assert!(
+        violation.detail.contains(&path) && violation.detail.contains(&symbol),
+        "{}",
+        violation.detail
+    );
+}
+
+// _(Position encodings)_ — an adapter that writes one encoding has nothing to compare, and passes.
+#[test]
+fn an_adapter_with_one_encoding_is_not_checked_for_agreement() {
+    let index = support::read_scip_index(&support::rust_fixture_root(), "index.scip");
+    let agreement = conformance::check_position_encodings_agree(&index);
+    assert_eq!(agreement.compared(), 0);
+    assert!(agreement.is_conformant());
+}
+
+// _(Position encodings)_ — an index none of whose occurrences carries a readable position surfaces
+// from the adapter as the typed refusal naming the analyzer and its version.
+#[test]
+fn an_unreadable_index_is_refused_by_the_adapter_with_a_typed_error() {
+    let mut occurrence = scip::types::Occurrence::new();
+    occurrence.symbol = "rust-analyzer cargo mycrate 0.1.0 f().".to_string();
+    let mut document = scip::types::Document::new();
+    document.relative_path = "src/lib.rs".to_string();
+    document.occurrences = vec![occurrence];
+    let mut index = scip::types::Index::new();
+    index.documents = vec![document];
+
+    let dir = tempfile::tempdir().unwrap();
+    let emitted = dir.path().join("emitted.scip");
+    std::fs::write(&emitted, protobuf::Message::write_to_bytes(&index).unwrap()).unwrap();
+    let stub = support::write_index_emitting_stub(dir.path(), "rust-analyzer-stub", "9.9.9", &emitted);
+    let adapter = RustAdapter::new(stub.to_str().unwrap()).expect("the stub answers --version");
+
+    let error = adapter.analyze(dir.path()).expect_err("no position is readable");
+
+    let silent_cartographer::semantic::SemanticError::UnreadablePositions {
+        analyzer_name,
+        analyzer_version,
+    } = error
+    else {
+        panic!("the refusal is typed: {error:?}");
+    };
+    assert_eq!(
+        (analyzer_name.as_str(), analyzer_version.as_str()),
+        ("rust-analyzer", "9.9.9")
+    );
 }

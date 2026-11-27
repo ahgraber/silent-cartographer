@@ -297,6 +297,8 @@ use thing::Thing;
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -396,6 +398,8 @@ fn shared_module_symbol_maps_to_every_document_it_defines() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![
@@ -1196,6 +1200,8 @@ fn text_mismatch_is_refused_and_surfaced() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -1229,6 +1235,8 @@ fn text_mismatch_is_refused_and_surfaced() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store2 = GraphStore::open_in_memory().unwrap();
     let src2 = vec![("n.rs".to_string(), nonascii.to_string())];
@@ -1269,6 +1277,8 @@ fn semantic_only_occurrence_is_unaligned() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -1466,7 +1476,7 @@ fn new_rule_counts_ride_metadata() {
     use silent_cartographer::graph::store::IndexMetadata;
 
     let store = GraphStore::open_in_memory().unwrap();
-    let accounting = JoinAccounting::with_counts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 13, 14, 15, 16);
+    let accounting = JoinAccounting::with_counts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 13, 14, 15, 17, 16);
     let meta = IndexMetadata {
         workspace_id: ws(),
         workspace_root: Some(WS_ROOT.to_string()),
@@ -1545,6 +1555,8 @@ impl Client {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -1647,6 +1659,8 @@ use thing::Thing;
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -1762,6 +1776,8 @@ fn external_symbol_persists_without_definition_span() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -2123,6 +2139,8 @@ fn duplicate_index() -> ExtractedIndex {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -2293,6 +2311,8 @@ fn text_mismatch_detail_is_persisted() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -2343,6 +2363,8 @@ fn discrepancies_are_superseded_per_build() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     ingest(
         &mut store,
@@ -2465,6 +2487,8 @@ fn oversized_found_text_is_classified_on_the_full_text_and_cut_at_the_character_
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source)];
@@ -2878,10 +2902,9 @@ fn declaration_tiers_by_name(
 }
 
 // _(Scenario: Documented Rust function tiers)_, _(Scenario: Undocumented symbol falls back to
-// signature)_, _(Scenario: Declaration without a distinct body)_ — a built Rust workspace persists
-// tiers for a documented function (signature excludes its body, interface additionally carries the
-// doc comment), an undocumented function (interface equal to signature), and a `const` (signature
-// equal to the full declaration, since a `;`-terminated item has no body distinct from its form).
+// signature)_ — a built Rust workspace persists tiers for a documented function (signature excludes
+// its body, interface additionally carries the doc comment), an undocumented function (interface
+// equal to signature), and a `const` (signature ends before its value).
 #[test]
 fn rust_build_persists_signature_and_interface_tiers() {
     let source = "\
@@ -2986,9 +3009,119 @@ pub const LIMIT: u8 = 10;
         Some(limit_tiers.signature.as_str())
     );
     assert_eq!(
-        limit_row.signature_text, limit_row.span_text,
-        "a declaration with no distinct body has a signature equal to its full declaration: {limit_row:?}"
+        limit_row.signature_text.as_deref(),
+        Some("pub const LIMIT: u8"),
+        "a constant's value is its body, so its signature ends before the value: {limit_row:?}"
     );
+}
+
+/// The persisted row of the one declaration `name` (a function or type) built from `source` under `language`.
+fn declared_row(
+    language: silent_cartographer::graph::syntax::Language,
+    doc: &str,
+    source: &str,
+    name: &str,
+    within: &str,
+    kind: SymbolKind,
+    segment_kind: SegmentKind,
+) -> silent_cartographer::graph::store::SymbolRow {
+    let segments = [(name, segment_kind)];
+    let decls = [support::Decl {
+        segments: &segments,
+        kind,
+        within,
+    }];
+    let store = support::declared_store(language, doc, source, &decls);
+    store
+        .symbol(&support::decl_id(&segments))
+        .unwrap()
+        .unwrap_or_else(|| panic!("{name} persisted"))
+}
+
+// _(Scenario: A doc comment between an attribute and its item is inside the span)_
+#[test]
+fn rust_doc_comment_between_attribute_and_item_is_inside_the_span() {
+    let source = "#[cfg(unix)]\n/// Docs.\npub fn f() {}\n";
+    let row = declared_row(
+        silent_cartographer::graph::syntax::Language::Rust,
+        "m.rs",
+        source,
+        "f",
+        "f()",
+        SymbolKind::Function,
+        SegmentKind::Method,
+    );
+    assert_eq!(row.span.unwrap().0, 0);
+    assert!(row.signature_text.as_deref().unwrap().starts_with("#[cfg(unix)]"));
+    assert!(row.interface_text.as_deref().unwrap().contains("/// Docs."));
+}
+
+// _(Scenario: A Rust function's span starts at its attribute and leaves out its doc comment)_
+#[test]
+fn rust_span_starts_at_the_attribute_and_leaves_out_the_doc_comment() {
+    let source = "/// Docs.\n#[inline]\npub fn f() {}\n";
+    let row = declared_row(
+        silent_cartographer::graph::syntax::Language::Rust,
+        "m.rs",
+        source,
+        "f",
+        "f()",
+        SymbolKind::Function,
+        SegmentKind::Method,
+    );
+    assert_eq!(row.span.unwrap().0, source.find("#[inline]").unwrap());
+    assert_eq!(row.span_text.as_deref(), Some("#[inline]\npub fn f() {}"));
+    let interface = row.interface_text.as_deref().unwrap();
+    assert!(interface.starts_with("/// Docs."), "{interface:?}");
+}
+
+// _(Scenario: A Rust type's span includes its derive attribute)_
+#[test]
+fn rust_type_span_includes_its_derive_attribute() {
+    let source = "#[derive(Debug)]\npub struct P {\n    pub x: u8,\n}\n";
+    let row = declared_row(
+        silent_cartographer::graph::syntax::Language::Rust,
+        "m.rs",
+        source,
+        "P",
+        "P {",
+        SymbolKind::Type,
+        SegmentKind::Type,
+    );
+    assert_eq!(row.span.unwrap().0, 0);
+}
+
+// _(Scenario: A Python decorated function's span starts at its first decorator)_
+#[test]
+fn python_decorated_span_starts_at_the_first_decorator_and_leaves_out_the_comment() {
+    let source = "# note\n@one\n@two\ndef f():\n    pass\n";
+    let row = declared_row(
+        silent_cartographer::graph::syntax::Language::Python,
+        "m.py",
+        source,
+        "f",
+        "f()",
+        SymbolKind::Function,
+        SegmentKind::Method,
+    );
+    assert_eq!(row.span.unwrap().0, source.find("@one").unwrap());
+    assert!(row.span_text.as_deref().unwrap().starts_with("@one\n@two\ndef f()"));
+}
+
+// _(Scenario: A declaration without attributes starts at its declaration form)_
+#[test]
+fn rust_span_without_attributes_starts_at_the_declaration_form() {
+    let source = "/// Docs.\npub fn f() {}\n";
+    let row = declared_row(
+        silent_cartographer::graph::syntax::Language::Rust,
+        "m.rs",
+        source,
+        "f",
+        "f()",
+        SymbolKind::Function,
+        SegmentKind::Method,
+    );
+    assert_eq!(row.span.unwrap().0, source.find("pub fn").unwrap());
 }
 
 // _(Scenario: Rust module body equals its document)_ — a built Rust workspace's file-module symbol
@@ -3054,18 +3187,18 @@ fn rust_file_module_persists_whole_document_qualified_name_and_module_doc() {
 }
 
 // _(Per-symbol tier content — declaration-less fallback)_ — a symbol whose definition name-span
-// matches no persisted declaration kind (a struct field here; enum-variant constants and
-// derive-synthesized methods take the same path) persists its bare name token as body, signature,
-// and interface alike — the honest total degradation, never an error or an absent tier.
+// matches no persisted declaration kind (a function parameter here; derive-synthesized methods
+// take the same path) persists its bare name token as body, signature, and interface alike — the
+// honest total degradation, never an error or an absent tier.
 #[test]
 fn declaration_less_symbol_persists_name_token_tiers() {
-    let source = "pub struct Config {\n    pub retries: u8,\n}\n";
+    let source = "pub fn configure(retries: u8) {}\n";
     let name = source.find("retries").unwrap();
     let (nl, nc) = line_col(source, name);
     let field = one_occ_symbol(
         "mycrate",
-        &[("Config", SegmentKind::Type), ("retries", SegmentKind::Term)],
-        SymbolKind::Field,
+        &[("configure", SegmentKind::Method), ("retries", SegmentKind::Meta)],
+        SymbolKind::Other,
         SymbolClass::InWorkspace,
         "m.rs",
         SourceRange::new(nl, nc, nl, nc + 7),
@@ -3087,16 +3220,16 @@ fn declaration_less_symbol_persists_name_token_tiers() {
         &Descriptor::new(
             "mycrate",
             vec![
-                DescriptorSegment::new("Config", SegmentKind::Type),
-                DescriptorSegment::new("retries", SegmentKind::Term),
+                DescriptorSegment::new("configure", SegmentKind::Method),
+                DescriptorSegment::new("retries", SegmentKind::Meta),
             ],
         ),
     );
-    let row = store.symbol(&id).unwrap().expect("field symbol persisted");
+    let row = store.symbol(&id).unwrap().expect("parameter symbol persisted");
     assert_eq!(
         row.span,
         Some((name, name + 7)),
-        "no declaration matches a field: the span is the name token: {row:?}"
+        "no declaration matches a parameter: the span is the name token: {row:?}"
     );
     assert_eq!(row.span_text.as_deref(), Some("retries"), "body is the token: {row:?}");
     assert_eq!(
@@ -3109,6 +3242,722 @@ fn declaration_less_symbol_persists_name_token_tiers() {
         Some("retries"),
         "the fallback interface mirrors the token: {row:?}"
     );
+}
+
+/// The declaration-spans fixture row at `path` below its package, from `store`.
+fn declaration_spans_row(store: &GraphStore, path: &str) -> SymbolRow {
+    let id = CanonicalId::from_raw(format!("test-ws::declaration-spans::{path}"));
+    store
+        .symbol(&id)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{path} is persisted"))
+}
+
+fn declaration_spans_rust_store() -> GraphStore {
+    ingest_into_new_store(
+        &support::declaration_spans_rust_index(),
+        &support::declaration_spans_rust_sources(),
+    )
+}
+
+/// The declaration-spans Python fixture stores, one per committed index.
+fn declaration_spans_python_stores() -> Vec<(&'static str, GraphStore)> {
+    PYTHON_FIXTURE_INDEXES
+        .into_iter()
+        .map(|file| {
+            let index = support::declaration_spans_python_index_from(file);
+            (
+                file,
+                ingest_into_new_store(&index, &support::declaration_spans_python_sources()),
+            )
+        })
+        .collect()
+}
+
+/// Assert, under each Python indexer, that `check` holds for the row at `path`.
+fn assert_python_row(path: &str, check: impl Fn(&SymbolRow) -> bool, expectation: &str) {
+    for (file, store) in declaration_spans_python_stores() {
+        let row = declaration_spans_row(&store, path);
+        assert!(check(&row), "{file}: {path} {expectation}: {row:?}");
+    }
+}
+
+// _(A Rust field's body is the whole field)_
+#[test]
+fn rust_field_body_is_the_whole_field() {
+    let store = declaration_spans_rust_store();
+    let row = declaration_spans_row(&store, "model::Settings::items");
+    assert_eq!(row.span_text.as_deref(), Some("items: Arc<Mutex<Vec<String>>>"));
+}
+
+// _(A Rust tuple variant's body is the whole variant)_
+#[test]
+fn rust_tuple_variant_body_is_the_whole_variant() {
+    let store = declaration_spans_rust_store();
+    let row = declaration_spans_row(&store, "model::Matcher::Regex");
+    assert_eq!(row.span_text.as_deref(), Some("Regex(String)"));
+}
+
+// _(A struct-like variant encloses its fields)_ — the field's parent is the variant, and the
+// variant's parent is the enum.
+#[test]
+fn struct_like_variant_encloses_its_fields() {
+    let store = declaration_spans_rust_store();
+    let suffix = declaration_spans_row(&store, "model::Matcher::Suffix").canonical_id;
+    let field = declaration_spans_row(&store, "model::Matcher::Suffix::suffix").canonical_id;
+    let matcher = declaration_spans_row(&store, "model::Matcher").canonical_id;
+    assert_eq!(
+        store.edge_sources(EdgeKind::Contains, &field).unwrap(),
+        vec![suffix.clone()]
+    );
+    assert_eq!(store.edge_sources(EdgeKind::Contains, &suffix).unwrap(), vec![matcher]);
+}
+
+// _(Members carry their own kinds)_ — Rust half: a field is a `field`, a variant an `enum_member`.
+#[test]
+fn rust_members_carry_their_own_kinds() {
+    let store = declaration_spans_rust_store();
+    assert_eq!(declaration_spans_row(&store, "model::Settings::hidden").kind, "field");
+    assert_eq!(
+        declaration_spans_row(&store, "model::Matcher::Regex").kind,
+        "enum_member"
+    );
+}
+
+// _(A Rust constant keeps its kind)_
+#[test]
+fn rust_constant_keeps_its_kind() {
+    let store = declaration_spans_rust_store();
+    assert_eq!(declaration_spans_row(&store, "model::LIMIT").kind, "constant");
+    assert_eq!(declaration_spans_row(&store, "model::GREETING").kind, "constant");
+}
+
+// _(A Rust constant's signature ends before its value)_
+#[test]
+fn rust_constant_signature_ends_before_its_value() {
+    let store = declaration_spans_rust_store();
+    let row = declaration_spans_row(&store, "model::LIMIT");
+    assert_eq!(row.signature_text.as_deref(), Some("pub const LIMIT: u8"));
+    assert_eq!(row.span_text.as_deref(), Some("pub const LIMIT: u8 = 10;"));
+}
+
+// _(Declaration without a distinct body)_ — a field with no attributes has a signature equal to its
+// full declaration.
+#[test]
+fn rust_field_signature_is_its_full_declaration() {
+    let store = declaration_spans_rust_store();
+    let row = declaration_spans_row(&store, "model::Settings::hidden");
+    assert_eq!(row.signature_text, row.span_text);
+    assert_eq!(row.signature_text.as_deref(), Some("pub hidden: bool"));
+}
+
+// _(A Python module-level variable's body is its statement)_
+#[test]
+fn python_module_variable_body_is_its_statement() {
+    assert_python_row(
+        "pkg::config::DEFAULT_PORTS",
+        |row| row.span_text.as_deref() == Some("DEFAULT_PORTS = {\"http\": 80, \"https\": 443}"),
+        "is its statement",
+    );
+    assert_python_row(
+        "pkg::config::LIMITS",
+        |row| row.span_text.as_deref() == Some("LIMITS = {\n    \"connect\": 1,\n    \"read\": 2,\n}"),
+        "spans every line of its value",
+    );
+}
+
+// _(A Python class-level variable's body is its statement)_
+#[test]
+fn python_class_variable_body_is_its_statement() {
+    assert_python_row(
+        "pkg::session::SessionInterface::request_class",
+        |row| row.span_text.as_deref() == Some("request_class: type[Request] = Request"),
+        "is its statement",
+    );
+}
+
+// _(An assignment in a module-level block is at module scope)_ — a variable assigned in the
+// `except` block of a module-level `try`.
+#[test]
+fn python_assignment_in_a_module_level_block_is_at_module_scope() {
+    assert_python_row(
+        "pkg::guards::x",
+        |row| row.span_text.as_deref() == Some("x = None"),
+        "is its statement",
+    );
+}
+
+// _(An assignment in a module-level match case is at module scope)_
+#[test]
+fn python_assignment_in_a_module_level_match_case_is_at_module_scope() {
+    assert_python_row(
+        "pkg::guards::mode",
+        |row| row.span_text.as_deref() == Some("mode = \"default\""),
+        "is its statement",
+    );
+}
+
+/// Assert, under each Python indexer, that every persisted symbol named `name` keeps its name as its
+/// definition span. Returns nothing when an indexer persists no such symbol: the claim then holds
+/// vacuously for it.
+fn assert_name_spans(name: &str) {
+    for (file, store) in declaration_spans_python_stores() {
+        for row in store.symbols_by_shortname(name).unwrap() {
+            assert_eq!(row.span_text.as_deref(), Some(name), "{file}: {row:?}");
+        }
+    }
+}
+
+// _(Parameters and locals keep their names as spans)_
+#[test]
+fn python_parameters_and_locals_keep_their_names_as_spans() {
+    assert_name_spans("request");
+    assert_name_spans("result");
+}
+
+// _(A multiple-target assignment is not a declaration)_
+#[test]
+fn python_multiple_target_assignment_is_not_a_declaration() {
+    assert_name_spans("a");
+    assert_name_spans("b");
+}
+
+// _(Members carry their own kinds)_ — Python half: a module-level and a class-level variable are
+// both a `variable`.
+#[test]
+fn python_members_carry_their_own_kinds() {
+    assert_python_row("pkg::config::TIMEOUT", |row| row.kind == "variable", "is a variable");
+    assert_python_row(
+        "pkg::session::SessionInterface::retries",
+        |row| row.kind == "variable",
+        "is a variable",
+    );
+}
+
+// _(A Python variable's signature ends before its value)_
+#[test]
+fn python_variable_signature_ends_before_its_value() {
+    assert_python_row(
+        "pkg::config::TIMEOUT",
+        |row| row.signature_text.as_deref() == Some("TIMEOUT: float"),
+        "signature holds its name and annotation",
+    );
+    assert_python_row(
+        "pkg::session::SessionInterface::retries",
+        |row| row.signature_text.as_deref() == Some("retries"),
+        "signature holds its name",
+    );
+    assert_python_row(
+        "pkg::constants::PENDING",
+        |row| row.signature_text == row.span_text,
+        "bare annotation signature is the whole statement",
+    );
+}
+
+fn declaration_spans_id(path: &str) -> CanonicalId {
+    CanonicalId::from_raw(format!("test-ws::declaration-spans::{path}"))
+}
+
+/// The one persisted symbol displayed as `name`, which the fixture's indexes resolve a reference to
+/// outside the workspace.
+fn declaration_spans_external(store: &GraphStore, name: &str) -> CanonicalId {
+    let rows = store.symbols_by_shortname(name).unwrap();
+    assert_eq!(rows.len(), 1, "exactly one persisted symbol is named {name}: {rows:?}");
+    rows[0].canonical_id.clone()
+}
+
+fn declaration_spans_source(sources: &[(String, String)], document: &str) -> String {
+    sources
+        .iter()
+        .find(|(path, _)| path == document)
+        .unwrap_or_else(|| panic!("{document} is a fixture source"))
+        .1
+        .clone()
+}
+
+/// The text a single- or multi-line range covers, for an ASCII document under the UTF-8 encoding.
+fn range_text(source: &str, range: SourceRange) -> String {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let (first, last) = (range.start_line as usize, range.end_line as usize);
+    if first == last {
+        return lines[first][range.start_char as usize..range.end_char as usize].to_string();
+    }
+    let mut out = vec![&lines[first][range.start_char as usize..]];
+    out.extend(&lines[first + 1..last]);
+    out.push(&lines[last][..range.end_char as usize]);
+    out.join("\n")
+}
+
+/// The definition occurrence of the symbol named `name` in `document`, with the enclosing range the
+/// index supplies for it.
+fn definition_with_enclosing(
+    index: &ExtractedIndex,
+    document: &str,
+    name: &str,
+) -> (SourceRange, Option<SourceRange>) {
+    let occurrence = index
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.terminal_name() == Some(name))
+        .flat_map(|symbol| &symbol.occurrences)
+        .find(|occ| occ.document_path == document && occ.role == OccurrenceRole::Definition)
+        .unwrap_or_else(|| panic!("{name} is defined in {document}"));
+    let enclosing = index
+        .definition_enclosing_ranges
+        .get(document)
+        .and_then(|ranges| ranges.get(&occurrence.range))
+        .copied();
+    (occurrence.range, enclosing)
+}
+
+/// The declaration a reference to `target` attributes to, where the reference sits at `needle` in
+/// `document`. Panics when the store holds no such reference.
+fn reference_attribution(
+    store: &GraphStore,
+    sources: &[(String, String)],
+    target: &CanonicalId,
+    document: &str,
+    needle: &str,
+) -> Option<CanonicalId> {
+    let start = declaration_spans_source(sources, document)
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle} is in {document}"));
+    store
+        .references_of(target)
+        .unwrap()
+        .into_iter()
+        .find(|occ| occ.document_path == document && occ.span.0 == start)
+        .unwrap_or_else(|| panic!("a reference to {target:?} at {needle} persists in {document}"))
+        .enclosing_id
+}
+
+fn assert_edge(store: &GraphStore, kind: EdgeKind, from: &CanonicalId, to: &CanonicalId) {
+    let sources = store.edge_sources(kind, to).unwrap();
+    assert!(
+        sources.contains(from),
+        "{from:?} has a {kind:?} edge to {to:?}: {sources:?}"
+    );
+}
+
+// _(A macro-generated test function gets its full span)_ — the body tier is the source text of the
+// range the backend supplies for the generated function.
+#[test]
+fn a_macro_generated_test_function_gets_its_full_span() {
+    let index = support::declaration_spans_rust_index();
+    let sources = support::declaration_spans_rust_sources();
+    let (occurrence, enclosing) = definition_with_enclosing(&index, "src/macros.rs", "first_check");
+    let enclosing = enclosing.expect("rust-analyzer supplies an enclosing range for the generated function");
+    let source = declaration_spans_source(&sources, "src/macros.rs");
+    let backend_text = range_text(&source, enclosing);
+    assert_ne!(
+        backend_text,
+        range_text(&source, occurrence),
+        "the range is wider than the name"
+    );
+
+    let store = ingest_into_new_store(&index, &sources);
+    let row = declaration_spans_row(&store, "macros::first_check");
+    assert_eq!(row.span_text.as_deref(), Some(backend_text.as_str()), "{row:?}");
+    assert_eq!(backend_text, "check_one!(first_check, 1);");
+}
+
+// _(A macro-generated function's tiers are its span)_
+#[test]
+fn a_macro_generated_functions_tiers_are_its_span() {
+    let store = declaration_spans_rust_store();
+    let row = declaration_spans_row(&store, "macros::first_check");
+    assert_eq!(row.signature_text, row.span_text);
+    assert_eq!(row.interface_text, row.span_text);
+    assert_eq!(row.header_end.map(|(offset, _)| offset), row.span.map(|(_, end)| end));
+}
+
+// _(An instance attribute keeps its name span under every Python indexer)_ — `self.argv = argv`.
+#[test]
+fn an_instance_attribute_keeps_its_name_span_under_every_python_indexer() {
+    for file in PYTHON_FIXTURE_INDEXES {
+        let index = support::declaration_spans_python_index_from(file);
+        if file == "ty-scip.scip" {
+            let (_, enclosing) = definition_with_enclosing(&index, "pkg/session.py", "argv");
+            assert!(
+                enclosing.is_some(),
+                "ty-scip supplies an enclosing range for `self.argv`"
+            );
+        }
+        let store = ingest_into_new_store(&index, &support::declaration_spans_python_sources());
+        let row = declaration_spans_row(&store, "pkg::session::SessionInterface::argv");
+        assert_eq!(row.span_text.as_deref(), Some("argv"), "{file}: {row:?}");
+    }
+}
+
+// _(A reference inside a macro-generated function is attributed to it)_ — a call in the invocation's
+// arguments.
+#[test]
+fn a_reference_inside_a_macro_generated_function_is_attributed_to_it() {
+    let store = declaration_spans_rust_store();
+    let sources = support::declaration_spans_rust_sources();
+    let check = declaration_spans_row(&store, "model::check").canonical_id;
+    assert_eq!(
+        reference_attribution(&store, &sources, &check, "src/macros.rs", "check(1)"),
+        Some(declaration_spans_id("macros::called_check"))
+    );
+}
+
+// _(An enclosing range that does not contain its occurrence is ignored)_
+#[test]
+fn an_enclosing_range_that_does_not_contain_its_occurrence_is_ignored() {
+    let source = "gen!(alpha);\ngen!(beta);\n";
+    let alpha = one_occ_symbol(
+        "mycrate",
+        &[("alpha", SegmentKind::Method)],
+        SymbolKind::Function,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        SourceRange::new(0, 5, 0, 10),
+        OccurrenceRole::Definition,
+    );
+    let mut index = one_doc_index("m.rs", vec![alpha]);
+    let elsewhere = SourceRange::new(1, 0, 1, 11);
+    index
+        .definition_enclosing_ranges
+        .entry("m.rs".to_string())
+        .or_default()
+        .insert(SourceRange::new(0, 5, 0, 10), elsewhere);
+    let store = ingest_into_new_store(&index, &[("m.rs".to_string(), source.to_string())]);
+    let row = store
+        .symbol(&id_of(&[("alpha", SegmentKind::Method)]))
+        .unwrap()
+        .expect("alpha persists");
+    assert_eq!(row.span_text.as_deref(), Some("alpha"), "{row:?}");
+}
+
+// _(A range shared by several definitions is ignored)_ — `make_pair!` generates two functions from
+// one invocation.
+#[test]
+fn a_range_shared_by_several_definitions_is_ignored() {
+    let index = support::declaration_spans_rust_index();
+    let sources = support::declaration_spans_rust_sources();
+    let (_, low) = definition_with_enclosing(&index, "src/macros.rs", "low");
+    let (_, high) = definition_with_enclosing(&index, "src/macros.rs", "high");
+    assert!(
+        low.is_some() && low == high,
+        "both functions carry the invocation's range"
+    );
+
+    let store = ingest_into_new_store(&index, &sources);
+    for name in ["low", "high"] {
+        let row = declaration_spans_row(&store, &format!("macros::{name}"));
+        assert_eq!(row.span_text.as_deref(), Some(name), "{row:?}");
+    }
+    let make_pair = declaration_spans_row(&store, "macros::make_pair").canonical_id;
+    assert_eq!(
+        reference_attribution(&store, &sources, &make_pair, "src/macros.rs", "make_pair!(low"),
+        None,
+        "the invocation is attributed as though neither function had a span"
+    );
+}
+
+// _(The syntax tree's declaration wins over the backend's range)_
+#[test]
+fn the_syntax_trees_declaration_wins_over_the_backends_range() {
+    let index = support::declaration_spans_rust_index();
+    let sources = support::declaration_spans_rust_sources();
+    let (_, enclosing) = definition_with_enclosing(&index, "src/model.rs", "measure");
+    let enclosing = enclosing.expect("rust-analyzer supplies an enclosing range for `measure`");
+    let source = declaration_spans_source(&sources, "src/model.rs");
+    let doc_comment = source.find("/// Counts the characters").unwrap();
+    assert_eq!(
+        range_text(&source, enclosing).find("/// Counts"),
+        Some(0),
+        "the backend's range starts at the doc comment"
+    );
+
+    let store = ingest_into_new_store(&index, &sources);
+    let row = declaration_spans_row(&store, "model::measure");
+    let (start, _) = row.span.expect("measure has a span");
+    assert!(
+        start > doc_comment,
+        "the syntax span starts after the doc comment: {row:?}"
+    );
+    assert!(row.span_text.as_deref().unwrap().starts_with("#[inline]"), "{row:?}");
+}
+
+// _(A leading doc comment is left out of a backend range)_
+#[test]
+fn a_leading_doc_comment_is_left_out_of_a_backend_range() {
+    let index = support::declaration_spans_rust_index();
+    let sources = support::declaration_spans_rust_sources();
+    let (_, enclosing) = definition_with_enclosing(&index, "src/macros.rs", "fourth_check");
+    let source = declaration_spans_source(&sources, "src/macros.rs");
+    assert!(
+        range_text(&source, enclosing.expect("a range is supplied")).starts_with("/// Documents the invocation"),
+        "the backend's range starts at the doc comment"
+    );
+
+    let store = ingest_into_new_store(&index, &sources);
+    let row = declaration_spans_row(&store, "macros::fourth_check");
+    assert_eq!(
+        row.span_text.as_deref(),
+        Some("check_one!(fourth_check, 4);"),
+        "{row:?}"
+    );
+}
+
+// _(A backend that supplies no enclosing range leaves the name span)_
+#[test]
+fn a_backend_that_supplies_no_enclosing_range_leaves_the_name_span() {
+    let mut index = support::declaration_spans_rust_index();
+    index.definition_enclosing_ranges.clear();
+    let store = ingest_into_new_store(&index, &support::declaration_spans_rust_sources());
+    let row = declaration_spans_row(&store, "macros::first_check");
+    assert_eq!(row.span_text.as_deref(), Some("first_check"), "{row:?}");
+}
+
+// _(Reference inside a field's type attributes to the field)_
+#[test]
+fn a_reference_inside_a_fields_type_attributes_to_the_field() {
+    let store = declaration_spans_rust_store();
+    let sources = support::declaration_spans_rust_sources();
+    let pair = declaration_spans_row(&store, "model::Pair").canonical_id;
+    assert_eq!(
+        reference_attribution(&store, &sources, &pair, "src/model.rs", "Pair,\n}"),
+        Some(declaration_spans_id("model::Holder::pair"))
+    );
+}
+
+// _(Reference inside a module-level variable's value attributes to the variable)_
+#[test]
+fn a_reference_inside_a_module_variables_value_attributes_to_the_variable() {
+    let sources = support::declaration_spans_python_sources();
+    for (file, store) in declaration_spans_python_stores() {
+        let blueprint = declaration_spans_row(&store, "pkg::blueprint::Blueprint").canonical_id;
+        assert_eq!(
+            reference_attribution(&store, &sources, &blueprint, "pkg/config.py", "Blueprint(\"auth\""),
+            Some(declaration_spans_id("pkg::config::bp")),
+            "{file}"
+        );
+    }
+}
+
+// _(Reference inside a decorator attributes to the decorated function)_
+#[test]
+fn a_reference_inside_a_decorator_attributes_to_the_decorated_function() {
+    let sources = support::declaration_spans_python_sources();
+    for (file, store) in declaration_spans_python_stores() {
+        let traced = declaration_spans_row(&store, "pkg::handlers::traced").canonical_id;
+        assert_eq!(
+            reference_attribution(&store, &sources, &traced, "pkg/handlers.py", "traced\ndef run"),
+            Some(declaration_spans_id("pkg::handlers::run")),
+            "{file}"
+        );
+    }
+}
+
+// _(Reference inside an attribute attributes to the attributed item)_ — `#[derive(Debug)]` on a
+// struct.
+#[test]
+fn a_reference_inside_an_attribute_attributes_to_the_attributed_item() {
+    let store = declaration_spans_rust_store();
+    let sources = support::declaration_spans_rust_sources();
+    let debug = declaration_spans_external(&store, "Debug");
+    assert_eq!(
+        reference_attribution(&store, &sources, &debug, "src/model.rs", "Debug)]"),
+        Some(declaration_spans_id("model::Settings"))
+    );
+}
+
+// _(A field's type keeps its struct's edge)_
+#[test]
+fn a_fields_type_keeps_its_structs_edge() {
+    let store = declaration_spans_rust_store();
+    let pair = declaration_spans_row(&store, "model::Pair").canonical_id;
+    assert_edge(
+        &store,
+        EdgeKind::Uses,
+        &declaration_spans_id("model::Holder::pair"),
+        &pair,
+    );
+    assert_edge(&store, EdgeKind::Uses, &declaration_spans_id("model::Holder"), &pair);
+}
+
+// _(A variant's payload keeps its enum's edge)_
+#[test]
+fn a_variants_payload_keeps_its_enums_edge() {
+    let store = declaration_spans_rust_store();
+    let flag = declaration_spans_row(&store, "model::Flag").canonical_id;
+    assert_edge(
+        &store,
+        EdgeKind::Uses,
+        &declaration_spans_id("model::Choice::Settled"),
+        &flag,
+    );
+    assert_edge(&store, EdgeKind::Uses, &declaration_spans_id("model::Choice"), &flag);
+}
+
+// _(A class variable's value keeps its class's edge)_
+#[test]
+fn a_class_variables_value_keeps_its_class_edge() {
+    for (_, store) in declaration_spans_python_stores() {
+        let null_session = declaration_spans_row(&store, "pkg::requests::NullSession").canonical_id;
+        let variable = declaration_spans_id("pkg::session::SessionInterface::null_session_class");
+        let class = declaration_spans_id("pkg::session::SessionInterface");
+        assert_edge(&store, EdgeKind::Uses, &variable, &null_session);
+        assert_edge(&store, EdgeKind::Uses, &class, &null_session);
+    }
+}
+
+// _(A module variable's value keeps its module's import edge)_ — `bp = Blueprint("auth", __name__)`
+// resolves to the `Blueprint` class under both indexers.
+#[test]
+fn a_module_variables_value_keeps_its_modules_import_edge() {
+    for (_, store) in declaration_spans_python_stores() {
+        let blueprint = declaration_spans_row(&store, "pkg::blueprint::Blueprint").canonical_id;
+        assert_edge(
+            &store,
+            EdgeKind::Uses,
+            &declaration_spans_id("pkg::config::bp"),
+            &blueprint,
+        );
+        assert_edge(
+            &store,
+            EdgeKind::Imports,
+            &declaration_spans_id("pkg::config"),
+            &blueprint,
+        );
+    }
+}
+
+// _(A decorator keeps its scope's edge)_ — a decorated module-level function.
+#[test]
+fn a_decorator_keeps_its_scopes_edge() {
+    for (_, store) in declaration_spans_python_stores() {
+        let traced = declaration_spans_row(&store, "pkg::handlers::traced").canonical_id;
+        assert_edge(
+            &store,
+            EdgeKind::Uses,
+            &declaration_spans_id("pkg::handlers::run"),
+            &traced,
+        );
+        assert_edge(
+            &store,
+            EdgeKind::Imports,
+            &declaration_spans_id("pkg::handlers"),
+            &traced,
+        );
+    }
+}
+
+// _(A method's decorator keeps its class's edge)_ — `@property` on a method.
+#[test]
+fn a_methods_decorator_keeps_its_class_edge() {
+    for (_, store) in declaration_spans_python_stores() {
+        let property = declaration_spans_external(&store, "property");
+        assert_edge(
+            &store,
+            EdgeKind::Uses,
+            &declaration_spans_id("pkg::session::SessionInterface::label"),
+            &property,
+        );
+        assert_edge(
+            &store,
+            EdgeKind::Uses,
+            &declaration_spans_id("pkg::session::SessionInterface"),
+            &property,
+        );
+    }
+}
+
+// _(A Rust attribute keeps its scope's edge)_ — `#[derive(Debug)]` on a module-level struct.
+#[test]
+fn a_rust_attribute_keeps_its_scopes_edge() {
+    let store = declaration_spans_rust_store();
+    let debug = declaration_spans_external(&store, "Debug");
+    assert_edge(&store, EdgeKind::Uses, &declaration_spans_id("model::Settings"), &debug);
+    assert_edge(&store, EdgeKind::Imports, &declaration_spans_id("model"), &debug);
+}
+
+// _(A Rust attribute keeps its scope's edge)_ and _(Reference inside an attribute attributes to the
+// attributed item)_ — `#[derive(Marker)]` names a workspace trait; rust-analyzer records no such
+// reference without a procedural-macro crate, so the occurrence is hand-built.
+#[test]
+fn a_rust_attribute_naming_a_workspace_symbol_keeps_its_scopes_edge() {
+    let source = "trait Marker {}\n#[derive(Marker)]\nstruct Holder;\n";
+    let marker_definition = source.find("Marker").unwrap();
+    let marker_reference = source.rfind("Marker").unwrap();
+    let marker = sym_multi(
+        "c",
+        &[("Marker", SegmentKind::Type)],
+        SymbolKind::Trait,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        &[
+            (marker_definition, 6, OccurrenceRole::Definition),
+            (marker_reference, 6, OccurrenceRole::Reference),
+        ],
+        source,
+    );
+    let holder = sym_multi(
+        "c",
+        &[("Holder", SegmentKind::Type)],
+        SymbolKind::Type,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        &[(source.find("Holder").unwrap(), 6, OccurrenceRole::Definition)],
+        source,
+    );
+    let module = ExtractedSymbol {
+        descriptor: Some(Descriptor::new(
+            "c",
+            vec![DescriptorSegment::new("root", SegmentKind::Module)],
+        )),
+        kind: SymbolKind::Module,
+        class: SymbolClass::InWorkspace,
+        occurrences: vec![ExtractedOccurrence {
+            document_path: "m.rs".to_string(),
+            range: SourceRange::new(0, 0, 3, 0),
+            role: OccurrenceRole::Definition,
+        }],
+    };
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let src = vec![("m.rs".to_string(), source.to_string())];
+    ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &one_doc_index("m.rs", vec![module, marker, holder]),
+        &src,
+    )
+    .unwrap();
+
+    let id = |segments: Vec<DescriptorSegment>| {
+        silent_cartographer::identity::project_one(&ws(), &Descriptor::new("c", segments))
+    };
+    let marker_id = id(vec![DescriptorSegment::new("Marker", SegmentKind::Type)]);
+    let holder_id = id(vec![DescriptorSegment::new("Holder", SegmentKind::Type)]);
+    let module_id = id(vec![DescriptorSegment::new("root", SegmentKind::Module)]);
+
+    assert_edge(&store, EdgeKind::Uses, &holder_id, &marker_id);
+    assert_edge(&store, EdgeKind::Imports, &module_id, &marker_id);
+    let references = store.references_of(&marker_id).unwrap();
+    assert_eq!(references.len(), 1);
+    assert_eq!(
+        references[0].enclosing_id,
+        Some(holder_id),
+        "a reference inside an attribute attributes to the attributed item"
+    );
+}
+
+// _(A call inside a macro-generated function keeps its module's edge)_
+#[test]
+fn a_call_inside_a_macro_generated_function_keeps_its_modules_edge() {
+    let store = declaration_spans_rust_store();
+    let check = declaration_spans_row(&store, "model::check").canonical_id;
+    assert_edge(
+        &store,
+        EdgeKind::Uses,
+        &declaration_spans_id("macros::called_check"),
+        &check,
+    );
+    assert_edge(&store, EdgeKind::Imports, &declaration_spans_id("macros"), &check);
 }
 
 // _(Scenario: Inline module declarations keep their declaration spans)_ — a module defined by an
@@ -4753,6 +5602,8 @@ fn duplicate_group_index(
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -4961,6 +5812,8 @@ fn reference_reachable_only_through_one_twins_module_chain_attributes_via_module
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
 
     let src = vec![
@@ -5084,6 +5937,8 @@ fn use_style_module_references_derive_no_parent_and_group_reference_stays_ambigu
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
 
     let src = vec![
@@ -5275,6 +6130,8 @@ fn package_name_reference_resolves_to_the_library_twin_via_target_metadata() {
         },
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let src = vec![
         ("root_a.rs".to_string(), root_a_source.to_string()),
@@ -5818,6 +6675,8 @@ fn conservation_holds_with_locality_attributed_and_ambiguous_group_references() 
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let total_occurrences = 2 /* definitions */ + 2 /* group references */;
 
@@ -5913,6 +6772,8 @@ fn twin_crate_roots_produce_per_target_imports_edges_after_normalization() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     // The normalization pass every backend flows through: splits the merged crate root into two
     // distinct twin symbols, one per definition document.
@@ -6625,6 +7486,8 @@ fn py_synthetic_index(symbols: Vec<ExtractedSymbol>) -> ExtractedIndex {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -7401,6 +8264,8 @@ fn alias_binding_outside_document_is_not_evidence() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![
@@ -7497,6 +8362,8 @@ fn rust_use_alias_accepted_under_document_binding() {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     };
     let mut store = GraphStore::open_in_memory().unwrap();
     let src = vec![("m.rs".to_string(), source.to_string())];
@@ -7546,6 +8413,8 @@ fn docs_index(paths: &[&str], symbols: Vec<ExtractedSymbol>) -> ExtractedIndex {
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -7822,6 +8691,8 @@ fn py_docs_index(paths: &[&str], symbols: Vec<ExtractedSymbol>) -> ExtractedInde
         targets: Default::default(),
         environment: None,
         local_occurrence_ranges: Default::default(),
+        definition_enclosing_ranges: Default::default(),
+        unreadable_occurrences: Default::default(),
     }
 }
 
@@ -9961,6 +10832,81 @@ fn refused_definition_links_no_symbol() {
     assert_eq!(row_count(&store, "discrepancy_symbols"), 0);
 }
 
+// _(An unreadable occurrence is counted)_ and _(Counts conserve the occurrence total)_ — the
+// unreadable occurrence lands in its own bucket beside the readable ones, and every occurrence the
+// build processed is counted exactly once.
+#[test]
+fn an_unreadable_occurrence_is_counted_and_the_counts_conserve() {
+    for language in support::LANGUAGES {
+        let (index, sources) = support::alpha_with_unreadable_occurrences(language, &[OccurrenceRole::Reference]);
+        let readable: usize = index.symbols.iter().map(|symbol| symbol.occurrences.len()).sum();
+
+        let acc = ingest_into_new_store_accounting(&index, &sources);
+
+        assert_eq!(acc.unreadable_position, 1, "{language:?}");
+        assert_eq!(
+            acc.aligned_total() as usize,
+            readable,
+            "{language:?}: the readable ones align"
+        );
+        assert_eq!(
+            acc.aligned_total()
+                + acc.text_mismatch
+                + acc.semantic_only
+                + acc.duplicate_ambiguous
+                + acc.unreadable_position,
+            readable as u64 + 1,
+            "{language:?}"
+        );
+        assert_eq!(acc.total_semantic(), readable as u64 + 1, "{language:?}");
+    }
+}
+
+// _(An unreadable reference is a discrepancy without a location)_ — the row carries its document and
+// the descriptor's terminal name and nothing positional, and names the one symbol it refers to; an
+// unreadable definition, and an unreadable reference to a descriptor no symbol carries, name none.
+#[test]
+fn an_unreadable_occurrence_is_a_discrepancy_without_a_location() {
+    for language in support::LANGUAGES {
+        let (mut index, sources) = support::alpha_with_unreadable_occurrences(
+            language,
+            &[OccurrenceRole::Reference, OccurrenceRole::Definition],
+        );
+        let doc = index.documents[0].path.clone();
+        index
+            .unreadable_occurrences
+            .push(silent_cartographer::semantic::model::UnreadableOccurrence {
+                document_path: doc.clone(),
+                descriptor: Descriptor::new("poscrate", vec![DescriptorSegment::new("ghost", SegmentKind::Term)]),
+                role: OccurrenceRole::Reference,
+            });
+        let store = ingest_into_new_store(&index, &sources);
+
+        let rows = store.all_discrepancies().unwrap();
+        assert_eq!(rows.len(), 3, "{language:?}: {rows:?}");
+        for row in &rows {
+            assert_eq!(row.outcome, "unreadable_position", "{language:?}");
+            assert_eq!(row.document_path, doc, "{language:?}");
+            assert_eq!(row.span, None, "{language:?}");
+            assert_eq!(row.line_column, None, "{language:?}");
+            assert_eq!(row.found_text, None, "{language:?}");
+        }
+        let mut names: Vec<&str> = rows.iter().map(|row| row.expected_name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["alpha", "alpha", "ghost"], "{language:?}");
+
+        let alpha = store.symbols_by_shortname("alpha").unwrap();
+        let uses = store.unconfirmed_uses_of(&alpha[0].canonical_id).unwrap();
+        assert_eq!(uses.len(), 1, "{language:?}: only the reference links: {uses:?}");
+        assert_eq!(uses[0].discrepancy.outcome, "unreadable_position", "{language:?}");
+        assert_eq!(
+            row_count(&store, "discrepancy_symbols"),
+            1,
+            "{language:?}: the definition and the unmatched descriptor link nothing"
+        );
+    }
+}
+
 // _(Builds wholly supersede prior derived state)_ — a rebuild after the unresolved call and the
 // refused reference are gone leaves neither a recorded call nor a link.
 #[test]
@@ -11553,6 +12499,239 @@ mod b {
     assert!(store.references_of(&in_b.canonical_id).unwrap().is_empty());
 }
 
+/// What one duplicate-group reference resolved to in a single-document ingest: the number of
+/// references attributed to each twin in source order, the locality tag of every attributed
+/// reference, and the duplicate-ambiguous count.
+struct TwinOutcome {
+    refs_per_twin: Vec<usize>,
+    localities: Vec<Option<String>>,
+    ambiguous: u64,
+}
+
+/// Ingest `source` as `m.py` (or `m.rs` when not `python`) holding twins of `name` defined at the
+/// `defs`-th spellings of `name`, with one group reference at the `reference`-th spelling.
+fn twin_group_outcome(
+    python: bool,
+    source: &str,
+    name: &str,
+    kind: SymbolKind,
+    defs: &[usize],
+    reference: usize,
+) -> TwinOutcome {
+    let doc = if python { "m.py" } else { "m.rs" };
+    let range_of = |nth: usize| {
+        let pos = source.match_indices(name).nth(nth).unwrap().0;
+        let (line, col) = line_col(source, pos);
+        SourceRange::new(line, col, line, col + name.len() as u32)
+    };
+    let descriptor = Descriptor::new(
+        "pkg",
+        vec![
+            DescriptorSegment::new("m", SegmentKind::Module),
+            DescriptorSegment::new(name, SegmentKind::Term),
+        ],
+    );
+    let symbols = defs
+        .iter()
+        .map(|&d| twin(descriptor.clone(), kind, doc, range_of(d)))
+        .collect();
+    let mut index = duplicate_group_index(&[doc], symbols, descriptor, vec![group_ref(doc, range_of(reference))]);
+    if python {
+        index.provenance.analyzer_name = PythonIndexer::TyScip.analyzer_name().to_string();
+    }
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let acc = ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &index,
+        &[(doc.to_string(), source.to_string())],
+    )
+    .unwrap();
+    let mut twins = store.symbols_by_shortname(name).unwrap();
+    twins.sort_by_key(|t| t.span);
+    let refs: Vec<_> = twins
+        .iter()
+        .map(|t| store.references_of(&t.canonical_id).unwrap())
+        .collect();
+    TwinOutcome {
+        refs_per_twin: refs.iter().map(Vec::len).collect(),
+        localities: refs.iter().flatten().map(|r| r.locality.clone()).collect(),
+        ambiguous: acc.duplicate_ambiguous,
+    }
+}
+
+fn assert_attributed_by(outcome: &TwinOutcome, refs_per_twin: &[usize], locality: &str) {
+    assert_eq!(outcome.refs_per_twin, refs_per_twin);
+    assert_eq!(outcome.ambiguous, 0);
+    assert_eq!(outcome.localities, vec![Some(locality.to_string())]);
+}
+
+fn assert_refused_as_ambiguous(outcome: &TwinOutcome) {
+    assert_eq!(outcome.refs_per_twin, vec![0; outcome.refs_per_twin.len()]);
+    assert_eq!(outcome.ambiguous, 1);
+}
+
+const PYTHON_PROPERTY_SOURCE: &str = "\
+class App:
+    @property
+    def debug(self):
+        return 1
+
+    @debug.setter
+    def debug(self, v):
+        pass
+
+    @debug.deleter
+    def debug(self):
+        pass
+";
+
+// _(Preceding-binding locality)_ — spellings of `debug` in the property source: 0 getter, 1
+// `@debug.setter`, 2 setter, 3 `@debug.deleter`, 4 deleter.
+#[test]
+fn setter_decorator_attributes_to_the_getter_above_it() {
+    let outcome = twin_group_outcome(true, PYTHON_PROPERTY_SOURCE, "debug", SymbolKind::Method, &[0, 2, 4], 1);
+    assert_attributed_by(&outcome, &[1, 0, 0], "preceding_binding");
+}
+
+#[test]
+fn deleter_decorator_attributes_to_the_setter_not_the_getter() {
+    let outcome = twin_group_outcome(true, PYTHON_PROPERTY_SOURCE, "debug", SymbolKind::Method, &[0, 2, 4], 3);
+    assert_attributed_by(&outcome, &[0, 1, 0], "preceding_binding");
+}
+
+#[test]
+fn rebinding_value_attributes_to_the_previous_binding_in_the_same_block() {
+    // spellings of `x`: 0 first target, 1 second target, 2 right-hand side
+    for source in ["x = []\nx = tuple(x)\n", "class C:\n    x = []\n    x = tuple(x)\n"] {
+        let outcome = twin_group_outcome(true, source, "x", SymbolKind::Constant, &[0, 1], 2);
+        assert_attributed_by(&outcome, &[1, 0], "preceding_binding");
+    }
+}
+
+#[test]
+fn rebinding_value_is_ambiguous_when_the_previous_binding_is_inside_an_if_body() {
+    let source = "if c:\n    x = []\nx = tuple(x)\n";
+    let outcome = twin_group_outcome(true, source, "x", SymbolKind::Constant, &[0, 1], 2);
+    assert_refused_as_ambiguous(&outcome);
+}
+
+#[test]
+fn rebinding_value_is_ambiguous_when_the_rebinding_is_inside_a_loop_body() {
+    let source = "x = 0\nfor i in r:\n    x = x + i\n";
+    let outcome = twin_group_outcome(true, source, "x", SymbolKind::Constant, &[0, 1], 2);
+    assert_refused_as_ambiguous(&outcome);
+}
+
+#[test]
+fn rebinding_value_with_no_preceding_twin_is_ambiguous_not_self_attributed() {
+    let source = "x = tuple(x)\nx = []\n";
+    let outcome = twin_group_outcome(true, source, "x", SymbolKind::Constant, &[0, 1], 1);
+    assert_refused_as_ambiguous(&outcome);
+}
+
+#[test]
+fn rebinding_value_is_ambiguous_when_the_other_twin_is_in_another_document() {
+    // a.py holds one twin and its own value references the group, so the defining-document rule
+    // alone would settle it to that twin; the twin in b.py never precedes the reference.
+    let (a, b) = ("x = tuple(x)\n", "x = []\n");
+    let range_in = |source: &str, nth: usize| {
+        let pos = source.match_indices('x').nth(nth).unwrap().0;
+        let (line, col) = line_col(source, pos);
+        SourceRange::new(line, col, line, col + 1)
+    };
+    let descriptor = Descriptor::new(
+        "pkg",
+        vec![
+            DescriptorSegment::new("m", SegmentKind::Module),
+            DescriptorSegment::new("x", SegmentKind::Term),
+        ],
+    );
+    let mut index = duplicate_group_index(
+        &["a.py", "b.py"],
+        vec![
+            twin(descriptor.clone(), SymbolKind::Constant, "a.py", range_in(a, 0)),
+            twin(descriptor.clone(), SymbolKind::Constant, "b.py", range_in(b, 0)),
+        ],
+        descriptor,
+        vec![group_ref("a.py", range_in(a, 1))],
+    );
+    index.provenance.analyzer_name = PythonIndexer::TyScip.analyzer_name().to_string();
+    let mut store = GraphStore::open_in_memory().unwrap();
+    let acc = ingest(
+        &mut store,
+        &ws(),
+        Some(WS_ROOT),
+        &index,
+        &[("a.py".to_string(), a.to_string()), ("b.py".to_string(), b.to_string())],
+    )
+    .unwrap();
+    assert_eq!(acc.duplicate_ambiguous, 1);
+    for twin_row in store.symbols_by_shortname("x").unwrap() {
+        assert!(store.references_of(&twin_row.canonical_id).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn reference_in_a_twin_body_keeps_declaration_scope_locality() {
+    // spellings of `fun`: 0 first def, 1 second def, 2 the body reference
+    let source = "def fun(): pass\ndef fun():\n    return fun\n";
+    let outcome = twin_group_outcome(true, source, "fun", SymbolKind::Function, &[0, 1], 2);
+    assert_attributed_by(&outcome, &[0, 1], "declaration_scope");
+}
+
+#[test]
+fn reference_in_a_twin_header_keeps_declaration_scope_locality() {
+    // spellings: 0 first def, 1 second def, 2 the base class or default value
+    for (source, name, kind) in [
+        ("class A: pass\nclass A(A): pass\n", "A", SymbolKind::Type),
+        ("def fun(): pass\ndef fun(a=fun): pass\n", "fun", SymbolKind::Function),
+    ] {
+        let outcome = twin_group_outcome(true, source, name, kind, &[0, 1], 2);
+        assert_attributed_by(&outcome, &[0, 1], "declaration_scope");
+    }
+}
+
+#[test]
+fn rust_attribute_reference_attributes_by_declaration_scope() {
+    // `mod a` holds the first twin and the attribute's item `f`; `mod b` holds the second twin.
+    let source = "mod a {\n    struct Widget;\n    #[cfg(Widget)]\n    fn f() {}\n}\nmod b {\n    struct Widget;\n}\n";
+    let outcome = twin_group_outcome(false, source, "Widget", SymbolKind::Type, &[0, 2], 1);
+    assert_attributed_by(&outcome, &[1, 0], "declaration_scope");
+}
+
+// _(Preceding-binding locality over both Python indexers)_ — in the committed property fixture the
+// setter's decorator reference attributes to the getter, whether the indexer names the getter
+// itself (scip-python) or leaves a twin group for locality to settle (ty-scip).
+#[test]
+fn setter_decorator_attributes_to_the_getter_under_both_python_indexers() {
+    let sources = support::method_overrides_python_sources();
+    let props = &sources.iter().find(|(path, _)| path == "pkg/props.py").unwrap().1;
+    let decorator_start = props
+        .find("@size.setter")
+        .expect("the fixture holds a setter decorator");
+    let decorator_end = decorator_start + "@size.setter".len();
+    for file in PYTHON_FIXTURE_INDEXES {
+        let store = ingest_into_new_store(&support::method_overrides_python_index_from(file), &sources);
+        let mut sizes: Vec<_> = store
+            .symbols_by_shortname("size")
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.document_path.as_deref() == Some("pkg/props.py"))
+            .collect();
+        sizes.sort_by_key(|s| s.span);
+        let getter = sizes.first().expect("the base getter is persisted");
+        let decorator_refs: Vec<_> = store
+            .references_of(&getter.canonical_id)
+            .unwrap()
+            .into_iter()
+            .filter(|r| decorator_start <= r.span.0 && r.span.1 <= decorator_end)
+            .collect();
+        assert_eq!(decorator_refs.len(), 1, "{file}: {decorator_refs:?}");
+    }
+}
+
 // _(Scenario: Module reference accepted under the module-name rule — underscored names)_ — a module
 // whose path components contain underscores aligns both at its full dotted path and, through the
 // enclosing dotted construct, at its leading component.
@@ -11640,6 +12819,30 @@ fn self_token_is_refused_for_a_symbol_of_the_wrong_kind() {
         );
         assert_eq!(acc.text_mismatch, 1, "{what} at `Self` is refused");
     }
+}
+
+// _(Guarded positional join — self-keyword kind gate)_ — an enum variant is a type nested in a type,
+// which no `impl` names, so a `Self` token is refused for a variant sharing the impl type's name.
+#[test]
+fn self_token_is_refused_for_an_enum_variant() {
+    let source = "struct Answer;\nimpl Answer {\n    fn make() -> Self {\n        Self\n    }\n}\n";
+    let self_token = source.find("Self").unwrap();
+    let (line, col) = line_col(source, self_token);
+    let variant = one_occ_symbol(
+        "mycrate",
+        &[("Choice", SegmentKind::Type), ("Answer", SegmentKind::Type)],
+        SymbolKind::Type,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        SourceRange::new(line, col, line, col + 4),
+        OccurrenceRole::Reference,
+    );
+    let acc = ingest_into_new_store_accounting(
+        &one_doc_index("m.rs", vec![variant]),
+        &[("m.rs".to_string(), source.to_string())],
+    );
+    assert_eq!(acc.accepted(AlignmentRule::SelfKeyword), 0);
+    assert_eq!(acc.text_mismatch, 1);
 }
 
 // _(Guarded positional join — path-start self, inline module)_ — in `mod tests { use self::x; }` an
@@ -11748,6 +12951,375 @@ fn inline_module_at_a_file_edge_does_not_displace_the_document_module() {
             acc.accepted(AlignmentRule::SelfName),
             1,
             "`self` outside the inline module denotes the file module: {source:?}"
+        );
+    }
+}
+
+/// The byte offset of the `n`th (zero-based) occurrence of `needle` in `source`.
+fn nth_offset(source: &str, needle: &str, n: usize) -> usize {
+    source.match_indices(needle).nth(n).unwrap().0
+}
+
+/// The offset of the `n`th `fn name` item's name token in `source`.
+fn fn_name_offset(source: &str, name: &str, n: usize) -> usize {
+    nth_offset(source, &format!("fn {name}"), n) + 3
+}
+
+/// A workspace symbol `mycrate::<segments>` with a `name`-length token at each `(offset, role)`
+/// occurrence in `m.rs`.
+fn workspace_symbol(
+    segments: &[(&str, SegmentKind)],
+    kind: SymbolKind,
+    source: &str,
+    name: &str,
+    occurrences: &[(usize, OccurrenceRole)],
+) -> ExtractedSymbol {
+    let occs: Vec<(usize, usize, OccurrenceRole)> = occurrences
+        .iter()
+        .map(|&(offset, role)| (offset, name.len(), role))
+        .collect();
+    sym_multi(
+        "mycrate",
+        segments,
+        kind,
+        SymbolClass::InWorkspace,
+        "m.rs",
+        &occs,
+        source,
+    )
+}
+
+fn ingest_single_document(source: &str, symbols: Vec<ExtractedSymbol>) -> GraphStore {
+    ingest_into_new_store(
+        &one_doc_index("m.rs", symbols),
+        &[("m.rs".to_string(), source.to_string())],
+    )
+}
+
+fn mycrate_id(segments: &[(&str, SegmentKind)]) -> CanonicalId {
+    id_of_pkg("mycrate", segments)
+}
+
+const TWO_ERRORS: &str = "\
+mod a {
+    pub struct Error;
+    impl Error {
+        fn get(&self) {}
+    }
+}
+mod b {
+    pub struct Error;
+    impl Error {
+        fn get(&self) {}
+    }
+}
+";
+
+/// The two same-named types and their methods of [`TWO_ERRORS`]; `header_references` adds a
+/// reference occurrence at each impl header's type name.
+fn two_errors_symbols(header_references: bool) -> Vec<ExtractedSymbol> {
+    let source = TWO_ERRORS;
+    let mut symbols = Vec::new();
+    for (module, definition, header, method) in [("a", 0, 1, 0), ("b", 2, 3, 1)] {
+        let mut occurrences = vec![(nth_offset(source, "Error", definition), OccurrenceRole::Definition)];
+        if header_references {
+            occurrences.push((nth_offset(source, "Error", header), OccurrenceRole::Reference));
+        }
+        symbols.push(workspace_symbol(
+            &[(module, SegmentKind::Module), ("Error", SegmentKind::Type)],
+            SymbolKind::Type,
+            source,
+            "Error",
+            &occurrences,
+        ));
+        symbols.push(workspace_symbol(
+            &[
+                (module, SegmentKind::Module),
+                ("Error", SegmentKind::Type),
+                ("get", SegmentKind::Method),
+            ],
+            SymbolKind::Method,
+            source,
+            "get",
+            &[(fn_name_offset(source, "get", method), OccurrenceRole::Definition)],
+        ));
+    }
+    symbols
+}
+
+fn error_type(module: &str) -> CanonicalId {
+    mycrate_id(&[(module, SegmentKind::Module), ("Error", SegmentKind::Type)])
+}
+
+fn error_get(module: &str) -> CanonicalId {
+    mycrate_id(&[
+        (module, SegmentKind::Module),
+        ("Error", SegmentKind::Type),
+        ("get", SegmentKind::Method),
+    ])
+}
+
+// _(An impl block's members belong to the type its self type names)_ — two workspace types share a
+// name and the indexer resolved each impl header, so each method belongs to its own type.
+#[test]
+fn same_named_types_each_contain_their_own_impl_methods() {
+    let store = ingest_single_document(TWO_ERRORS, two_errors_symbols(true));
+    for module in ["a", "b"] {
+        assert_eq!(
+            store.containers(&error_get(module)).unwrap(),
+            vec![error_type(module)],
+            "module {module}"
+        );
+    }
+}
+
+// _(An impl block's members belong to the type its self type names)_ — with no reference at the
+// header and two workspace types of that name, the name does not decide the type.
+#[test]
+fn unresolved_header_with_same_named_types_leaves_methods_uncontained() {
+    let store = ingest_single_document(TWO_ERRORS, two_errors_symbols(false));
+    for module in ["a", "b"] {
+        assert_eq!(
+            store.containers(&error_get(module)).unwrap(),
+            Vec::<CanonicalId>::new(),
+            "module {module}"
+        );
+    }
+}
+
+// _(An impl block's members belong to the type its self type names)_ — with no reference at the
+// header and one workspace type of that name, the name decides the type.
+#[test]
+fn unresolved_header_with_one_named_type_contains_methods() {
+    let source = "\
+pub struct Widget;
+impl Widget {
+    fn get(&self) {}
+}
+";
+    let widget = &[("Widget", SegmentKind::Type)];
+    let get = &[("Widget", SegmentKind::Type), ("get", SegmentKind::Method)];
+    let symbols = vec![
+        workspace_symbol(
+            widget,
+            SymbolKind::Type,
+            source,
+            "Widget",
+            &[(nth_offset(source, "Widget", 0), OccurrenceRole::Definition)],
+        ),
+        workspace_symbol(
+            get,
+            SymbolKind::Method,
+            source,
+            "get",
+            &[(fn_name_offset(source, "get", 0), OccurrenceRole::Definition)],
+        ),
+    ];
+    let store = ingest_single_document(source, symbols);
+    assert_eq!(store.containers(&mycrate_id(get)).unwrap(), vec![mycrate_id(widget)]);
+}
+
+// _(An impl block's members belong to the type its self type names)_ — a generic self type names its
+// type through the name token, so an inherent impl's methods belong to that type.
+#[test]
+fn generic_inherent_impl_methods_belong_to_the_named_type() {
+    let source = "\
+pub struct Holder<'a>(&'a str);
+impl<'a> Holder<'a> {
+    fn get(&self) {}
+}
+";
+    let holder = &[("Holder", SegmentKind::Type)];
+    let get = &[("Holder", SegmentKind::Type), ("get", SegmentKind::Method)];
+    let symbols = vec![
+        workspace_symbol(
+            holder,
+            SymbolKind::Type,
+            source,
+            "Holder",
+            &[
+                (nth_offset(source, "Holder", 0), OccurrenceRole::Definition),
+                (nth_offset(source, "Holder", 1), OccurrenceRole::Reference),
+            ],
+        ),
+        workspace_symbol(
+            get,
+            SymbolKind::Method,
+            source,
+            "get",
+            &[(fn_name_offset(source, "get", 0), OccurrenceRole::Definition)],
+        ),
+    ];
+    let store = ingest_single_document(source, symbols);
+    assert_eq!(store.containers(&mycrate_id(get)).unwrap(), vec![mycrate_id(holder)]);
+}
+
+// _(An impl block's members belong to the type its self type names)_ — the same for a trait impl
+// whose self type is generic.
+#[test]
+fn generic_trait_impl_methods_belong_to_the_named_type() {
+    let source = "\
+pub struct Holder<'a>(&'a str);
+trait Tr { fn run(&self); }
+impl Tr for Holder<'_> {
+    fn run(&self) {}
+}
+";
+    let holder = &[("Holder", SegmentKind::Type)];
+    let run = &[("Holder", SegmentKind::Type), ("run", SegmentKind::Method)];
+    let symbols = vec![
+        workspace_symbol(
+            holder,
+            SymbolKind::Type,
+            source,
+            "Holder",
+            &[
+                (nth_offset(source, "Holder", 0), OccurrenceRole::Definition),
+                (nth_offset(source, "Holder", 1), OccurrenceRole::Reference),
+            ],
+        ),
+        workspace_symbol(
+            run,
+            SymbolKind::Method,
+            source,
+            "run",
+            &[(fn_name_offset(source, "run", 1), OccurrenceRole::Definition)],
+        ),
+    ];
+    let store = ingest_single_document(source, symbols);
+    assert_eq!(store.containers(&mycrate_id(run)).unwrap(), vec![mycrate_id(holder)]);
+}
+
+// _(An impl block's members belong to the type its self type names)_ — an impl whose header the
+// indexer resolved to an external symbol does not attach to a workspace type of the same name; its
+// method falls to the enclosing module.
+#[test]
+fn impl_on_external_type_is_not_contained_by_same_named_workspace_type() {
+    let source = "\
+pub struct Error;
+mod inner {
+    use anyhow::Error;
+    impl Error {
+        fn get(&self) {}
+    }
+}
+";
+    let inner = &[("inner", SegmentKind::Module)];
+    let method = &[
+        ("inner", SegmentKind::Module),
+        ("Error", SegmentKind::Type),
+        ("get", SegmentKind::Method),
+    ];
+    let symbols = vec![
+        workspace_symbol(
+            &[("Error", SegmentKind::Type)],
+            SymbolKind::Type,
+            source,
+            "Error",
+            &[(nth_offset(source, "Error", 0), OccurrenceRole::Definition)],
+        ),
+        workspace_symbol(
+            inner,
+            SymbolKind::Module,
+            source,
+            "inner",
+            &[(nth_offset(source, "inner", 0), OccurrenceRole::Definition)],
+        ),
+        workspace_symbol(
+            method,
+            SymbolKind::Method,
+            source,
+            "get",
+            &[(fn_name_offset(source, "get", 0), OccurrenceRole::Definition)],
+        ),
+        sym_multi(
+            "anyhow",
+            &[("Error", SegmentKind::Type)],
+            SymbolKind::Type,
+            SymbolClass::External,
+            "m.rs",
+            &[(nth_offset(source, "Error", 2), 5, OccurrenceRole::Reference)],
+            source,
+        ),
+    ];
+    let store = ingest_single_document(source, symbols);
+    assert_eq!(store.containers(&mycrate_id(method)).unwrap(), vec![mycrate_id(inner)]);
+}
+
+// _(Reference attribution)_ — a reference inside an impl member that is not itself a persisted
+// declaration attributes through the impl to the type its header names.
+#[test]
+fn reference_in_impl_member_attributes_to_the_header_type() {
+    let source = "\
+fn helper() -> usize { 0 }
+mod a {
+    pub struct Error;
+    impl Error {
+        const N: usize = 0;
+    }
+}
+mod b {
+    pub struct Error;
+    impl Error {
+        const N: usize = super::helper();
+    }
+}
+";
+    let helper = &[("helper", SegmentKind::Method)];
+    let mut symbols = vec![workspace_symbol(
+        helper,
+        SymbolKind::Method,
+        source,
+        "helper",
+        &[
+            (nth_offset(source, "helper", 0), OccurrenceRole::Definition),
+            (nth_offset(source, "helper", 1), OccurrenceRole::Reference),
+        ],
+    )];
+    for (module, definition, header) in [("a", 0, 1), ("b", 2, 3)] {
+        symbols.push(workspace_symbol(
+            &[(module, SegmentKind::Module), ("Error", SegmentKind::Type)],
+            SymbolKind::Type,
+            source,
+            "Error",
+            &[
+                (nth_offset(source, "Error", definition), OccurrenceRole::Definition),
+                (nth_offset(source, "Error", header), OccurrenceRole::Reference),
+            ],
+        ));
+    }
+    let store = ingest_single_document(source, symbols);
+    let uses = store.edges(EdgeKind::Uses).unwrap();
+    assert!(
+        uses.contains(&(error_type("b"), mycrate_id(helper))),
+        "b::Error uses helper: {uses:?}"
+    );
+    assert!(
+        !uses.contains(&(error_type("a"), mycrate_id(helper))),
+        "a::Error does not use helper: {uses:?}"
+    );
+}
+
+// _(An impl block's members belong to the type its self type names)_ — rust-analyzer's own index
+// resolves a generic self type's header, so the methods of `impl<'a> Settings<'a>` belong to
+// `Settings`.
+#[test]
+fn rust_analyzer_generic_impl_methods_belong_to_the_named_type() {
+    let store = declaration_spans_rust_store();
+    let settings = CanonicalId::from_raw("test-ws::declaration-spans::model::Settings".to_string());
+    for name in ["new", "size", "combine"] {
+        let candidates: Vec<CanonicalId> = store
+            .symbols_by_shortname(name)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.canonical_id)
+            .filter(|id| id.as_str().contains("model::") && id.as_str().contains("Settings"))
+            .collect();
+        assert_eq!(candidates.len(), 1, "{name}: {candidates:?}");
+        assert_eq!(
+            store.containers(&candidates[0]).unwrap(),
+            vec![settings.clone()],
+            "{name}"
         );
     }
 }

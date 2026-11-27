@@ -1050,12 +1050,13 @@ pub fn build_accounting_line(accounting: &JoinAccounting) -> String {
         .map(|(rule, count)| format!("{}={count}", rule.tag()))
         .collect();
     format!(
-        "built: aligned={} ({}) text_mismatch={} semantic_only={} duplicate_ambiguous={} syntax_only={}",
+        "built: aligned={} ({}) text_mismatch={} semantic_only={} duplicate_ambiguous={} unreadable_position={} syntax_only={}",
         accounting.aligned_total(),
         buckets.join(" "),
         accounting.text_mismatch,
         accounting.semantic_only,
         accounting.duplicate_ambiguous,
+        accounting.unreadable_position,
         accounting.syntax_only
     )
 }
@@ -1186,6 +1187,7 @@ pub fn build_accounting_json(accounting: &JoinAccounting) -> serde_json::Value {
         "text_mismatch": accounting.text_mismatch,
         "semantic_only": accounting.semantic_only,
         "duplicate_ambiguous": accounting.duplicate_ambiguous,
+        "unreadable_position": accounting.unreadable_position,
         "syntax_only": accounting.syntax_only,
     })
 }
@@ -1301,6 +1303,7 @@ pub fn run_status(
             "text_mismatch": meta.accounting.text_mismatch,
             "semantic_only": meta.accounting.semantic_only,
             "duplicate_ambiguous": meta.accounting.duplicate_ambiguous,
+            "unreadable_position": meta.accounting.unreadable_position,
             "syntax_only": meta.accounting.syntax_only,
         },
         "duplicated_descriptors": {
@@ -1523,7 +1526,13 @@ fn render_status_report(report: &serde_json::Value, position: PositionUnit) -> S
         .map(|(rule, count)| format!("{}={}", crate::render::sanitize(rule), status_text(count)))
         .collect();
     lines.push(format!("aligned: {}", buckets.join(" ")));
-    for refusal in ["text_mismatch", "semantic_only", "duplicate_ambiguous", "syntax_only"] {
+    for refusal in [
+        "text_mismatch",
+        "semantic_only",
+        "duplicate_ambiguous",
+        "unreadable_position",
+        "syntax_only",
+    ] {
         lines.push(format!("{refusal}: {}", status_text(&alignment[refusal])));
     }
 
@@ -2501,7 +2510,9 @@ pub fn run_similar_batch(
 ///    decided per mode — a hash match alone does not certify exactness, since the substitution that
 ///    produces it can itself be lossy — and, for a revision-range seed, its head endpoint is resolved
 ///    so the recovery recipe can re-run from a worktree at that head.
-/// 9. The request is assembled, the assessment run, the answer paged, and rendered.
+/// 9. The post-change content of each file with an insertion-only range is read from the mode's
+///    post-change side.
+/// 10. The request is assembled, the assessment run, the answer paged, and rendered.
 #[allow(clippy::too_many_arguments)] // the CLI's flat query-command surface travels together
 pub fn run_impact(
     db: &Path,
@@ -2658,6 +2669,25 @@ pub fn run_impact(
         },
     };
 
+    // The post-change side of the mode's diff, read only for a file with an insertion-only range: the
+    // index for `Staged`, the range's head for a range, and the working tree for the rest. A path that
+    // cannot be read gets no entry, and the query layer discloses its insertions as unmappable.
+    let mut post_contents: BTreeMap<String, String> = BTreeMap::new();
+    for change in &seed_changes {
+        let Some(post_path) = &change.post_path else { continue };
+        if !change.pre_ranges.iter().any(|range| range.count == 0) {
+            continue;
+        }
+        let content = match (&mode, &range_head) {
+            (SeedMode::Staged, _) => repo.show_staged(post_path).map_err(GitError::into_failure)?,
+            (SeedMode::Revspec(_), Some(head)) => repo.show(head, post_path).map_err(GitError::into_failure)?,
+            _ => repo.read_working_file(post_path),
+        };
+        if let Some(content) = content {
+            post_contents.insert(post_path.clone(), content);
+        }
+    }
+
     let workspace_id = resolve_workspace(workspace, root)?;
     let db_display = db.display().to_string();
     let engine = QueryEngine::new(&store, provenance, hash, environment.clone());
@@ -2667,6 +2697,8 @@ pub fn run_impact(
         base_revision: &base_revision,
         changes: &seed_changes,
         pre_contents: &pre_contents,
+        post_contents: &post_contents,
+        language,
         pre_change_hash: &pre_change_hash,
         index_hash: &meta.content_hash,
         db: &db_display,
@@ -3848,6 +3880,7 @@ mod tests {
             pre_path: pre_path.map(str::to_string),
             post_path: post_path.map(str::to_string),
             pre_ranges: Vec::new(),
+            post_ranges: Vec::new(),
         }
     }
 
@@ -4240,6 +4273,8 @@ mod tests {
             },
             environment: None,
             local_occurrence_ranges: Default::default(),
+            definition_enclosing_ranges: Default::default(),
+            unreadable_occurrences: Default::default(),
         };
         let db = root.join("index.db");
         let workspace = WorkspaceId::new("ws");

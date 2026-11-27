@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use super::model::{ExtractedIndex, OccurrenceRole, SourceRange, SymbolClass};
+use super::scip::{read_legacy_range, typed_range_position};
 use super::{SemanticEngine, SemanticError};
 
 /// A single contract clause a backend either satisfies or violates.
@@ -159,11 +160,66 @@ pub fn run(engine: &dyn SemanticEngine, project_root: &Path) -> ConformanceRepor
                 detail: msg,
             }],
         },
-        Err(error @ SemanticError::RejectedFile { .. }) => ConformanceReport {
-            violations: vec![Violation {
-                clause: "analyze-succeeds",
-                detail: error.to_string(),
-            }],
-        },
+        Err(error @ (SemanticError::RejectedFile { .. } | SemanticError::UnreadablePositions { .. })) => {
+            ConformanceReport {
+                violations: vec![Violation {
+                    clause: "analyze-succeeds",
+                    detail: error.to_string(),
+                }],
+            }
+        }
     }
+}
+
+/// The outcome of comparing the two position encodings an index's occurrences carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodingAgreement {
+    compared: usize,
+    violations: Vec<Violation>,
+}
+
+impl EncodingAgreement {
+    /// How many occurrences carried both encodings and were compared; zero means there was nothing
+    /// to compare.
+    pub fn compared(&self) -> usize {
+        self.compared
+    }
+
+    /// Whether every compared occurrence's two encodings denote the same position.
+    pub fn is_conformant(&self) -> bool {
+        self.violations.is_empty()
+    }
+
+    /// One `position-encodings-agree` violation per disagreeing occurrence.
+    pub fn violations(&self) -> &[Violation] {
+        &self.violations
+    }
+}
+
+/// Check that every occurrence of a raw SCIP index carrying both a recognized typed range and a
+/// well-formed legacy range names the same position through each.
+pub fn check_position_encodings_agree(index: &scip::types::Index) -> EncodingAgreement {
+    let mut compared = 0;
+    let mut violations = Vec::new();
+    for document in &index.documents {
+        for occurrence in &document.occurrences {
+            let (Some(typed), Some(legacy)) = (
+                typed_range_position(&occurrence.typed_range),
+                read_legacy_range(&occurrence.range),
+            ) else {
+                continue;
+            };
+            compared += 1;
+            if typed != legacy {
+                violations.push(Violation {
+                    clause: "position-encodings-agree",
+                    detail: format!(
+                        "document {} symbol {:?}: typed range {typed:?} differs from legacy range {legacy:?}",
+                        document.relative_path, occurrence.symbol
+                    ),
+                });
+            }
+        }
+    }
+    EncodingAgreement { compared, violations }
 }

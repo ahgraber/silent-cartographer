@@ -193,6 +193,15 @@ pub struct SymbolRow {
     pub test_rule: Option<String>,
 }
 
+/// Where a symbol's name sits in its document, as its definition occurrence stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamePosition {
+    /// The name's `(start, end)` byte offsets.
+    pub span: (usize, usize),
+    /// The name's line and column, when stored.
+    pub line_column: Option<LineColumnSpan>,
+}
+
 impl SymbolRow {
     /// The definition-bearing fields this row carries, by name — empty for a row carrying none.
     ///
@@ -255,8 +264,8 @@ pub struct OccurrenceRow {
     pub rule: String,
     /// The nearest enclosing persisted declaration, if attributed.
     pub enclosing_id: Option<CanonicalId>,
-    /// The locality rule (`defining_document`, `module_chain`, `target_metadata`, `unit_membership`, or
-    /// `declaration_scope`) that selected this attribution's twin, for an occurrence resolved from a
+    /// The locality rule (`defining_document`, `module_chain`, `target_metadata`, `unit_membership`,
+    /// `declaration_scope`, or `preceding_binding`) that selected this attribution's twin, for an occurrence resolved from a
     /// duplicated descriptor's group; `None` for an ordinary (non-duplicated) attribution.
     pub locality: Option<String>,
 }
@@ -331,7 +340,8 @@ pub struct DiscrepancyRow {
     pub span: Option<(usize, usize)>,
     /// The line and column of `span`, present exactly when `span` is.
     pub line_column: Option<LineColumnSpan>,
-    /// The outcome kind tag (`text_mismatch`, `semantic_only`, or `duplicate_ambiguous`).
+    /// The outcome kind tag (`text_mismatch`, `semantic_only`, `duplicate_ambiguous`, or
+    /// `unreadable_position`).
     pub outcome: String,
     /// The expected name token.
     pub expected_name: String,
@@ -1173,8 +1183,8 @@ impl GraphStore {
                  content_hash, aligned_counts,
                  text_mismatch_count, semantic_only_count, duplicate_ambiguous_count, syntax_only_count,
                  semantic_model_identity, corpus_definition_version, chunk_size, chunk_overlap,
-                 fragment_kgram_length, fragment_window, targets)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                 fragment_kgram_length, fragment_window, targets, unreadable_position_count)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 SCHEMA_VERSION,
                 meta.workspace_id.as_str(),
@@ -1195,6 +1205,7 @@ impl GraphStore {
                 crate::graph::clone::FRAGMENT_KGRAM_LENGTH as i64,
                 crate::graph::clone::FRAGMENT_WINDOW as i64,
                 targets,
+                meta.accounting.unreadable_position as i64,
             ],
         )?;
         Ok(())
@@ -1207,7 +1218,7 @@ impl GraphStore {
                 "SELECT workspace_id, analyzer_name, analyzer_version, environment, content_hash,
                         aligned_counts,
                         text_mismatch_count, semantic_only_count, duplicate_ambiguous_count, syntax_only_count,
-                        workspace_root, chunk_size, chunk_overlap, targets
+                        workspace_root, chunk_size, chunk_overlap, targets, unreadable_position_count
                  FROM index_metadata WHERE id = 1",
                 [],
                 |r| {
@@ -1227,6 +1238,7 @@ impl GraphStore {
                         r.get::<_, i64>(6)? as u64,
                         r.get::<_, i64>(7)? as u64,
                         r.get::<_, i64>(8)? as u64,
+                        r.get::<_, i64>(14)? as u64,
                         r.get::<_, i64>(9)? as u64,
                     )?;
                     let targets = serde_json::from_str::<RecordedTargets>(&r.get::<_, String>(13)?).map_err(|e| {
@@ -1924,6 +1936,30 @@ impl GraphStore {
             .optional()
     }
 
+    /// The name position of `symbol`: the first definition occurrence within its definition span,
+    /// as stored at build time. `None` when the symbol has no span or no such occurrence.
+    pub fn name_position_of(&self, symbol: &SymbolRow) -> rusqlite::Result<Option<NamePosition>> {
+        let (Some(document), Some((start, end))) = (symbol.document_path.as_deref(), symbol.span) else {
+            return Ok(None);
+        };
+        self.conn
+            .query_row(
+                "SELECT span_start, span_end, start_line, start_column, end_line, end_column
+                 FROM occurrences
+                 WHERE symbol_id = ?1 AND role = 'definition' AND document_path = ?2
+                   AND span_start >= ?3 AND span_end <= ?4
+                 ORDER BY span_start, span_end LIMIT 1",
+                params![symbol.canonical_id.as_str(), document, start as i64, end as i64],
+                |r| {
+                    Ok(NamePosition {
+                        span: (r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize),
+                        line_column: read_line_column(r, 2)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
     fn map_symbol(r: &rusqlite::Row) -> rusqlite::Result<SymbolRow> {
         let span_start: Option<i64> = r.get(5)?;
         let span_end: Option<i64> = r.get(6)?;
@@ -2226,6 +2262,26 @@ impl GraphStore {
              FROM symbols
              WHERE document_path = ?1 AND span_start IS NOT NULL AND span_start < ?3 AND ?2 < span_end
              ORDER BY span_start, span_end, canonical_id",
+        )?;
+        let rows = stmt.query_map(params![document, start as i64, end as i64], Self::map_symbol)?;
+        rows.collect()
+    }
+
+    /// The symbols with a corpus passage whose span overlaps `[start, end)` in `document`, in span order.
+    pub fn corpus_symbols_overlapping_span(
+        &self,
+        document: &str,
+        start: usize,
+        end: usize,
+    ) -> rusqlite::Result<Vec<SymbolRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.canonical_id, s.display_name, s.kind, s.class, s.document_path, s.span_start, s.span_end,
+                    s.span_text, s.signature_text, s.interface_text, s.duplicated, s.test_rule,
+                    s.start_line, s.start_column, s.end_line, s.end_column,
+                    s.header_end, s.header_end_line, s.header_end_column
+             FROM symbols s JOIN semantic_corpus c ON c.symbol_id = s.canonical_id
+             WHERE s.document_path = ?1 AND s.span_start IS NOT NULL AND s.span_start < ?3 AND ?2 < s.span_end
+             ORDER BY s.span_start, s.span_end, s.canonical_id",
         )?;
         let rows = stmt.query_map(params![document, start as i64, end as i64], Self::map_symbol)?;
         rows.collect()
@@ -2789,6 +2845,7 @@ fn read_aligned_counts(
     text_mismatch: u64,
     semantic_only: u64,
     duplicate_ambiguous: u64,
+    unreadable_position: u64,
     syntax_only: u64,
 ) -> rusqlite::Result<JoinAccounting> {
     let conversion_failure = |detail: String| {
@@ -2824,6 +2881,7 @@ fn read_aligned_counts(
         text_mismatch,
         semantic_only,
         duplicate_ambiguous,
+        unreadable_position,
         syntax_only,
     ))
 }
@@ -3556,7 +3614,7 @@ mod tests {
     fn a_complete_stored_key_set_round_trips() {
         let store = GraphStore::open_in_memory().unwrap();
         let mut meta = plain_metadata();
-        meta.accounting = JoinAccounting::with_counts([7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1, 2, 3, 4);
+        meta.accounting = JoinAccounting::with_counts([7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1, 2, 3, 5, 4);
         store.write_metadata(&meta).unwrap();
 
         let read = store.read_metadata().unwrap().expect("metadata present");

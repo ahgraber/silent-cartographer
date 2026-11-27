@@ -117,7 +117,7 @@ impl SemanticEngine for RustAdapter {
                 output_path.display()
             ))
         })?;
-        Ok(finish_rust_translation(&index, &self.provenance(), project_root))
+        finish_rust_translation(&index, &self.provenance(), project_root)
     }
 }
 
@@ -128,10 +128,10 @@ pub fn finish_rust_translation(
     index: &scip_types::Index,
     provenance: &AnalyzerProvenance,
     project_root: &Path,
-) -> ExtractedIndex {
-    let mut extracted = translate_index(index, provenance);
+) -> Result<ExtractedIndex, SemanticError> {
+    let mut extracted = translate_index(index, provenance)?;
     extracted.targets = cargo_targets(project_root);
-    normalize(extracted)
+    Ok(normalize(extracted))
 }
 
 /// The build targets of the project's packages, from `cargo metadata --no-deps`.

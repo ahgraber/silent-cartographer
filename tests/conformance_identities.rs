@@ -16,7 +16,7 @@ const WS_PREFIX: &str = "test-ws::";
 
 /// The store kinds the reference lists cover: module, struct or class, function, method, and module
 /// global.
-const LISTED_KINDS: [&str; 5] = ["module", "type", "function", "method", "constant"];
+const LISTED_KINDS: [&str; 6] = ["module", "type", "function", "method", "constant", "variable"];
 
 /// The identities in a project's `IDENTITIES.txt`, as listed (no workspace prefix).
 fn reference_list(project: &Path) -> BTreeSet<String> {

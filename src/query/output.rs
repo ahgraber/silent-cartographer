@@ -175,6 +175,21 @@ pub struct Location {
     /// The same span as line and column.
     #[serde(flatten)]
     pub line_column: LineColumns,
+    /// Where a symbol's name sits within the span, when the index records it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<NameLocation>,
+}
+
+/// The position of a symbol's name: its byte offsets and its line and column, drawn from the index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NameLocation {
+    /// The start byte offset.
+    pub span_start: usize,
+    /// The end byte offset.
+    pub span_end: usize,
+    /// The same span as line and column.
+    #[serde(flatten)]
+    pub line_column: LineColumns,
 }
 
 /// The 1-based line window a windowed `get` content answer covers, disclosed whenever the returned

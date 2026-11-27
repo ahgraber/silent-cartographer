@@ -62,6 +62,21 @@ pub struct SyntaxDeclaration {
     pub name_span: ByteSpan,
     /// The byte span of the whole declaration (its full source body).
     pub full_span: ByteSpan,
+    /// What kind of member the declaration is; `None` for every other declaration.
+    pub member: Option<MemberKind>,
+}
+
+/// A declaration that is a member of an enclosing construct rather than a standalone item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberKind {
+    /// A Rust named struct or union field.
+    Field,
+    /// A Rust enum variant.
+    Variant,
+    /// A Python variable assigned at class scope.
+    ClassVariable,
+    /// A Python variable assigned at module scope.
+    ModuleVariable,
 }
 
 /// A declaration's tier content: its signature (declaration form without a body) and its interface
@@ -278,12 +293,19 @@ const RUST_DECLARATION_KINDS: &[&str] = &[
     "static_item",
     "type_item",
     "function_signature_item",
+    "field_declaration",
+    "enum_variant",
 ];
 
 /// tree-sitter node kinds that correspond to persisted Python declarations: the module (the whole
-/// document), classes, and functions (async functions are `function_definition` nodes too, so they
-/// need no separate entry).
-const PYTHON_DECLARATION_KINDS: &[&str] = &["module", "class_definition", "function_definition"];
+/// document), classes, functions (async functions are `function_definition` nodes too, so they
+/// need no separate entry), and the statements that assign a module or class variable.
+const PYTHON_DECLARATION_KINDS: &[&str] = &[
+    "module",
+    "class_definition",
+    "function_definition",
+    "expression_statement",
+];
 
 /// The persisted-declaration node kinds for `language`.
 fn declaration_kinds(language: Language) -> &'static [&'static str] {
@@ -363,6 +385,43 @@ impl SyntaxTree {
         self.source.get(span.start..span.end)
     }
 
+    /// Where the Rust field or enum variant persisted with `span` starts its own declaration form:
+    /// the end of the attributes that open the span, equal to `span.start` when it has none.
+    /// `None` when no field or variant has that span.
+    pub fn rust_member_form_start(&self, span: ByteSpan) -> Option<usize> {
+        let mut node = self
+            .tree
+            .root_node()
+            .descendant_for_byte_range(span.end.checked_sub(1)?, span.end)?;
+        loop {
+            if matches!(node.kind(), "field_declaration" | "enum_variant")
+                && node.end_byte() == span.end
+                && rust_declaration_start(node) == span.start
+            {
+                // The indentation before the form is on the form's own line, not in the attributes.
+                let attributes = self.source.get(span.start..node.start_byte())?;
+                return Some(span.start + attributes.trim_end().len());
+            }
+            node = node.parent()?;
+        }
+    }
+
+    /// Whether the parse holds an error or missing node that touches `span`.
+    pub fn has_error_within(&self, span: ByteSpan) -> bool {
+        let mut cursor = self.tree.walk();
+        let mut stack = vec![self.tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if !node.has_error() || node.start_byte() > span.end || span.start > node.end_byte() {
+                continue;
+            }
+            if node.is_error() || node.is_missing() {
+                return true;
+            }
+            stack.extend(node.children(&mut cursor));
+        }
+        false
+    }
+
     /// The smallest identifier (name) node whose span contains `span`.
     ///
     /// Returns the node's byte span. A semantic occurrence range covers a name token, so containment
@@ -432,18 +491,109 @@ impl SyntaxTree {
         let mut chain = Vec::new();
         let mut node = root.descendant_for_byte_range(offset, offset);
         while let Some(n) = node {
+            if let Some((target, name_span)) = attributed_declaration(n, kinds) {
+                chain.push(declaration_of(target, name_span));
+            }
             if kinds.contains(&n.kind())
                 && let Some(name_span) = declaration_name_span(n)
             {
-                chain.push(SyntaxDeclaration {
-                    node_kind: n.kind().to_string(),
-                    name_span,
-                    full_span: declaration_full_span(n),
-                });
+                chain.push(declaration_of(n, name_span));
             }
             node = n.parent();
         }
         chain
+    }
+
+    /// Whether `offset` lies within the attributes or decorators applied to a declaration, so the
+    /// innermost entry of [`Self::enclosing_declarations`] is the declaration they apply to.
+    pub fn within_attributes(&self, offset: usize) -> bool {
+        let kinds = declaration_kinds(self.language);
+        let mut node = self.tree.root_node().descendant_for_byte_range(offset, offset);
+        while let Some(n) = node {
+            if attributed_declaration(n, kinds).is_some() {
+                return true;
+            }
+            node = n.parent();
+        }
+        false
+    }
+
+    /// Whether Python evaluates `offset` before it binds the name of the declaration whose name is at
+    /// `name_span`: inside its decorators, or anywhere inside it when it is a variable assignment.
+    /// The declaration's own name token is never such a position, and neither is any position of a
+    /// Rust declaration.
+    pub fn precedes_binding(&self, offset: usize, name_span: ByteSpan) -> bool {
+        if self.language != Language::Python || (name_span.start <= offset && offset < name_span.end) {
+            return false;
+        }
+        let Some(node) = self.declaration_node_at(name_span) else {
+            return false;
+        };
+        let in_decorators = node
+            .parent()
+            .filter(|p| p.kind() == "decorated_definition")
+            .is_some_and(|wrapper| wrapper.start_byte() <= offset && offset < node.start_byte());
+        let in_assignment =
+            node.kind() == "expression_statement" && node.start_byte() <= offset && offset < node.end_byte();
+        in_decorators || in_assignment
+    }
+
+    /// Whether the declarations named at `a` and `b` are statements of one block: the same module
+    /// body, class body, or compound-statement body. A decorated definition counts at its
+    /// `decorated_definition` wrapper.
+    pub fn same_statement_block(&self, a: ByteSpan, b: ByteSpan) -> bool {
+        let block_of = |name_span| {
+            let node = self.declaration_node_at(name_span)?;
+            let statement = node
+                .parent()
+                .filter(|p| p.kind() == "decorated_definition")
+                .unwrap_or(node);
+            Some(statement.parent()?.id())
+        };
+        matches!((block_of(a), block_of(b)), (Some(x), Some(y)) if x == y)
+    }
+
+    /// The declaration node whose name token lies within `name_span`.
+    fn declaration_node_at(&self, name_span: ByteSpan) -> Option<Node<'_>> {
+        let kinds = declaration_kinds(self.language);
+        let mut node = self
+            .tree
+            .root_node()
+            .descendant_for_byte_range(name_span.start, name_span.end);
+        while let Some(n) = node {
+            if kinds.contains(&n.kind())
+                && let Some(span) = declaration_name_span(n)
+                && name_span.start <= span.start
+                && span.end <= name_span.end
+            {
+                return Some(n);
+            }
+            node = n.parent();
+        }
+        None
+    }
+
+    /// The offset where the comments at the start of `span`, and the whitespace between them, end;
+    /// `span.start` when the span does not open with a comment.
+    pub fn skip_leading_comments(&self, span: ByteSpan) -> usize {
+        let comments = comment_kinds(self.language);
+        let mut start = span.start;
+        loop {
+            let rest = &self.source[start..span.end];
+            let first = start + rest.len() - rest.trim_start().len();
+            // Past the last comment, the next token's offset; unchanged when no comment opens the span.
+            let settled = if start == span.start { start } else { first };
+            let Some(mut node) = self.tree.root_node().descendant_for_byte_range(first, first) else {
+                return settled;
+            };
+            while let Some(parent) = node.parent().filter(|p| comments.contains(&p.kind())) {
+                node = parent;
+            }
+            if !comments.contains(&node.kind()) || node.start_byte() != first || node.end_byte() > span.end {
+                return settled;
+            }
+            start = node.end_byte();
+        }
     }
 
     /// The trait/type name-token spans for every `impl Trait for Type` block in the file.
@@ -470,6 +620,27 @@ impl SyntaxTree {
                     trait_name_span: span_of(trait_tok),
                     function_name_spans: impl_function_name_spans(node),
                 });
+            }
+            for child in node.children(&mut cursor) {
+                stack.push(child);
+            }
+        }
+        out
+    }
+
+    /// For every `impl` block in the file, the span of its self type (the span the block's
+    /// declaration is anchored at) and that type's name-token span; `None` when the self type
+    /// carries no name token (a reference, a tuple, a slice).
+    pub fn impl_self_types(&self) -> Vec<(ByteSpan, Option<ByteSpan>)> {
+        let root = self.tree.root_node();
+        let mut out = Vec::new();
+        let mut cursor = root.walk();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if node.kind() == "impl_item"
+                && let Some(type_node) = node.child_by_field_name("type")
+            {
+                out.push((span_of(type_node), name_token(type_node).map(span_of)));
             }
             for child in node.children(&mut cursor) {
                 stack.push(child);
@@ -1018,11 +1189,7 @@ impl SyntaxTree {
             if kinds.contains(&node.kind())
                 && let Some(name_span) = declaration_name_span(node)
             {
-                out.push(SyntaxDeclaration {
-                    node_kind: node.kind().to_string(),
-                    name_span,
-                    full_span: declaration_full_span(node),
-                });
+                out.push(declaration_of(node, name_span));
             }
             for child in node.children(&mut cursor) {
                 stack.push(child);
@@ -1158,6 +1325,7 @@ impl SyntaxTree {
         };
         match self.language {
             Language::Rust => self.rust_declaration_tiers(node, decl, full_text),
+            Language::Python if node.kind() == "expression_statement" => self.python_variable_tiers(node, decl),
             Language::Python => self.python_declaration_tiers(node, decl, full_text),
         }
     }
@@ -1171,15 +1339,15 @@ impl SyntaxTree {
         }
     }
 
-    /// The spelled token sequence within `span`, comments and documentation excluded — the input to
-    /// the clone-equivalence keys.
+    /// The spelled token sequence within `span`, comments, documentation, Rust attributes, and Python
+    /// decorators excluded — the input to the clone-equivalence keys.
     ///
     /// Every token carries its class: an identifier (a name a consistent renaming may substitute),
     /// a literal (a value a consistent substitution may replace, emitted whole — a string literal
     /// is one token, not its quote and content pieces), or plain structure (keywords, punctuation,
-    /// operators). Whitespace never appears (the tree carries none), and comment nodes and Python
-    /// docstrings are skipped, so two sources differing only in layout, comments, or documentation
-    /// spell the same sequence.
+    /// operators). Whitespace never appears (the tree carries none), and comment nodes, Python
+    /// docstrings, attribute items, and decorators are skipped, so two sources differing only in
+    /// layout, comments, documentation, attributes, or decorators spell the same sequence.
     ///
     /// Every token also carries whether it is data: a literal, a sign directly before a numeric
     /// literal ([`is_numeric_sign`]), a punctuation token ([`is_punctuation`]), or a token within a
@@ -1196,7 +1364,7 @@ impl SyntaxTree {
                 continue;
             }
             let kind = node.kind();
-            if comment_kinds(self.language).contains(&kind) {
+            if comment_kinds(self.language).contains(&kind) || attribute_kinds(self.language).contains(&kind) {
                 continue;
             }
             if self.language == Language::Python
@@ -1296,23 +1464,28 @@ impl SyntaxTree {
         full_text: impl Fn() -> String,
     ) -> DeclarationTiers {
         let source = &self.source;
-        let attr_start = rust_attribute_extended_start(node);
-        let signature_end = rust_braced_body_start(node).unwrap_or(decl.full_span.end);
+        let attr_start = rust_declaration_start(node);
+        let signature_end = rust_braced_body_start(node)
+            .or_else(|| rust_value_start(node))
+            .unwrap_or(decl.full_span.end);
         let signature = source
             .get(attr_start..signature_end)
             .map(|s| s.trim_end().to_string())
             .unwrap_or_else(&full_text);
         let interface = match rust_outer_doc_run_start(node) {
             Some(doc_start) => source
-                .get(doc_start..signature_end)
+                .get(doc_start.min(attr_start)..signature_end)
                 .map(|s| s.trim_end().to_string())
                 .unwrap_or_else(|| signature.clone()),
             None => signature.clone(),
         };
+        // A bound value is not a body for the header: a `const` or `static` item's header is its
+        // whole span.
+        let header_end = rust_braced_body_start(node).unwrap_or(decl.full_span.end);
         DeclarationTiers {
             signature,
             interface,
-            header_end: signature_end.min(decl.full_span.end),
+            header_end: header_end.min(decl.full_span.end),
         }
     }
 
@@ -1353,6 +1526,26 @@ impl SyntaxTree {
             signature,
             interface,
             header_end: signature_end.min(decl.full_span.end),
+        }
+    }
+
+    /// Python tier extraction for a module or class variable: the signature is the name and any
+    /// annotation, ending before the `=` that introduces the value; a bare annotation has no value,
+    /// so its signature is the whole statement. A variable has no documentation of its own.
+    fn python_variable_tiers(&self, node: Node, decl: &SyntaxDeclaration) -> DeclarationTiers {
+        let signature_end = node
+            .named_child(0)
+            .and_then(python_assignment_equals)
+            .map_or(decl.full_span.end, |equals| equals.start_byte());
+        let signature = self
+            .source
+            .get(decl.full_span.start..signature_end)
+            .map(|s| s.trim_end().to_string())
+            .unwrap_or_else(|| self.text_at(decl.full_span).unwrap_or_default().to_string());
+        DeclarationTiers {
+            interface: signature.clone(),
+            signature,
+            header_end: decl.full_span.end,
         }
     }
 
@@ -1407,6 +1600,15 @@ fn comment_kinds(language: Language) -> &'static [&'static str] {
     match language {
         Language::Rust => &["line_comment", "block_comment"],
         Language::Python => &["comment"],
+    }
+}
+
+/// The attribute and decorator node kinds for `language` — excluded from the spelled token
+/// sequence wherever they appear.
+fn attribute_kinds(language: Language) -> &'static [&'static str] {
+    match language {
+        Language::Rust => &["attribute_item", "inner_attribute_item"],
+        Language::Python => &["decorator"],
     }
 }
 
@@ -1680,6 +1882,9 @@ fn plain_identifier_targets<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
 /// enclosing-declaration chain and the enumeration this gates, exactly as Rust's top level (no
 /// wrapping declaration) is.
 fn declaration_name_span(node: Node) -> Option<ByteSpan> {
+    if node.kind() == "expression_statement" {
+        return python_variable_name(node).map(span_of);
+    }
     if let Some(name) = node.child_by_field_name("name") {
         return Some(span_of(name));
     }
@@ -1692,15 +1897,116 @@ fn declaration_name_span(node: Node) -> Option<ByteSpan> {
     None
 }
 
+/// The declaration an attribute or decorator `node` applies to, with its name span. A Rust
+/// `attribute_item` applies to the next sibling that is not another attribute or a comment; an inner
+/// attribute is a different node kind and applies to nothing here. A Python `decorator` applies to the
+/// definition its `decorated_definition` wraps.
+fn attributed_declaration<'t>(node: Node<'t>, kinds: &[&str]) -> Option<(Node<'t>, ByteSpan)> {
+    let target = match node.kind() {
+        "attribute_item" => {
+            let mut sibling = node.next_sibling();
+            while let Some(s) =
+                sibling.filter(|s| matches!(s.kind(), "attribute_item" | "line_comment" | "block_comment"))
+            {
+                sibling = s.next_sibling();
+            }
+            sibling?
+        }
+        "decorator" => node.parent()?.child_by_field_name("definition")?,
+        _ => return None,
+    };
+    let name_span = kinds
+        .contains(&target.kind())
+        .then(|| declaration_name_span(target))??;
+    Some((target, name_span))
+}
+
+/// The declaration `node` is, with its name span already read.
+fn declaration_of(node: Node, name_span: ByteSpan) -> SyntaxDeclaration {
+    SyntaxDeclaration {
+        node_kind: node.kind().to_string(),
+        name_span,
+        full_span: declaration_full_span(node),
+        member: member_kind(node),
+    }
+}
+
+impl MemberKind {
+    /// The persisted symbol kind a member of this kind has under every backend.
+    pub fn symbol_kind_tag(self) -> &'static str {
+        match self {
+            MemberKind::Field => "field",
+            MemberKind::Variant => "enum_member",
+            MemberKind::ClassVariable | MemberKind::ModuleVariable => "variable",
+        }
+    }
+
+    /// Whether a member of this kind may contribute a passage to the search corpus.
+    pub fn may_contribute(self) -> bool {
+        self == MemberKind::ModuleVariable
+    }
+}
+
+/// The member kind of a declaration node, `None` for a standalone declaration.
+fn member_kind(node: Node) -> Option<MemberKind> {
+    match node.kind() {
+        "field_declaration" => Some(MemberKind::Field),
+        "enum_variant" => Some(MemberKind::Variant),
+        "expression_statement" => python_variable_scope(node),
+        _ => None,
+    }
+}
+
+/// The target identifier of a Python statement that assigns one plain name, annotated or not and
+/// with or without a value, at module or class scope. A tuple, list, attribute, or subscript target,
+/// a chained assignment, and an augmented assignment are not variable declarations.
+fn python_variable_name(statement: Node) -> Option<Node> {
+    let assignment = statement.named_child(0).filter(|child| child.kind() == "assignment")?;
+    let target = assignment
+        .child_by_field_name("left")
+        .filter(|target| target.kind() == "identifier")?;
+    let chained = assignment
+        .child_by_field_name("right")
+        .is_some_and(|value| value.kind() == "assignment");
+    (!chained && python_variable_scope(statement).is_some()).then_some(target)
+}
+
+/// The variable scope a Python statement sits at. Only a module body or a class body is a scope and
+/// only a function or lambda ends the search without one; every other enclosing node (`if`, `try`,
+/// `with`, `for`, `while`, `match`) is transparent.
+fn python_variable_scope(statement: Node) -> Option<MemberKind> {
+    let mut ancestor = statement.parent();
+    while let Some(node) = ancestor {
+        match node.kind() {
+            "module" => return Some(MemberKind::ModuleVariable),
+            "class_definition" => return Some(MemberKind::ClassVariable),
+            "function_definition" | "lambda" => return None,
+            _ => ancestor = node.parent(),
+        }
+    }
+    None
+}
+
+/// The `=` token that introduces an assignment's value, if it has one.
+fn python_assignment_equals(assignment: Node) -> Option<Node> {
+    let mut cursor = assignment.walk();
+    assignment
+        .children(&mut cursor)
+        .find(|child| !child.is_named() && child.kind() == "=")
+}
+
 /// The full byte span persisted for a declaration node.
 ///
 /// A Python declaration wrapped in `decorated_definition` (`@deco\ndef f(): ...`) persists the
-/// wrapper's span so decorators are included in the declaration's body; every other declaration
-/// persists its own span.
+/// wrapper's span so decorators are included in the declaration's body; a Rust declaration starts at
+/// its first attribute; every other declaration persists its own span.
 fn declaration_full_span(node: Node) -> ByteSpan {
     match node.parent() {
         Some(parent) if parent.kind() == "decorated_definition" => span_of(parent),
-        _ => span_of(node),
+        _ => ByteSpan {
+            start: rust_declaration_start(node),
+            end: node.end_byte(),
+        },
     }
 }
 
@@ -1724,18 +2030,18 @@ fn preceding_attributes(node: Node) -> Vec<Node> {
     attrs
 }
 
-/// The byte offset of a Rust item's declaration start, extended backward over a contiguous run of
-/// preceding `attribute_item` siblings — attributes are part of the declaration form, so they stay in
-/// the signature. Stops at the first preceding sibling that is not an attribute (a doc comment, or
-/// nothing).
-fn rust_attribute_extended_start(node: Node) -> usize {
+/// The byte offset where a Rust declaration starts: its first attribute, found in the contiguous run
+/// of `attribute_item`s and comments directly above it, else the node's own start. A comment above the
+/// first attribute is outside; comments between attributes, or before the item, are inside.
+pub(crate) fn rust_declaration_start(node: Node) -> usize {
     let mut start = node.start_byte();
     let mut sibling = node.prev_sibling();
     while let Some(s) = sibling {
-        if s.kind() != "attribute_item" {
-            break;
+        match s.kind() {
+            "attribute_item" => start = s.start_byte(),
+            "line_comment" | "block_comment" => {}
+            _ => break,
         }
-        start = s.start_byte();
         sibling = s.prev_sibling();
     }
     start
@@ -1744,16 +2050,28 @@ fn rust_attribute_extended_start(node: Node) -> usize {
 /// The byte offset of a Rust item's brace-delimited body, if it has one distinct from its declaration
 /// form.
 ///
-/// Every item kind with a `body` field is brace-delimited except `struct_item`, whose body is
-/// brace-delimited (`field_declaration_list`, a named struct) only sometimes — a tuple struct's body
-/// is parenthesized (`ordered_field_declaration_list`), which does not count as a distinct body cut
-/// point; a unit struct has no body field at all.
+/// Every item kind with a `body` field is brace-delimited except `struct_item` and `enum_variant`,
+/// whose body is brace-delimited (`field_declaration_list`, a named struct or struct-like variant)
+/// only sometimes — a tuple's body is parenthesized (`ordered_field_declaration_list`), which does
+/// not count as a distinct body cut point; a unit struct or variant has no body field at all.
 fn rust_braced_body_start(node: Node) -> Option<usize> {
     let body = node.child_by_field_name("body")?;
-    if node.kind() == "struct_item" && body.kind() != "field_declaration_list" {
+    if matches!(node.kind(), "struct_item" | "enum_variant") && body.kind() != "field_declaration_list" {
         return None;
     }
     Some(body.start_byte())
+}
+
+/// The byte offset of the `=` before the value of a `const` or `static` item that has one.
+fn rust_value_start(node: Node) -> Option<usize> {
+    if !matches!(node.kind(), "const_item" | "static_item") {
+        return None;
+    }
+    node.child_by_field_name("value")?;
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .find(|child| !child.is_named() && child.kind() == "=")
+        .map(|equals| equals.start_byte())
 }
 
 /// The byte offset of the first comment in the contiguous outer-doc-comment run immediately above a
@@ -2278,9 +2596,10 @@ TOP_LEVEL = 1
         );
     }
 
-    // A position inside a method body encloses [method, class]; a position at module top level
-    // encloses nothing (Python's `module` has no name field, so it never appears in the chain — the
-    // same "no wrapping declaration" shape as Rust's top level).
+    // A position inside a method body encloses [method, class]; a position at a module-level
+    // assignment is enclosed by that variable and nothing else (Python's `module` has no name
+    // field, so it never appears in the chain — the same "no wrapping declaration" shape as Rust's
+    // top level).
     #[test]
     fn python_enclosing_declarations_innermost_first() {
         let tree = SyntaxTree::parse(PY_SRC, Language::Python).unwrap();
@@ -2291,7 +2610,62 @@ TOP_LEVEL = 1
         assert_eq!(names, vec![Some("method"), Some("Widget")]);
 
         let at_module_top = PY_SRC.find("TOP_LEVEL").unwrap();
-        assert_eq!(tree.enclosing_declarations(at_module_top), Vec::new());
+        let chain = tree.enclosing_declarations(at_module_top);
+        let names: Vec<Option<&str>> = chain.iter().map(|d| tree.text_at(d.name_span)).collect();
+        assert_eq!(names, vec![Some("TOP_LEVEL")]);
+        assert_eq!(chain[0].member, Some(MemberKind::ModuleVariable));
+    }
+
+    // Only a single-name assignment at module or class scope is a variable declaration: a function
+    // or lambda bounds the scope, every other block is transparent, and any target other than one
+    // plain name is not a declaration.
+    #[test]
+    fn python_variable_declarations_follow_python_scoping() {
+        const CASES: &[(&str, Option<MemberKind>)] = &[
+            ("v = 1\n", Some(MemberKind::ModuleVariable)),
+            ("v: int = 1\n", Some(MemberKind::ModuleVariable)),
+            ("v: int\n", Some(MemberKind::ModuleVariable)),
+            ("class C:\n    v = 1\n", Some(MemberKind::ClassVariable)),
+            (
+                "class C:\n    class D:\n        v = 1\n",
+                Some(MemberKind::ClassVariable),
+            ),
+            ("if c:\n    v = 1\n", Some(MemberKind::ModuleVariable)),
+            (
+                "try:\n    pass\nexcept E:\n    v = 1\n",
+                Some(MemberKind::ModuleVariable),
+            ),
+            ("with c:\n    v = 1\n", Some(MemberKind::ModuleVariable)),
+            ("for i in c:\n    v = 1\n", Some(MemberKind::ModuleVariable)),
+            ("while c:\n    v = 1\n", Some(MemberKind::ModuleVariable)),
+            (
+                "match c:\n    case _:\n        v = 1\n",
+                Some(MemberKind::ModuleVariable),
+            ),
+            ("class C:\n    if c:\n        v = 1\n", Some(MemberKind::ClassVariable)),
+            ("def f():\n    v = 1\n", None),
+            ("def f():\n    if c:\n        v = 1\n", None),
+            ("class C:\n    def f(self):\n        v = 1\n", None),
+            (
+                "class C:\n    def f(self):\n        class D:\n            v = 1\n",
+                Some(MemberKind::ClassVariable),
+            ),
+            ("a, b = 1, 2\n", None),
+            ("[a, b] = 1, 2\n", None),
+            ("o.v = 1\n", None),
+            ("o[0] = 1\n", None),
+            ("a = b = 1\n", None),
+            ("v += 1\n", None),
+        ];
+        for (src, expected) in CASES {
+            let tree = SyntaxTree::parse(src, Language::Python).unwrap();
+            let found = tree
+                .all_declarations()
+                .into_iter()
+                .find(|d| d.node_kind == "expression_statement")
+                .and_then(|d| d.member);
+            assert_eq!(found, *expected, "{src:?}");
+        }
     }
 
     // A span inside an identifier resolves to that identifier's own span; a span on a keyword (not
@@ -2590,14 +2964,14 @@ TOP_LEVEL = 1
         );
     }
 
-    // Rust items with no body distinct from their declaration form — `;`-terminated consts, statics,
-    // type aliases, a bodiless trait function, a unit struct, and a tuple struct — each take their
-    // full declaration text as their signature.
+    // Rust items with no body distinct from their declaration form — type aliases, a bodiless trait
+    // function, a unit struct, and a tuple struct — each take their full declaration text as their
+    // signature. A `const` or `static` item's signature ends before its value.
     #[test]
     fn bodyless_rust_items_take_the_full_declaration_as_signature() {
         let cases: &[(&str, &str, &str)] = &[
-            ("pub const X: u8 = 1;\n", "X", "pub const X: u8 = 1;"),
-            ("pub static X: u8 = 1;\n", "X", "pub static X: u8 = 1;"),
+            ("pub const X: u8 = 1;\n", "X", "pub const X: u8"),
+            ("pub static X: u8 = 1;\n", "X", "pub static X: u8"),
             ("pub type X = u8;\n", "X", "pub type X = u8;"),
             ("pub trait T { fn f(&self); }\n", "f", "fn f(&self);"),
             ("pub struct Unit;\n", "Unit", "pub struct Unit;"),
@@ -2713,6 +3087,7 @@ TOP_LEVEL = 1
                 start: 0,
                 end: src.len(),
             },
+            member: None,
         };
         let tiers = tree.declaration_tiers(&fabricated);
         assert_eq!(tiers.signature, src);
@@ -2730,6 +3105,7 @@ TOP_LEVEL = 1
                 start: src.len() + 100,
                 end: src.len() + 200,
             },
+            member: None,
         };
         let tiers = tree.declaration_tiers(&out_of_bounds);
         assert_eq!(tiers.signature, "");

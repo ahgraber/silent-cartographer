@@ -21,7 +21,7 @@ pub mod scip;
 pub use capabilities::Capabilities;
 pub use model::{
     AnalyzerProvenance, EnvironmentFacts, ExtractedIndex, ExtractedOccurrence, ExtractedSymbol, OccurrenceRole,
-    PositionEncoding, SourceDocument, SourceRange, SymbolClass, SymbolKind,
+    PositionEncoding, SourceDocument, SourceRange, SymbolClass, SymbolKind, UnreadableOccurrence,
 };
 
 use thiserror::Error;
@@ -46,6 +46,15 @@ pub enum SemanticError {
     /// interpreter.
     #[error("{0}")]
     Environment(String),
+    /// The index holds symbol occurrences but none carries a position this release can read, so
+    /// nothing in it can be placed in a source file.
+    #[error(
+        "{analyzer_name} {analyzer_version} wrote an index whose occurrence positions this c10r release cannot read, because no occurrence carries a position in `typed_range` or `range` that it understands, so no index was built. Upgrade c10r to a release that reads this encoding."
+    )]
+    UnreadablePositions {
+        analyzer_name: String,
+        analyzer_version: String,
+    },
     /// The indexer refused a workspace file it cannot name a module for. The remedy states the
     /// configuration change that excludes the file, so a caller can assert the refusal without
     /// matching message text.
