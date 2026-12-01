@@ -26,6 +26,7 @@
 **Chosen:** a single function reads an occurrence's position: the typed choice when it is a variant the crate defines, otherwise the legacy field when it has three or four elements, otherwise none.
 The same function, applied to the enclosing-range pair, reads enclosing ranges.
 An unrecognized typed variant falls through to the legacy field.
+A position with a negative coordinate is unreadable in either encoding.
 
 **Rationale:** the schema tells consumers to prefer the typed form and fall back to the legacy form, and scip's own Go library does the same (`SourceRange()`).
 One reader keeps every backend on the same rule.
@@ -174,6 +175,8 @@ The occurrence's attribution stays on the narrower declaration.
 
 **Rationale:** decided with the user (2026-10-23): a member's type or value is part of its container's definition text, and an `impact` answer that silently drops containing types reads as complete.
 The simulation confirmed that every edge recorded today is still recorded.
+Because the chain is resolved without member kinds, a reference inside a field of a Rust struct-like enum variant gives the additional edge to the enum and gives the variant no edge.
+The requirement first gave the variant a `uses` edge for a type named in its fields; that guarantee is given up (decided with the user, 2026-11-30).
 
 **Alternatives considered:**
 
@@ -443,6 +446,8 @@ extracted index ──► join ◄── syntax tree: declaration kinds (+ field
 
 - **`impact` answers grow for Python on central types**: the simulation shows new reach through class attributes and module objects such as `app = Flask(...)`; it is correct reach, and existing ranking and depth bounds keep answers bounded.
 - **Indexers that break the containment rule**: the enclosing range is used only when it contains the occurrence's range, and only where the syntax tree has no declaration.
+- **An indexer-supplied span that contains a syntax declaration**: attribution prefers the supplied span without checking that no syntax declaration lies inside it, so such a span would take that declaration's references.
+  Measured on 2026-11-30 with builds of this change: no indexer-supplied span contains a syntax declaration in ripgrep (761 candidate spans) or fd (110); the only declarations inside one are constants written inside a test macro's arguments, which the syntax tree does not see.
 - **Same-name assignments in two branches**: become two definitions of one descriptor, handled by the existing duplicate rules.
 - **Search ranking shifts for attributed items**: a Rust item's search passage now holds its attributes, as a Python item's already holds its decorators; in a three-symbol test fixture, `#[test]` changed which symbols are each other's nearest neighbors.
   Attributes such as `#[test]` and `#[derive(...)]` are meaningful search content; the affected tests are listed for the user's approval before they change.
@@ -495,6 +500,10 @@ No Rust test was added for the Python-only condition of the preceding-binding ru
   **Source:** the decision "A Python reference read before its name is bound means the earlier binding".
   **Rationale:** stated in that decision.
   **Approved by user:** 2026-11-27
+- **Change:** code-graph: in the requirement "References inside members, attributes, decorators, and indexer-supplied spans keep their enclosing declaration's edge", the additional edge comes from the nearest enclosing declaration that is not itself a Rust field or enum variant; add the scenario "A field of a struct-like variant keeps its enum's edge".
+  **Source:** the decision "Additive edges for references inside members, attributes, decorators, and indexer-supplied spans".
+  **Rationale:** that decision resolves the chain without member kinds so that `impact` reaches the containing type; the earlier wording named the variant for a field of a struct-like variant.
+  **Approved by user:** 2026-11-30
 
 ## Rationale Moved From Specs
 

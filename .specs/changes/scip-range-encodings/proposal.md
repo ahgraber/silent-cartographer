@@ -176,3 +176,7 @@ As an agent or developer, I want search to find constants and configuration valu
   The header of a `def` or `class` is not covered, and Rust is unchanged.
   Chosen after a trial in an isolated copy of the tree.
   Decided with the user.
+- 2026-11-30 For a reference inside a field of a Rust struct-like enum variant, the additional edge comes from the enum, and the variant gets no edge.
+  Given up: the requirement first gave the variant a `uses` edge for a type named in its fields.
+  This follows the 2026-10-23 decision that the container keeps the edge it has today; the build never recorded an edge from the variant.
+  Decided with the user.

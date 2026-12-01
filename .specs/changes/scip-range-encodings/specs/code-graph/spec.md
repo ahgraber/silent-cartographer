@@ -184,7 +184,7 @@ Serves: a-declaration-reads-as-written, blast-radius-reaches-through-members
 
 ### Requirement: References inside members, attributes, decorators, and indexer-supplied spans keep their enclosing declaration's edge
 
-When an aligned reference occurrence is attributed to a Rust field or enum variant, to a Python variable declared at module or class scope, to a declaration because it lies within that declaration's attributes or decorators, or to a definition whose span the backend supplied, the system SHALL persist, in addition to the edge from that declaration, the dependency edge the occurrence's nearest enclosing declaration outside that member, attribute, decorator, or supplied span produces: a `uses` edge from that declaration, or an `imports` edge from the module when no narrower declaration encloses it.
+When an aligned reference occurrence is attributed to a Rust field or enum variant, to a Python variable declared at module or class scope, to a declaration because it lies within that declaration's attributes or decorators, or to a definition whose span the backend supplied, the system SHALL persist, in addition to the edge from that declaration, the dependency edge produced by the occurrence's nearest enclosing declaration that lies outside that member, attribute, decorator, or supplied span and is not itself a Rust field or enum variant: a `uses` edge from that declaration, or an `imports` edge from the module when no narrower declaration encloses it.
 
 Serves: blast-radius-reaches-through-members
 
@@ -199,6 +199,12 @@ Serves: blast-radius-reaches-through-members
 - **GIVEN** a Rust enum `Token` with a variant `Literal(String)`
 - **WHEN** the index is built
 - **THEN** `uses` edges to `String` are persisted from both the variant `Literal` and the enum `Token`
+
+#### Scenario: A field of a struct-like variant keeps its enum's edge
+
+- **GIVEN** a Rust enum `Token` with a struct-like variant `Pair { left: Span }`
+- **WHEN** the index is built
+- **THEN** `uses` edges to `Span` are persisted from both the field `left` and the enum `Token`, and none from the variant `Pair`
 
 #### Scenario: A class variable's value keeps its class's edge
 
