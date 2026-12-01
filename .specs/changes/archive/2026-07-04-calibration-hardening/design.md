@@ -80,7 +80,7 @@ Added 2026-07-02 after the live rebuild hit a raw `no column named duplicate_amb
 ### Decision: Typed alignment rules over guard loosening
 
 **Chosen:** The join dispatches every occurrence to a **named alignment rule**; an attribution persists if and only if one rule's exact expectation is satisfied, and the accepting rule is stored as provenance on the attribution (the name-token default included).
-The rules: **exact** (name-token equality, the default); **crate-root** (descriptor terminal `crate` accepts the descriptor's own package name — it is present in the SCIP symbol — or the `crate` keyword); **operator-desugar** (a closed method→construct correspondence, below); **module-span** (a module *definition* whose range spans its whole document); **self-keyword** (added 2026-07-04, second dogfood: ~50 refusals with found text `Self`).
+The rules: **exact** (name-token equality, the default); **crate-root** (descriptor terminal `crate` accepts the descriptor's own package name — it is present in the SCIP symbol — or the `crate` keyword); **operator-desugar** (a closed method→construct correspondence, below); **module-span** (a module _definition_ whose range spans its whole document); **self-keyword** (added 2026-07-04, second dogfood: ~50 refusals with found text `Self`).
 The self-keyword rule accepts a reference occurrence resolving to a type at a `Self` keyword token — in type position or as a `Self::` path segment — only when the base name of the nearest enclosing `impl`'s self type equals the occurrence's expected base name, with generic arguments and path qualifiers stripped from both (`Answer<T>` and `module::Answer` both compare as `Answer`; qualifier stripping is required because the expected name is a terminal descriptor segment while an impl header may spell a qualified path).
 The enclosure cross-check is what keeps this rule exact: token presence alone would accept coordinate drift that happens to land on any `Self` in the file, and the impl header is sitting in the tree we already hold.
 Lowercase `self` is excluded (it resolves to a receiver local, and locals are excluded from the persisted base); `Self` inside a trait body has no impl to cross-check against and stays a typed refusal (negligible count).
@@ -89,20 +89,20 @@ The operator rule matches the **syntax-tree construct at the occurrence location
 
 The closed correspondence (extending it is a design amendment plus tests, never an implementation convenience), read **per-method sigil-exact**: `eq` accepts only a `==` construct, never another comparison sigil (adjudicated at verify, 2026-07-04):
 
-| Methods | Construct |
-| --- | --- |
-| `branch` | try expression (`?`) |
-| `eq`, `ne` | `==`, `!=` |
-| `lt`, `le`, `gt`, `ge` | `<`, `<=`, `>`, `>=` |
-| `add`, `sub`, `mul`, `div`, `rem` (+ `*_assign`) | binary arithmetic (+ compound assign) |
-| `bitand`, `bitor`, `bitxor`, `shl`, `shr` (+ `*_assign`) | bitwise / shift (+ compound assign) |
-| `neg`, `not` | unary `-`, `!` |
-| `index`, `index_mut` | index expression |
-| `deref`, `deref_mut` | explicit unary `*` only — autoderef at `.` is deliberately excluded (ambiguous site) |
-| `call`, `call_mut`, `call_once` | call expression on a callable value |
-| `into_iter`, `next` | `for` expression, only when the occurrence lands on the loop construct |
+| Methods                                                  | Construct                                                                            |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `branch`                                                 | try expression (`?`)                                                                 |
+| `eq`, `ne`                                               | `==`, `!=`                                                                           |
+| `lt`, `le`, `gt`, `ge`                                   | `<`, `<=`, `>`, `>=`                                                                 |
+| `add`, `sub`, `mul`, `div`, `rem` (+ `*_assign`)         | binary arithmetic (+ compound assign)                                                |
+| `bitand`, `bitor`, `bitxor`, `shl`, `shr` (+ `*_assign`) | bitwise / shift (+ compound assign)                                                  |
+| `neg`, `not`                                             | unary `-`, `!`                                                                       |
+| `index`, `index_mut`                                     | index expression                                                                     |
+| `deref`, `deref_mut`                                     | explicit unary `*` only — autoderef at `.` is deliberately excluded (ambiguous site) |
+| `call`, `call_mut`, `call_once`                          | call expression on a callable value                                                  |
+| `into_iter`, `next`                                      | `for` expression, only when the occurrence lands on the loop construct               |
 
-**Rationale:** Every acceptance remains an exact, deterministic check against a *kind-correct* expectation, so the drift detector's integrity survives; per-rule accounting buckets make any future regression show up as one named bucket moving; and the alternative — leaving these refused — makes `references` (and proposal 2's `callers`) silently under-report, which is the false-negative calibration violation the north star forbids.
+**Rationale:** Every acceptance remains an exact, deterministic check against a _kind-correct_ expectation, so the drift detector's integrity survives; per-rule accounting buckets make any future regression show up as one named bucket moving; and the alternative — leaving these refused — makes `references` (and proposal 2's `callers`) silently under-report, which is the false-negative calibration violation the north star forbids.
 
 **Alternatives considered:**
 

@@ -57,7 +57,8 @@ A method uses whatever its class uses and is called from wherever its class is c
 `Client`'s answer is mostly `Client`'s own methods, which are parts of the subject, not code similar to it.
 Excluding `contains` from the neighborhood does not prevent this: members inherit the container's neighborhood through their own edges.
 
-_The subject's own crate root is a neighbor of everything in the crate._ `grep-searcher::crate#1` shares more of `Searcher`'s neighborhood than any real peer does and takes rank 1.
+_The subject's own crate root is a neighbor of everything in the crate._
+`grep-searcher::crate#1` shares more of `Searcher`'s neighborhood than any real peer does and takes rank 1.
 It is exactly the leak class the damping exists for, and the damping does not stop it.
 
 **What the signal is actually good at.**

@@ -6,7 +6,7 @@ The first live index of this repository exposed three calibration gaps in the sh
 True-duplicate symbols from the semantic indexer (a known rust-analyzer defect) are disambiguated by discovery order, so distinct definitions can swap identities between runs and their references cannot be trusted.
 The join records only aggregate outcome counts, so a 10.7% text-mismatch rate cannot be decomposed into benign macro fallout versus real drift — the exact confident-ignorance the product exists to prevent.
 And the default workspace identity is the literal string `workspace`, which silently defeats the day-one namespacing insurance the moment a second codebase is indexed.
-The second live rebuild (with the discrepancy listing) added a fourth gap: ~12.6% of semantic occurrences are refused by the name-token guard even though they are structurally *true* resolutions — operator desugaring (`?`→`branch`, `[`→`index`), external crate roots (`use std::` resolving to a `crate/` descriptor), whole-file module spans — so `references` (and soon `callers`) silently under-report, the false-negative calibration failure the north star forbids.
+The second live rebuild (with the discrepancy listing) added a fourth gap: ~12.6% of semantic occurrences are refused by the name-token guard even though they are structurally _true_ resolutions — operator desugaring (`?`→`branch`, `[`→`index`), external crate roots (`use std::` resolving to a `crate/` descriptor), whole-file module spans — so `references` (and soon `callers`) silently under-report, the false-negative calibration failure the north star forbids.
 This change closes all four before blast-radius contracts are built on top of the affected edges.
 
 ## User Stories

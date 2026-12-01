@@ -81,5 +81,4 @@ Neither is a second-class path.
 
 - **v1 — the structural spine.**
   Trustworthy exact navigation and blast radius for **Rust** and **Python**: a unified syntax+semantic graph, honest staleness, agent-native output with a human render, delivered as an on-demand CLI plus MCP.
-- **Beyond v1, as their own changes** — find-by-intent (semantic/embedding search), a live semantic precision overlay, a resident daemon for warm low-latency queries, and additional
-  languages (Go, C#, JS/TS).
+- **Beyond v1, as their own changes** — find-by-intent (semantic/embedding search), a live semantic precision overlay, a resident daemon for warm low-latency queries, and additional languages (Go, C#, JS/TS).

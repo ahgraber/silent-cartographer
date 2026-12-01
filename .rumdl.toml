@@ -39,6 +39,8 @@ exclude = [
     # Specific files or patterns
     "CHANGELOG.md",
     "LICENSE.md",
+    # Definition lists: rumdl indents a definition's later sentences and mdformat removes the indent.
+    ".specs/GLOSSARY.md",
 ]
 
 ### Respect .gitignore files when scanning directories (default: true)

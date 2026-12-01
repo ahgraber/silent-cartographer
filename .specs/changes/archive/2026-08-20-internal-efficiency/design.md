@@ -150,5 +150,6 @@ Decision 5 attributes such an occurrence to its module instead of to a symbol.
 No current attribution resolves through such a location, so the byte-identical comparison should show no difference; if it does, an attribution that used to land on an arbitrary symbol now lands on the module.
 Mitigation: the comparison names the affected occurrences, and each one is inspected rather than accepted in bulk.
 
-**The behaviour-neutrality comparison straddles two changes.** `semantic-chunking` alters stored vectors deliberately.
+**The behaviour-neutrality comparison straddles two changes.**
+`semantic-chunking` alters stored vectors deliberately.
 Mitigation: both sides of the comparison are built from the same embedding code, and vectors are excluded from the compared columns.

@@ -58,6 +58,7 @@ AKS = "AKS"
 [default.extend-words]
 "arange" = "arange"  # e.g. `numpy.arange`
 keypair = "keypair"
+lits = "lits"  # e.g. `base_lits` in ripgrep's globset
 raison = "raison"
 ba = "ba"
 autonymous = "autonymous"

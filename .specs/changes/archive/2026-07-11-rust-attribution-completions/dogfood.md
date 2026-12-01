@@ -33,16 +33,15 @@ Every store written fresh under schema v10 (replace-on-build verified by the v9�
 
 ## Final accounting (all five targets)
 
-| target | aligned | exact | od | crate_root | module_span | self_keyword | self_name | import_alias | range_literal | use_list_self | super_keyword | text_mismatch | dup_ambiguous | syntax_only | aligned % |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| httpx2 | 35249 | 30770 | 0 | 0 | 0 | 0 | 5 | 1 | 0 | 0 | 0 | 1102 | 0 | 0 | 97.0% |
-| Flask | 16320 | 14414 | 0 | 0 | 0 | 0 | 188 | 18 | 0 | 0 | 0 | 68 | 6 | 2 | 99.5% |
-| ripgrep | 50391 | 45516 | 2912 | 1514 | 98 | 45 | 33 | 39 | 139 | 30 | 65 | 658 | 72 | 111 | 98.6% |
-| fd | 7505 | 6706 | 444 | 242 | 24 | 42 | 7 | 0 | 21 | 5 | 14 | 29 | 0 | 20 | 99.6% |
-| self | 21331 | 18942 | 1799 | 429 | 28 | 73 | 0 | 2 | 30 | 0 | 28 | 299 | 0 | 4 | 98.6% |
+| target  | aligned | exact | od   | crate_root | module_span | self_keyword | self_name | import_alias | range_literal | use_list_self | super_keyword | text_mismatch | dup_ambiguous | syntax_only | aligned % |
+| ------- | ------- | ----- | ---- | ---------- | ----------- | ------------ | --------- | ------------ | ------------- | ------------- | ------------- | ------------- | ------------- | ----------- | --------- |
+| httpx2  | 35249   | 30770 | 0    | 0          | 0           | 0            | 5         | 1            | 0             | 0             | 0             | 1102          | 0             | 0           | 97.0%     |
+| Flask   | 16320   | 14414 | 0    | 0          | 0           | 0            | 188       | 18           | 0             | 0             | 0             | 68            | 6             | 2           | 99.5%     |
+| ripgrep | 50391   | 45516 | 2912 | 1514       | 98          | 45           | 33        | 39           | 139           | 30            | 65            | 658           | 72            | 111         | 98.6%     |
+| fd      | 7505    | 6706  | 444  | 242        | 24          | 42           | 7         | 0            | 21            | 5             | 14            | 29            | 0             | 20          | 99.6%     |
+| self    | 21331   | 18942 | 1799 | 429        | 28          | 73           | 0         | 2            | 30            | 0             | 28            | 299           | 0             | 4           | 98.6%     |
 
-(httpx2/Flask module_name and module_marker buckets omitted from the table for width: httpx2 4354/119, Flask 1617/83 — both byte-identical to the archived record.)
-Aligned % = aligned / (aligned + text_mismatch + duplicate_ambiguous), matching prior records.
+(httpx2/Flask module_name and module_marker buckets omitted from the table for width: httpx2 4354/119, Flask 1617/83 — both byte-identical to the archived record.) Aligned % = aligned / (aligned + text_mismatch + duplicate_ambiguous), matching prior records.
 Conservation holds on every target: ripgrep +396 aligned / −396 text_mismatch, fd +59/−59; httpx2 and Flask ±0.
 
 ## HARD GATE: Python byte-stability — PASSED
@@ -54,12 +53,18 @@ httpx2 and Flask rebuilt **byte-identical** to the archived accounting in every 
 ### ripgrep (vs 49995 / 1054 / 72 / 111)
 
 - `range_literal` **139 — exactly the harvest count**; spot-checked at source (`Range` at `0..10`, at `start..end`).
-- `super_keyword` 65: the 10 file-module rows plus 55 recovered through the inline-module containment fix (`use super::…` inside `mod tests { … }` blocks across the crates); spot-checked (`glob` at `use super::Token::*;` inside glob.rs's tests module). Zero `super` refusals remain.
-- `self_name` 33 (path-start `self`, scope added mid-apply): spot-checked (`human` at `use self::ParseSizeErrorKind::*;` in human.rs). More than the harvest's 22 — the harvest only counted two crates.
+- `super_keyword` 65: the 10 file-module rows plus 55 recovered through the inline-module containment fix (`use super::…` inside `mod tests { … }` blocks across the crates); spot-checked (`glob` at `use super::Token::*;` inside glob.rs's tests module).
+  Zero `super` refusals remain.
+- `self_name` 33 (path-start `self`, scope added mid-apply): spot-checked (`human` at `use self::ParseSizeErrorKind::*;` in human.rs).
+  More than the harvest's 22 — the harvest only counted two crates.
 - `use_list_self` 30 (harvest said ≈22; the extra rows are additional `{self, …}` sites the residual decomposition's LIMIT hid).
-- `self_keyword` +40 of the surveyed 41 trait-`Self` rows (36 `Matcher`, 3 `FromStr`, 1 `Default`); spot-checked at `Self::Error`/`Self::Captures` in `impl Matcher for &'a M`. The one non-convert: `DecimalFormatter` at `Self::MAX_U64_LEN` inside the struct's **own body** (an array-length in a field declaration) — no enclosing impl exists there, so the rule correctly refuses; a distinct idiom (`Self` within a type's own declaration body), one row, recorded residual.
-- `exact` +89: tuple-field indexes; spot-checked (`0` at `base_lits.0.is_empty()`). The other ≈11 harvested tuple rows are macro-interior and stay refused.
-- `operator_desugar` **unchanged (2912) — the propose-time estimate (+≈540) was wrong, investigated to root cause**: the desugar table was already complete at baseline, so every non-macro operator site already aligned before this change. The harvest's `index` (207+207), `not` (98), `sub` (25), `mul` (10) rows all sit inside macro invocation bodies (`assert!`, `assert_eq!`, …) — 30/30 sampled macro-adjacent. rust-analyzer expands macros and emits occurrences inside them; tree-sitter sees an unparsed token tree, so no construct exists to verify against. Unverifiable, correctly refused, permanent macro-fallout residual.
+- `self_keyword` +40 of the surveyed 41 trait-`Self` rows (36 `Matcher`, 3 `FromStr`, 1 `Default`); spot-checked at `Self::Error`/`Self::Captures` in `impl Matcher for &'a M`.
+  The one non-convert: `DecimalFormatter` at `Self::MAX_U64_LEN` inside the struct's **own body** (an array-length in a field declaration) — no enclosing impl exists there, so the rule correctly refuses; a distinct idiom (`Self` within a type's own declaration body), one row, recorded residual.
+- `exact` +89: tuple-field indexes; spot-checked (`0` at `base_lits.0.is_empty()`).
+  The other ≈11 harvested tuple rows are macro-interior and stay refused.
+- `operator_desugar` **unchanged (2912) — the propose-time estimate (+≈540) was wrong, investigated to root cause**: the desugar table was already complete at baseline, so every non-macro operator site already aligned before this change.
+  The harvest's `index` (207+207), `not` (98), `sub` (25), `mul` (10) rows all sit inside macro invocation bodies (`assert!`, `assert_eq!`, …) — 30/30 sampled macro-adjacent. rust-analyzer expands macros and emits occurrences inside them; tree-sitter sees an unparsed token tree, so no construct exists to verify against.
+  Unverifiable, correctly refused, permanent macro-fallout residual.
 - Residual 658: macro fallout (≈550), the 52 out-of-scope crate-rename rows (`crate`@printer 31, @cli 21), 8 receiver-`self` rows (below), assorted tails.
 - 8 rows expected `walk`/`util`, found `self` at **method-receiver positions** (`self.follow_link`, `self.dir.join(…)`): rust-analyzer attributes a module symbol to a value receiver token — an upstream misattribution shape; no oracle can verify a receiver as a module reference, correctly refused, recorded residual.
 
@@ -72,19 +77,21 @@ httpx2 and Flask rebuilt **byte-identical** to the archived accounting in every 
 ### self (vs 19581 / 345 / 0 / 4, not byte-comparable — repo carries this change)
 
 - `range_literal` 30, `super_keyword` 28 (≈22 expected — repo growth), `self_keyword` 73 (trait side landed), `import_alias` 2 unchanged, `use_list_self`/`self_name` 0 (no such idioms in tree), Python-only buckets 0, `semantic_only` 0, `duplicate_ambiguous` 0 — all invariants hold.
-- Residual 299: macro fallout (index 196, not 36, gt 24, add 11, bitand 1, lt 1 — 25/25 sampled macro-adjacent, self's test files are assert-heavy), the 26 `scip_types` identity-mismatch rows (verified unprovable last change), one comment-mapped `add` (macro fallout onto a comment), and **one new grammar-ambiguity row**: a `RangeTo` occurrence at the `..` of `source[..*i]` — tree-sitter-rust parses `..*i` as an empty range multiplied by `i` (a `binary_expression` wrapping an empty `range_expression`) rather than RangeTo of a dereference, so the shape reads RangeFull and mismatches. Same class as the `..=b` expression-position quirk noted in the syntax oracle; correctly refused, recorded residual.
+- Residual 299: macro fallout (index 196, not 36, gt 24, add 11, bitand 1, lt 1 — 25/25 sampled macro-adjacent, self's test files are assert-heavy), the 26 `scip_types` identity-mismatch rows (verified unprovable last change), one comment-mapped `add` (macro fallout onto a comment), and **one new grammar-ambiguity row**: a `RangeTo` occurrence at the `..` of `source[..*i]` — tree-sitter-rust parses `..*i` as an empty range multiplied by `i` (a `binary_expression` wrapping an empty `range_expression`) rather than RangeTo of a dereference, so the shape reads RangeFull and mismatches.
+  Same class as the `..=b` expression-position quirk noted in the syntax oracle; correctly refused, recorded residual.
 
 ## Disclosure gates (raw multi-def symbols vs disclosed twin groups)
 
-| target | raw multi-def symbols | disclosed twin groups |
-| --- | --- | --- |
-| httpx2 | 16 | 16 |
-| Flask | 31 | 31 |
-| ripgrep | 12 | 12 |
-| fd | 1 | 1 |
-| self | 11 | 11 |
+| target  | raw multi-def symbols | disclosed twin groups |
+| ------- | --------------------- | --------------------- |
+| httpx2  | 16                    | 16                    |
+| Flask   | 31                    | 31                    |
+| ripgrep | 12                    | 12                    |
+| fd      | 1                     | 1                     |
+| self    | 11                    | 11                    |
 
-All five match (self grew 10→11 with the repo's own diff; parity is the gate). PASSED.
+All five match (self grew 10→11 with the repo's own diff; parity is the gate).
+PASSED.
 
 ## Spot checks (read at source)
 
@@ -97,7 +104,8 @@ All five match (self grew 10→11 with the repo's own diff; parity is the gate).
 
 ## Session notes
 
-- The propose-time dogfood expectations misread the harvest: the operator rows were macro fallout, not desugar-table gaps (the table needed nothing). Recorded above and corrected in design.md.
+- The propose-time dogfood expectations misread the harvest: the operator rows were macro fallout, not desugar-table gaps (the table needed nothing).
+  Recorded above and corrected in design.md.
 - Two mid-apply amendments landed with user approval: the trait-`Self` clause re-shaped to the observed impl-block emission, and path-start `self` added to scope (riding the `self_name` bucket).
 - One implementation gap caught by dogfooding real rows: the `super` rule originally anchored on the document module alone and missed inline `mod` nesting; fixed with the containing-module extension (+55 rows in ripgrep alone).
 - Follow-up candidates (unchanged): renamed-crate roots (52 rows, needs Cargo rename metadata); `Self` within a type's own declaration body (1 row); upstream: receiver-token module attributions (8 rows), tree-sitter-rust range-grammar ambiguities (`..=b` expression position, `..*expr`).

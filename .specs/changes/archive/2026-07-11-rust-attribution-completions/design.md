@@ -33,7 +33,7 @@ Brackets are anonymous tokens, so the construct lookup at either bracket finds t
 **Chosen:** a new `AlignmentRule::RangeLiteral`: a reference occurrence resolving to a range type is accepted at a range expression's operator token when the expression's shape matches the type under a closed six-row table — start+end+`..` → `Range`, start-only → `RangeFrom`, end-only → `RangeTo`, neither → `RangeFull`, start+end+`..=` → `RangeInclusive`, end-only+`..=` → `RangeToInclusive` — comparing type names with generic arguments stripped (the self-keyword rule's existing convention).
 `RangeToInclusive` rides along unobserved for family closure.
 
-**Rationale:** these occurrences resolve to *types*, not methods — a different evidence kind than operator desugar, worth distinct provenance; the shape table is closed and checkable from the range expression's own children.
+**Rationale:** these occurrences resolve to _types_, not methods — a different evidence kind than operator desugar, worth distinct provenance; the shape table is closed and checkable from the range expression's own children.
 
 **Alternatives considered:**
 
@@ -67,7 +67,8 @@ The map derivation mirrors Python's `module_by_document` (different trigger shap
 
 **Alternatives considered:**
 
-- Walking syntax `mod` declarations alone (no identity map): only sees inline modules — file-per-module layouts, the common case, would never verify; rejected. The chosen hybrid anchors on the identity map and extends with inline syntax.
+- Walking syntax `mod` declarations alone (no identity map): only sees inline modules — file-per-module layouts, the common case, would never verify; rejected.
+  The chosen hybrid anchors on the identity map and extends with inline syntax.
 
 ### Decision: Path-start `self` rides the self-name bucket
 
@@ -80,7 +81,7 @@ Scope added mid-apply with user approval (2026-07-11) after review showed the ha
 
 ### Decision: Trait-side `Self` extends the self-keyword rule to the observed impl-block emission
 
-**Chosen:** the characterize-first inspection ran before any rule code and found a shape adjacent to the assumed one: at every refusing trait-`Self` site (ripgrep's `Matcher` ×36 / `FromStr` ×3, self's `From<…>`/`Default`/`SemanticEngine` rows), rust-analyzer emits a synthetic impl-block symbol — descriptors nesting `impl`, the self type, and the trait as the trailing component (e.g. ``impl#[`&'a M`][Matcher]``) — at exactly the `Self` token; the trait symbol itself never appears there, and the impl-block symbol carries no definition occurrence anywhere in the index.
+**Chosen:** the characterize-first inspection ran before any rule code and found a shape adjacent to the assumed one: at every refusing trait-`Self` site (ripgrep's `Matcher` ×36 / `FromStr` ×3, self's `From<…>`/`Default`/`SemanticEngine` rows), rust-analyzer emits a synthetic impl-block symbol — descriptors nesting `impl`, the self type, and the trait as the trailing component (e.g. `` impl#[`&'a M`][Matcher] ``) — at exactly the `Self` token; the trait symbol itself never appears there, and the impl-block symbol carries no definition occurrence anywhere in the index.
 With the user's approval the clause was amended to that shape: the self-keyword rule gains — a reference occurrence resolving to a trait, or to an implementation of one (the observed emission; its display name is the trait's), is accepted at a self-type keyword when the enclosing implementation (per the existing impl-header oracle) implements that trait, base names compared with generics stripped.
 Acceptance rides the existing `self_keyword` bucket — same rule name, extended condition, no schema impact.
 Attribution lands on the symbol the analyzer named — for the observed emission, an impl-block node with no definition location; enriching the trait's own reference set is not claimed by this rule.

@@ -8,13 +8,13 @@ All Python builds through the adapter's own invocation (`--project-name <workspa
 
 ## Final accounting (all five targets)
 
-| target | aligned | exact | module_name | self_name | module_marker | import_alias | other rules | text_mismatch | dup_ambiguous | syntax_only | aligned % |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| httpx2 | 35249 | 30770 | 4354 | 5 | 119 | 1 | 0 | 1102 | 0 | 0 | 97.0% |
-| Flask | 16320 | 14414 | 1617 | 188 | 83 | 18 | 0 | 68 | 6 | 2 | 99.5% |
-| ripgrep | 49995 | 45427 | 0 | 0 | 0 | 39 | 4529 | 1054 | 72 | 111 | 97.8% |
-| fd | 7446 | 6702 | 0 | 0 | 0 | 0 | 744 | 88 | 0 | 20 | 98.8% |
-| self | 19581 | 17628 | 0 | 0 | 0 | 2 | 1951 | 345 | 0 | 4 | 98.3% |
+| target  | aligned | exact | module_name | self_name | module_marker | import_alias | other rules | text_mismatch | dup_ambiguous | syntax_only | aligned % |
+| ------- | ------- | ----- | ----------- | --------- | ------------- | ------------ | ----------- | ------------- | ------------- | ----------- | --------- |
+| httpx2  | 35249   | 30770 | 4354        | 5         | 119           | 1            | 0           | 1102          | 0             | 0           | 97.0%     |
+| Flask   | 16320   | 14414 | 1617        | 188       | 83            | 18           | 0           | 68            | 6             | 2           | 99.5%     |
+| ripgrep | 49995   | 45427 | 0           | 0         | 0             | 39           | 4529        | 1054          | 72            | 111         | 97.8%     |
+| fd      | 7446    | 6702  | 0           | 0         | 0             | 0            | 744         | 88            | 0             | 20          | 98.8%     |
+| self    | 19581   | 17628 | 0           | 0         | 0             | 2            | 1951        | 345           | 0             | 4           | 98.3%     |
 
 Aligned % = aligned / (aligned + text_mismatch + duplicate_ambiguous), matching prior records.
 Conservation holds on every target: each aligned delta equals its refusal-bucket delta exactly (httpx2 +254/−254, Flask +369/−369, ripgrep +39/−39, fd ±0).
@@ -64,20 +64,22 @@ The 2026-07-04 "~35 use-as refusals" figure decomposes into this refused family 
 
 ## Disclosure gates (scip-check, fresh raw indexes)
 
-| target | raw multi-def symbols | disclosed twin groups |
-| --- | --- | --- |
-| httpx2 | 16 | 16 |
-| Flask | 31 | 31 |
-| ripgrep | 12 | 12 |
-| fd | 1 | 1 |
-| self | 10 | 10 |
+| target  | raw multi-def symbols | disclosed twin groups |
+| ------- | --------------------- | --------------------- |
+| httpx2  | 16                    | 16                    |
+| Flask   | 31                    | 31                    |
+| ripgrep | 12                    | 12                    |
+| fd      | 1                     | 1                     |
+| self    | 10                    | 10                    |
 
 All five match; no mismatch, no stop.
 
 ## Spot checks (read at source)
 
-- `self_name`: `bp = Blueprint("tasks", __name__, …)` in `examples/celery/src/task_app/views.py` → `examples.celery.src.task_app.views` (its own module); `app = Flask(__name__)` in `…/task_app/__init__.py` → `examples.celery.src.task_app`. Both correct.
-- `import_alias`: `BaseEnvironment` in `class Environment(BaseEnvironment)` → jinja2 `Environment` via `from jinja2 import Environment as BaseEnvironment`; `RequestBase` in `class Request(RequestBase)` → werkzeug `Request`; `_wz_abort(code, …)` → werkzeug `abort`. All three bindings sit in the same document; symbol identity verified at each binding site.
+- `self_name`: `bp = Blueprint("tasks", __name__, …)` in `examples/celery/src/task_app/views.py` → `examples.celery.src.task_app.views` (its own module); `app = Flask(__name__)` in `…/task_app/__init__.py` → `examples.celery.src.task_app`.
+  Both correct.
+- `import_alias`: `BaseEnvironment` in `class Environment(BaseEnvironment)` → jinja2 `Environment` via `from jinja2 import Environment as BaseEnvironment`; `RequestBase` in `class Request(RequestBase)` → werkzeug `Request`; `_wz_abort(code, …)` → werkzeug `abort`.
+  All three bindings sit in the same document; symbol identity verified at each binding site.
 - Dotted completion: the `h2.config` usage lines `CONFIG = h2.config.H2Configuration(…)` in both `_async/http2.py` and `_sync/http2.py` — raw occurrence spans cover only the 2-byte `h2` prefix token; the persisted spans are the 9-byte `h2.config` construct that spells the module.
 
 ## Session notes
@@ -112,4 +114,4 @@ All five match; no mismatch, no stop.
 >
 > **Scale:** on httpx2 v2.5.0 (an all-star `httpx2/__init__.py`), 787 reference occurrences across the test suite carry a representative symbol that does not match the referenced name (`Headers` claimed by tokens spelling `Response`, `Client`, `HTTPError`, `URL`, …).
 >
-> **Possibly related second shape:** in dotted module expressions, the leading prefix token sometimes carries a *sibling* module's symbol: with `import h2.config`, `import h2.connection`, and `import h2.events` in scope, the `h2` token inside `h2.connection.H2Connection(...)` and inside `h2.events.…` annotations is emitted with the symbol `` `h2.config`/__init__: `` (74 instances on httpx2's vendored httpcore2).
+> **Possibly related second shape:** in dotted module expressions, the leading prefix token sometimes carries a _sibling_ module's symbol: with `import h2.config`, `import h2.connection`, and `import h2.events` in scope, the `h2` token inside `h2.connection.H2Connection(...)` and inside `h2.events.…` annotations is emitted with the symbol `` `h2.config`/__init__: `` (74 instances on httpx2's vendored httpcore2).

@@ -18,12 +18,12 @@ The canonical-collision groups (`graph#0/#1`, `Default#0/#1`, `params#0/#1` — 
 
 Twin reference population on a fresh build: 276.
 
-| Disposition | Count | Judgment |
-| --- | --- | --- |
-| `defining_document` attribution (rule `exact`) | 143 | test-helper calls inside their own defining files — all correct by hand-check construction |
-| `module_chain` attribution (rule `crate_root`) | 37 | `crate::` keyword tokens in `src/` modules, chained through `mod` declarations to the lib root — correct |
-| `target_metadata` attribution (rule `crate_root`) | 97 | `silent_cartographer` package-name tokens in test/bin files (including the 2 in the shared `tests/support/mod.rs`): resolved to the lib twin (`crate#0`, `src/lib.rs`) named by `cargo metadata` (F6) — all land on the library, never on the containing file's own root |
-| refused `duplicate_ambiguous` | 0 | every twin reference on this repository is attributable with evidence |
+| Disposition                                       | Count | Judgment                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `defining_document` attribution (rule `exact`)    | 143   | test-helper calls inside their own defining files — all correct by hand-check construction                                                                                                                                                                               |
+| `module_chain` attribution (rule `crate_root`)    | 37    | `crate::` keyword tokens in `src/` modules, chained through `mod` declarations to the lib root — correct                                                                                                                                                                 |
+| `target_metadata` attribution (rule `crate_root`) | 97    | `silent_cartographer` package-name tokens in test/bin files (including the 2 in the shared `tests/support/mod.rs`): resolved to the lib twin (`crate#0`, `src/lib.rs`) named by `cargo metadata` (F6) — all land on the library, never on the containing file's own root |
+| refused `duplicate_ambiguous`                     | 0     | every twin reference on this repository is attributable with evidence                                                                                                                                                                                                    |
 
 The F4 interim state (95 package-name refusals) and the F6 upgrade are both preserved as unit-test scenarios; the shared-territory refusal stays pinned by its fixture test even though no instance survives on this repository (the two shared-document occurrences were package-name tokens, which target metadata settles first).
 The historical "~750 aligned references at the six twins" recorded in the blast-radius dogfood was inflated by the then-latent store-accumulation defect (F5): that session rebuilt over same-version stores, so occurrence rows from successive builds were being summed.
@@ -31,10 +31,12 @@ The historical "~750 aligned references at the six twins" recorded in the blast-
 
 ## Defects found by this dogfood (both fixed and spec-amended before sync)
 
-- **F4 — package-name misattribution.** Before the fix, all 95 `silent_cartographer` package-name tokens were locality-attributed to the containing file's own crate root (95/95 wrong: a package-name token denotes the package's library target regardless of location).
+- **F4 — package-name misattribution.**
+  Before the fix, all 95 `silent_cartographer` package-name tokens were locality-attributed to the containing file's own crate root (95/95 wrong: a package-name token denotes the package's library target regardless of location).
   First fixed as an unconditional refusal carve-out; then upgraded on user direction (**F6**) to authoritative resolution — the Rust adapter reads each package's library-target root from `cargo metadata --no-deps`, and the join attributes package-name tokens to the twin defined there under the third locality rule `target_metadata`, refusing only when the metadata is unavailable or names no persisted twin.
   The code-graph delta carries the final contract (scenarios "Package-name reference resolves to the library target" and "Package-name reference without target metadata is typed ambiguous").
-- **F5 — builds accumulated rows.** `ingest` never cleared prior derived rows; a same-version rebuild doubled every occurrence row (138 doubled spans measured), and rows for vanished entities lingered.
+- **F5 — builds accumulated rows.**
+  `ingest` never cleared prior derived rows; a same-version rebuild doubled every occurrence row (138 doubled spans measured), and rows for vanished entities lingered.
   Latent in every prior release (each change bumped the schema version, forcing store replacement).
   Fixed with whole-build supersession in one transaction; the code-graph delta gained "Builds wholly supersede prior derived state", and the symbol-identity scenario that implied two workspaces sharing one store was reworded to per-workspace stores.
 

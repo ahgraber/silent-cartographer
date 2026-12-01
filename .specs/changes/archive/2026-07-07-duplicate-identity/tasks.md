@@ -33,12 +33,17 @@
 ## Store & Schema
 
 - [x] Bump `SCHEMA_VERSION` to 6 and persist locality provenance on aligned attributions (`src/graph/schema.rs`, `src/graph/store.rs`).
+
 - [x] Remove the multi-document crate-root module mapping workaround; `module_by_doc` maps each root's defining document to that root's own symbol (`src/graph/mod.rs`).
+
 - [x] Test: locality provenance round-trips through the store with the attribution.
+
 - [x] Test: module-scope references in different targets produce `imports` edges from their own per-target crate roots (the blast-radius dedup-collapse caveat is gone).
+
 - [x] Confirm the incompatible-store tests pass against the new version (build replaces a v5 store; query refuses it with guidance).
 
 - [x] Fix (discovered by dogfood, pre-existing latent defect): a build over an existing same-version store accumulates rows — `occurrences` are never cleared, and `symbols`/`edges` rows for entities gone from the sources linger; ingest SHALL wholly supersede all derived tables per build in one transaction.
+
 - [x] Test: building twice over the same store with unchanged sources yields byte-identical occurrence, symbol, and edge row sets (rebuild idempotence).
 
 ## Disclosure (status)

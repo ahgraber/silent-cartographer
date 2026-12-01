@@ -134,23 +134,25 @@ Rebuilt with the new binary against `silent-cartographer` itself (schema v5).
 
 Join alignment (unchanged in shape): `aligned=11605` (exact 10434, crate_root 278, operator_desugar 807, module_span 25, self_keyword 61); `text_mismatch=224`, `semantic_only=0`, `duplicate_ambiguous=0`, `syntax_only=4`; freshness `fresh`.
 
-Derived edges by kind: `contains=395`, `imports=392`, `type_hierarchy=7`, `uses=6296`. Total rows `7090`, distinct `(kind, src, dst)` also `7090` — **deduplication confirmed live** (every persisted edge is a distinct relation; the pre-dedup `uses` population reported at design time was larger).
+Derived edges by kind: `contains=395`, `imports=392`, `type_hierarchy=7`, `uses=6296`.
+Total rows `7090`, distinct `(kind, src, dst)` also `7090` — **deduplication confirmed live** (every persisted edge is a distinct relation; the pre-dedup `uses` population reported at design time was larger).
 
 ### `type_hierarchy` ground truth — exact 1:1, no gaps, no fabrications
 
 Every hand-enumerated `impl Trait for Type` block in `src/` mapped to exactly one derived edge, and vice versa (7 ↔ 7):
 
-| impl block | derived edge |
-| --- | --- |
-| `impl std::fmt::Display for CanonicalId` | CanonicalId → `core::fmt::Display` (qualified path → terminal `Display`) |
-| `impl From<Freshness> for FreshnessLabel` | FreshnessLabel → `core::convert::From` (generic — previously dropped) |
-| `impl From<DetailArg> for Detail` | Detail → `From` (generic) |
-| `impl From<RelationArg> for Relation` | Relation → `From` (generic) |
-| `impl Default for Capabilities` | Capabilities → `core::default::Default` |
-| `impl SemanticEngine for FixtureEngine` | FixtureEngine → `SemanticEngine` (workspace trait) |
-| `impl SemanticEngine for RustAdapter` | RustAdapter → `SemanticEngine` |
+| impl block                                | derived edge                                                             |
+| ----------------------------------------- | ------------------------------------------------------------------------ |
+| `impl std::fmt::Display for CanonicalId`  | CanonicalId → `core::fmt::Display` (qualified path → terminal `Display`) |
+| `impl From<Freshness> for FreshnessLabel` | FreshnessLabel → `core::convert::From` (generic — previously dropped)    |
+| `impl From<DetailArg> for Detail`         | Detail → `From` (generic)                                                |
+| `impl From<RelationArg> for Relation`     | Relation → `From` (generic)                                              |
+| `impl Default for Capabilities`           | Capabilities → `core::default::Default`                                  |
+| `impl SemanticEngine for FixtureEngine`   | FixtureEngine → `SemanticEngine` (workspace trait)                       |
+| `impl SemanticEngine for RustAdapter`     | RustAdapter → `SemanticEngine`                                           |
 
-The three generic `From<…>` cases — silently dropped by the prior name-matching derivation — are now recorded. The four `impl … for …` matches under `tests/` are all inside test string literals, not compiled trait impls, so they correctly produce no edges.
+The three generic `From<…>` cases — silently dropped by the prior name-matching derivation — are now recorded.
+The four `impl … for …` matches under `tests/` are all inside test string literals, not compiled trait impls, so they correctly produce no edges.
 
 ### `dependents` ground truth
 
@@ -160,6 +162,11 @@ The three generic `From<…>` cases — silently dropped by the prior name-match
 
 ### Duplicate-ambiguous investigation — hypothesis refuted, follow-up filed
 
-The stayed-at-zero `duplicate_ambiguous` count is **not** because rust-analyzer drops duplicate definitions upstream. Inspecting the emitted `index.scip`: colliding same-descriptor definitions (e.g. the three test-helper `sources()` functions rust-analyzer logs as "Duplicate symbol") are emitted under a **single shared SCIP symbol string** carrying multiple definition occurrences (`sources().` → 3 definition occurrences, one symbol), not as multiple `SymbolInformation` entries. `translate_index` groups occurrences by symbol string, so the collision collapses into one `ExtractedSymbol`. The duplicate-ambiguous guard fires only on ≥2 **distinct** persisted symbols sharing a descriptor, so it never triggers on this shape.
+The stayed-at-zero `duplicate_ambiguous` count is **not** because rust-analyzer drops duplicate definitions upstream.
+Inspecting the emitted `index.scip`: colliding same-descriptor definitions (e.g. the three test-helper `sources()` functions rust-analyzer logs as "Duplicate symbol") are emitted under a **single shared SCIP symbol string** carrying multiple definition occurrences (`sources().` → 3 definition occurrences, one symbol), not as multiple `SymbolInformation` entries.
+`translate_index` groups occurrences by symbol string, so the collision collapses into one `ExtractedSymbol`.
+The duplicate-ambiguous guard fires only on ≥2 **distinct** persisted symbols sharing a descriptor, so it never triggers on this shape.
 
-**Follow-up (new change):** colliding same-descriptor definitions currently merge into one canonical identity, with the first definition occurrence winning the span and the other definition sites collapsing onto it — a latent identity-collision gap distinct from the reference-side duplicate-ambiguous case. The guard should also detect one-symbol/multiple-definition-occurrence collisions, or the translation should preserve the distinct definition sites. Out of scope here (the blast-radius edges consume identities as produced); tracked for its own change.
+**Follow-up (new change):** colliding same-descriptor definitions currently merge into one canonical identity, with the first definition occurrence winning the span and the other definition sites collapsing onto it — a latent identity-collision gap distinct from the reference-side duplicate-ambiguous case.
+The guard should also detect one-symbol/multiple-definition-occurrence collisions, or the translation should preserve the distinct definition sites.
+Out of scope here (the blast-radius edges consume identities as produced); tracked for its own change.

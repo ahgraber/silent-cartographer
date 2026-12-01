@@ -44,7 +44,8 @@ A symbol whose every tier is its bare name token (scip-python's parameter symbol
 Fixing it exposed a second defect: containment counted _persisted_ children, so every Python function containing its parameter symbols read as a container and contributed only its interface — its body was never indexed.
 Containment now counts _contributing_ children only. httpx2's corpus dropped from ~4,200 entries to 2,240, function bodies entered the Python corpus for the first time, and the previously polluted redirect query now answers with `Client.send`, `_send_handling_auth`, and `AsyncClient._send_handling_redirects` — no parameter rows.
 
-**Fix 2 — `similar` is the two-signal hybrid.** `similar` now ranks by the same RRF fusion `search` uses (vector signal + BM25 over the subject's own render words), beneath the unchanged clone-certainty tier; the sync/async twin result still ranks first.
+**Fix 2 — `similar` is the two-signal hybrid.**
+`similar` now ranks by the same RRF fusion `search` uses (vector signal + BM25 over the subject's own render words), beneath the unchanged clone-certainty tier; the sync/async twin result still ranks first.
 
 **Round-2 results (hits and misses, verbatim tally):**
 

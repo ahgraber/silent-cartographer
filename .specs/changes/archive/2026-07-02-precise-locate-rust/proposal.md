@@ -10,22 +10,19 @@ It dogfoods on this repository, and it proves the architecture's load-bearing ri
 
 ### Story: locate-symbol
 
-As an agent or developer, I want to find a Rust symbol's definition, references, and
-type-occurrences exactly, so that effort goes to the task instead of the search.
+As an agent or developer, I want to find a Rust symbol's definition, references, and type-occurrences exactly, so that effort goes to the task instead of the search.
 
 _Ladders to north-star outcome 1 (Precise locate)._
 
 ### Story: understand-structure
 
-As a developer or agent, I want to ask what encloses a position and what a scope contains, so that I
-can orient in unfamiliar Rust code.
+As a developer or agent, I want to ask what encloses a position and what a scope contains, so that I can orient in unfamiliar Rust code.
 
 _Ladders to north-star outcome 3 (Structural understanding)._
 
 ### Story: trust-the-answer
 
-As a consumer, I want every answer to carry its provenance and staleness, so that I calibrate how far
-to lean on it rather than being misled by a confident wrong answer.
+As a consumer, I want every answer to carry its provenance and staleness, so that I calibrate how far to lean on it rather than being misled by a confident wrong answer.
 
 _Ladders to north-star outcome 5 (Calibrated trust)._
 
@@ -33,17 +30,11 @@ _Ladders to north-star outcome 5 (Calibrated trust)._
 
 **In scope:**
 
-- A canonical, **workspace-namespaced**, deterministic symbol identity, validated against Rust's SCIP
-  descriptors.
-- The `SemanticEngine` **port contract floor** — the intersection every backend must satisfy, plus
-  optional queryable capabilities via feature detection — with a Rust adapter
-  (`rust-analyzer scip` + `tree-sitter-rust`) as the exemplar implementation.
-- The AST↔SCIP **join**: range-containment after position-encoding normalization, text-equality
-  guarded, content-hash gated.
-- A persistent **SQLite-core** store; schema for symbols, occurrences, `contains` edges, and source
-  spans, shaped to extend (future vectors, additional edge types) without redesign.
-- Ingest **populates** all four base edge types (`contains`, `calls`, `imports`, `type_hierarchy`);
-  this proposal **contracts and verifies** only what the queries below observe, plus two **write-site contracts**: every aligned reference occurrence records its enclosing declaration (the caller-attribution crossing `calls` edges will need), and each build records join-alignment accounting (aligned / text-mismatch / semantic-only / syntax-only counts).
+- A canonical, **workspace-namespaced**, deterministic symbol identity, validated against Rust's SCIP descriptors.
+- The `SemanticEngine` **port contract floor** — the intersection every backend must satisfy, plus optional queryable capabilities via feature detection — with a Rust adapter (`rust-analyzer scip` + `tree-sitter-rust`) as the exemplar implementation.
+- The AST↔SCIP **join**: range-containment after position-encoding normalization, text-equality guarded, content-hash gated.
+- A persistent **SQLite-core** store; schema for symbols, occurrences, `contains` edges, and source spans, shaped to extend (future vectors, additional edge types) without redesign.
+- Ingest **populates** all four base edge types (`contains`, `calls`, `imports`, `type_hierarchy`); this proposal **contracts and verifies** only what the queries below observe, plus two **write-site contracts**: every aligned reference occurrence records its enclosing declaration (the caller-attribution crossing `calls` edges will need), and each build records join-alignment accounting (aligned / text-mismatch / semantic-only / syntax-only counts).
 - Two query meta-operations: `get` — retrieve a symbol (identified by name or source position) at a chosen detail level (location, signature, or full body), folding definition-lookup and enclosure-by-position into one operation along the detail axis; and `trace` — return the symbols standing in a given relation to a subject, over an open relation taxonomy named by a shared-root directional convention (`containers`/`contains`, later `callers`/`callees`, `importers`/`imports`).
   This change supports `containers`/`contains` (enclosure, upward and downward) and `references` (a type subject's references are its type-occurrences, so type-occurrence is not a distinct relation).
 - The operational pair `build` (build or refresh the index) and `status` (report provenance, freshness, and the join-alignment counts); these verb names are carried over 1:1 from the prior tool's CLI under user-directed authorization, as is `get`.
@@ -52,15 +43,12 @@ _Ladders to north-star outcome 5 (Calibrated trust)._
 
 **Out of scope:**
 
-- Blast-radius / impact — the transitive closure over dependency edges, and the correctness contracts
-  for `calls` / `imports` / `type_hierarchy` (their queries observe them) — **proposal 2**.
+- Blast-radius / impact — the transitive closure over dependency edges, and the correctness contracts for `calls` / `imports` / `type_hierarchy` (their queries observe them) — **proposal 2**.
 - Any language other than Rust.
-- Semantic / embedding search; the `sqlite-vec` vector columns and `FTS5` index (reserved by schema
-  shape, not built) — its own change.
+- Semantic / embedding search; the `sqlite-vec` vector columns and `FTS5` index (reserved by schema shape, not built) — its own change.
 - The **MCP** surface — a later change (the CLI is the v1 renderer).
 - Resident daemon and live structural / semantic overlays — later changes.
-- The multi-repo **management surface** (workspace registry, cross-repo queries); only identity
-  **namespacing** is in scope, so the surface is never designed out.
+- The multi-repo **management surface** (workspace registry, cross-repo queries); only identity **namespacing** is in scope, so the surface is never designed out.
 
 ## Approach
 

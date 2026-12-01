@@ -62,7 +62,8 @@ Batching is unaffected — a static model pools a ragged batch, and the unpadded
 
 **Rationale:** the size must sit above the ordinary passage and below the dilution ceiling.
 At 512, roughly 96% of passages are a single chunk, so the change is a no-op for the bulk of the corpus and its effects are attributable to the tail.
-Published chunking evidence favours smaller chunks — precision and IoU roughly double moving 400 → 200 tokens at near-flat recall — but that evidence comes from prose corpora with windowed splitting and no contextualizing header, and the same study's weak-model repeat found overlap necessary for recall at small sizes. 512 keeps headroom for both the header (p50 29 tokens, p90 78) and an overlap the operator can add without re-tuning the size.
+Published chunking evidence favours smaller chunks — precision and IoU roughly double moving 400 → 200 tokens at near-flat recall — but that evidence comes from prose corpora with windowed splitting and no contextualizing header, and the same study's weak-model repeat found overlap necessary for recall at small sizes.
+512 keeps headroom for both the header (p50 29 tokens, p90 78) and an overlap the operator can add without re-tuning the size.
 
 Bounding the whole chunk rather than the content alone is what makes the flag mean what it says: `--chunk-size 512` promises the model receives at most 512 tokens.
 Bounding content alone would let a chunk reach 512 plus the header — up to 768 under `HeaderBudget` — which is a number no operator supplied.
@@ -81,7 +82,8 @@ The cost projections below are unaffected, because the measurement already charg
 
 **Rationale:** overlap's published benefit is repair of spans severed by a boundary.
 Unit-aligned splitting is designed to not sever them, so the default was not guessable in either direction: overlap did nothing for the strong model in the published evidence and moved weak-model recall 77.1 → 82.4, and ours is a 16M static model.
-The probe answered: 64 lifted rank-1 on boundary-spanning dense queries 70.5% → 77.3% (top-5 91.5% → 94.8%), consistently across all five workspaces, at +2.6% vectors — far below the 1.34x projection, because packing absorbs carried units. 128 added +2.3pp rank-1 for +6.7% vectors: half the marginal gain at more than double the carried cost, so 64 is the knee.
+The probe answered: 64 lifted rank-1 on boundary-spanning dense queries 70.5% → 77.3% (top-5 91.5% → 94.8%), consistently across all five workspaces, at +2.6% vectors — far below the 1.34x projection, because packing absorbs carried units.
+128 added +2.3pp rank-1 for +6.7% vectors: half the marginal gain at more than double the carried cost, so 64 is the knee.
 The user ratified the move on the probe's result.
 
 **Alternatives considered:**
@@ -293,7 +295,8 @@ query:
 - **The prose fallback is heuristic.**
   Sentence detection in doc comments has no oracle, and a bad split is a chunk that reads as a fragment.
   Bounded by only firing inside a construct the syntax tree reports as indivisible and larger than the room available.
-- **The vocabulary rename touches spec text this change does not otherwise alter.** `Semantic corpus` and `Semantic answers are structurally labeled` are copied wholesale to change one word, and `sdd-sync` replaces the baseline from the copy — so a stale copy silently reverts baseline text.
+- **The vocabulary rename touches spec text this change does not otherwise alter.**
+  `Semantic corpus` and `Semantic answers are structurally labeled` are copied wholesale to change one word, and `sdd-sync` replaces the baseline from the copy — so a stale copy silently reverts baseline text.
   The guard is the MODIFIED-completeness check, which compares each delta block against the baseline requirement it replaces and refuses a block that drops one; it caught two scenarios dropped from `Semantic answers are structurally labeled` during verification.
   A word-level sweep cannot serve here: the loss it must catch is usually a clause or a scenario, not a term.
 - **The boundary probe measures a mechanism, not user-visible quality.**

@@ -106,7 +106,7 @@ repos:
   #   rev: "v1.1.0"
   # renovate: datasource=github-tags depName=python-jsonschema/check-jsonschema
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: "0.39.0"
+    rev: "0.40.0"
     hooks:
       - id: check-github-workflows
       # check-github-workflows does not cover composite actions
@@ -116,7 +116,7 @@ repos:
   # check-jsonschema above only validates shape, not security.
   # renovate: datasource=github-tags depName=zizmorcore/zizmor-pre-commit
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: "v1.31.1"
+    rev: "v1.33.1"
     hooks:
       - id: zizmor
   # renovate: datasource=github-tags depName=stefmolin/exif-stripper
@@ -128,7 +128,7 @@ repos:
         stages: [pre-commit]
   # renovate: datasource=github-tags depName=commitizen-tools/commitizen
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: v4.19.4
+    rev: v4.20.1
     hooks:
       - id: commitizen
         language: python
@@ -165,7 +165,7 @@ repos:
           - mdformat-simple-breaks
   # renovate: datasource=github-tags depName=rvben/rumdl-pre-commit
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: v0.3.8
+    rev: v0.3.10
     hooks:
       # - id: rumdl      # Lint only (fails on issues)
       #   stages: [pre-commit]
@@ -210,7 +210,7 @@ repos:
 
   # renovate: datasource=github-tags depName=shellcheck-py/shellcheck-py versioning=loose
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: "v0.11.0.1"
+    rev: "v0.11.0.1-1"
     hooks:
       - id: shellcheck
         name: Lint shell scripts
@@ -259,7 +259,7 @@ repos:
   ### In this case, comment out this block until ".typos.toml" has been committed successfully
   # renovate: datasource=github-tags depName=crate-ci/typos
   - repo: https://github.com/crate-ci/typos
-    rev: "v1.51.1"
+    rev: "v1.53.0"
     hooks:
       - id: typos
         name: Spellcheck with Typos

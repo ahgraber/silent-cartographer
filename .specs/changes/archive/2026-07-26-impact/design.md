@@ -29,8 +29,7 @@
 The impact set is the reverse-reachability closure of the seed set — dependents only, no forward/callee reach.
 
 - **Rationale.**
-  "What could my change break?"
-  is answered by the callers/users of what changed.
+  "What could my change break?" is answered by the callers/users of what changed.
   A changed symbol's own callees are, by definition, not the thing that changed; if a callee also changed, it is itself in the seed set and its dependents are traced anyway.
 - **Alternatives.**
   Bidirectional (add forward reach) — deferred.
@@ -307,7 +306,8 @@ answer  ──►  inherited output contract (bounding, provenance/freshness, JS
   Grading exactness against the base git tree would make any untracked source file present at build time mismatch the hash forever, turning the flagship exact path into a permanent approximate that even the recovery recipe could not escape.
   Mitigation: the diff-reverted-set definition of the pre-change side plus the recipe's untracked-copy step; a regression test builds with an untracked source file present, makes no further edits, and asserts the gate reports exact.
 - **Range-mode snapshot confusion.**
-  A caller could read range-mode dependents as "as of B." Mitigation: the answer discloses which snapshot the dependents reflect, and the exact/approximate label states whether the index matches `A`.
+  A caller could read range-mode dependents as "as of B."
+  Mitigation: the answer discloses which snapshot the dependents reflect, and the exact/approximate label states whether the index matches `A`.
 - **Whole-file spans swallowing the seed.**
   A file module's definition span covers its entire document, so a plain span-overlap seed would attach every hunk to the file module and report the file's whole dependent set for a comment edit.
   Mitigation: the innermost-declaration seed rule above; a regression test asserts a comment-only change to an indexed file yields the typed-empty answer rather than the module's dependents.

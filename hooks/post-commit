@@ -12,11 +12,11 @@
 set -u
 
 # Resolve the c10r binary: prefer one on PATH, else the debug/release build.
-if command -v c10r >/dev/null 2>&1; then
+if command -v c10r > /dev/null 2>&1; then
   C10R="c10r"
-elif [ -x "target/release/c10r" ]; then
+elif [[ -x "target/release/c10r" ]]; then
   C10R="target/release/c10r"
-elif [ -x "target/debug/c10r" ]; then
+elif [[ -x "target/debug/c10r" ]]; then
   C10R="target/debug/c10r"
 else
   # No binary available; nothing to ring.
@@ -24,6 +24,6 @@ else
 fi
 
 # Fire and forget: rebuild the index without blocking the commit.
-"${C10R}" build . >/dev/null 2>&1 &
+"${C10R}" build . > /dev/null 2>&1 &
 
 exit 0

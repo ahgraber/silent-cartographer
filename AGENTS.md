@@ -20,7 +20,8 @@ This section overrides ordinary "read the existing code" reflexes.
 ### Rules binding the assistant
 
 1. **No contact with the source.**
-   Never read, open, grep, or index anything under the source path; no tool (search, MCP, graph, editor) may point at it. 100% of contact routes through a subagent.
+   Never read, open, grep, or index anything under the source path; no tool (search, MCP, graph, editor) may point at it.
+   100% of contact routes through a subagent.
 2. **Fresh subagent every crossing.**
    Each consultation spawns a new, stateless, one-shot dirty-room subagent.
    No subagent carries memory across questions — nothing accumulates a picture that could cross the wall in aggregate.
@@ -48,11 +49,8 @@ The second-order quarantine overrides every permission.
 
 **MAY return** (in its own conceptual framing, about a hypothetical tool that does not exist yet):
 
-- **Purpose** — stated only as the user's unmet need or end-state; never an
-  operation the tool performs internally.
-- **Domain vocabulary** — only terms that exist independently of the source;
-  defined by what the term means to a human, never by its parts, fields, or
-  composition; never a source-coined name.
+- **Purpose** — stated only as the user's unmet need or end-state; never an operation the tool performs internally.
+- **Domain vocabulary** — only terms that exist independently of the source; defined by what the term means to a human, never by its parts, fields, or composition; never a source-coined name.
 - **First-order interaction stories** — what a human or AI agent is trying to accomplish at the surface, each story **standalone**: no sequencing, ordering, workflow, or one-goal-feeds-another.
   May say the user seeks a deliverable; never describe its structure, fields, format, ordering, or grouping.
 
@@ -60,14 +58,10 @@ The second-order quarantine overrides every permission.
 
 - The existence of any named entity, persisted object, or internal concept — verbatim, paraphrased, renamed, or generalized.
   The ban is on the concept, not the spelling.
-- Any mechanism: architecture, control flow, phases, pipelines, algorithms, data
-  structures, output schema, response shape.
-- Any command/tool decomposition: how capability splits across surfaces,
-  subcommands, flags.
+- Any mechanism: architecture, control flow, phases, pipelines, algorithms, data structures, output schema, response shape.
+- Any command/tool decomposition: how capability splits across surfaces, subcommands, flags.
 - Any number, threshold, default, or limit.
-- Any second-order content: trust, correctness, completeness, verification,
-  validation — including any user goal whose success criterion is confidence in
-  the output.
+- Any second-order content: trust, correctness, completeness, verification, validation — including any user goal whose success criterion is confidence in the output.
 - Any absence / non-goal claim ("the source does not do X").
 - Any concrete test case or scenario; any recommendation to replicate.
 

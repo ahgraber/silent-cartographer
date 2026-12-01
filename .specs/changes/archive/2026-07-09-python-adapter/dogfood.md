@@ -10,13 +10,13 @@ Repo shape: a uv workspace root (`package = false`, no `[project]` table) with t
 
 One `c10r build` (manifest auto-detected Python; env resolved from `.venv`):
 
-| bucket | count |
-| --- | --- |
+| bucket                     | count |
+| -------------------------- | ----- |
 | aligned (all rule `exact`) | 30700 |
-| text_mismatch | 5582 |
-| semantic_only | 0 |
-| duplicate_ambiguous | 69 |
-| syntax_only | 0 |
+| text_mismatch              | 5582  |
+| semantic_only              | 0     |
+| duplicate_ambiguous        | 69    |
+| syntax_only                | 0     |
 
 Alignment rate 30700 / 36351 ≈ 84.5% under the launch posture (default name-token rule only; no Python kind-scoped rules).
 A rebuild reproduces the identical accounting line, confirming whole-build supersession on a Python store.
@@ -36,8 +36,7 @@ This is the Python instance of the §11 "same-document twins need scope-grained 
 
 ## Hand ground truth
 
-**Definition locations (5/5 byte-exact via `get --detail location`):**
-`httpx2._client.Client`, `httpx2._models.Response`, `httpx2._urls.URL`, `httpcore2._sync.connection_pool.ConnectionPool` (classes; spans start at `class X`), `httpx2._models.Response.json` (method; span starts at `def json`).
+**Definition locations (5/5 byte-exact via `get --detail location`):** `httpx2._client.Client`, `httpx2._models.Response`, `httpx2._urls.URL`, `httpcore2._sync.connection_pool.ConnectionPool` (classes; spans start at `class X`), `httpx2._models.Response.json` (method; span starts at `def json`).
 Each span's bytes were compared against the source file directly.
 
 **Complete reference sets (2 small symbols vs manual read):**
@@ -51,8 +50,7 @@ Each span's bytes were compared against the source file directly.
 - `httpcore2/_exceptions.py`: 15 class declarations, 15 edges, each matching.
 - External bases resolve to persisted stdlib symbols (`builtins.Exception`, `builtins.UserWarning`, `builtins.RuntimeError`) — the Python analog of Rust external-trait edges.
 
-**Direct dependents of a widely-used symbol (`httpx2._urls.URL`):**
-`trace --relation dependents --depth 1` returned 159 dependents (152 `uses` + 7 `imports`); the occurrence-derived cross-check (distinct enclosing declarations of aligned references + distinct documents of module-scope references) gives 152 + 7 = 159.
+**Direct dependents of a widely-used symbol (`httpx2._urls.URL`):** `trace --relation dependents --depth 1` returned 159 dependents (152 `uses` + 7 `imports`); the occurrence-derived cross-check (distinct enclosing declarations of aligned references + distinct documents of module-scope references) gives 152 + 7 = 159.
 
 ## Refusal families (filed in brainstorm §11 as rule-family candidates)
 

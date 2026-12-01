@@ -7,10 +7,10 @@ Six families carry real, checkable evidence the current rule inventory does not 
 
 - **Indexing desugar** — `a[i]` desugars to the `index` method; rust-analyzer emits one occurrence per bracket token (`[` and `]`, always in pairs: ripgrep 414, self 190), neither spelling `index`.
 - **Operator desugar gaps** — logic/arithmetic/comparison/deref methods outside the current closed correspondence: `not`@`!` (157 across targets), `sub`@`-` (25), `gt`@`>` (21), `add`@`+` (10), `deref`@`*` (2), plus same-trait siblings in the tails.
-- **Range literals** — `a..b` / `a..=b` / `..` construct the `Range` / `RangeInclusive` / `RangeFrom` / `RangeTo` / `RangeFull` types; the occurrences are *type* references at the `..`/`..=` operator token (178 across targets), a closed shape↔type correspondence rather than a method desugar.
+- **Range literals** — `a..b` / `a..=b` / `..` construct the `Range` / `RangeInclusive` / `RangeFrom` / `RangeTo` / `RangeFull` types; the occurrences are _type_ references at the `..`/`..=` operator token (178 across targets), a closed shape↔type correspondence rather than a method desugar.
 - **Tuple-field indexes** — `.0` field accesses refuse with expected `0`, found `0`: the text already matches, but a tuple index is not an identifier, so the default rule's name-node gate never sees it (107 across targets).
 - **Path-keyword modules** — module occurrences at Rust's relative-path keywords: the `self` inside `use x::io::{self, …}` (the token means the module the path names), the path-start `self` of `use self::…` (the token means the containing module itself), and the `super` in `use super::…` (the token means the containing module's parent); ~55 harvested across targets, more once inline test modules are counted.
-- **Trait-side `Self`** — trait references (`Matcher`, `Default`, `From<…>`) at `Self` tokens (~45, mostly ripgrep): the self-keyword rule compares only the enclosing implementation's *type*, never its *trait*.
+- **Trait-side `Self`** — trait references (`Matcher`, `Default`, `From<…>`) at `Self` tokens (~45, mostly ripgrep): the self-keyword rule compares only the enclosing implementation's _type_, never its _trait_.
   Raw emission shape uninspected; this family enters scope through a characterize-first gate.
 
 The remaining residual is macro-expansion fallout (occurrences mapped to written source whose text is another construct entirely) and the identity-mismatch families the last dogfood verified unprovable — neither is ruled around.

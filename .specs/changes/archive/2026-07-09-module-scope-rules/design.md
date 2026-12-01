@@ -57,7 +57,7 @@ Exactly one twin inside it → attribute to that twin with locality provenance `
 The rule runs after the document-grained rules in the existing locality sequence and never bypasses the guarded join's alignment check.
 
 **Rationale:** this is the containment relation the store already trusts for enclosure, applied to twins: a `self` reference inside a property getter's body finds the getter's `function_definition` as its innermost twin-bearing scope (the getter's `self` twin is defined in its parameter list) and attributes correctly; the setter's references symmetrically.
-Twins at document top level (ripgrep's un-wrapped macro statics) find no twin-bearing *declaration* and stay refused — the document itself is not a deciding scope, because every same-document twin lives there and it discriminates nothing.
+Twins at document top level (ripgrep's un-wrapped macro statics) find no twin-bearing _declaration_ and stay refused — the document itself is not a deciding scope, because every same-document twin lives there and it discriminates nothing.
 The refusal direction of every failure mode is preserved: span drift, macro-mapped ranges, and multi-twin scopes all fall to `duplicate_ambiguous`, never to an arbitrary pick.
 
 **Alternatives considered:**

@@ -102,7 +102,8 @@ The graph's node structure is untouched; a symbol is still one node with one ide
 Mechanism choices are for `design.md`; the ones already settled by measurement are recorded here so the design starts from evidence:
 
 - **The default chunk size is 512 tokens**, bounding the whole chunk — header and content together — so the supplied number is the number the model receives.
-  Across the dogfood corpora the median passage is 79 tokens and p90 is 289, so the size only engages the tail: 559 of 13,444 passages under the shipped rule, measured after the build landed. 512 leaves headroom for the header (median 29 tokens, p90 78) and for overlap.
+  Across the dogfood corpora the median passage is 79 tokens and p90 is 289, so the size only engages the tail: 559 of 13,444 passages under the shipped rule, measured after the build landed.
+  512 leaves headroom for the header (median 29 tokens, p90 78) and for overlap.
   The published chunking evidence favours smaller chunks for precision at roughly flat recall, and favours overlap specifically for weak models — ours is a 16M static model.
 - **The default overlap is none, and the change reports an experiment against that default.**
   Overlap's published benefit is repair of severed spans, which a boundary-respecting splitter should already prevent; whether it buys anything here is therefore an empirical question, not a derivable one.

@@ -18,6 +18,7 @@ An occurrence satisfying no rule SHALL NOT be persisted as an aligned attributio
 Serves: python-module-impact
 
 <!-- modified-removes: Python occurrence outside the default rule stays refused -->
+
 <!-- reworded to "Python occurrence outside every rule stays refused" now that the Python module-name kind-scoped rule exists; the refusal contract is preserved and generalized to require failing both rules. -->
 
 #### Scenario: Aligned occurrence persisted
@@ -143,6 +144,7 @@ When more than one distinct definition shares an identical resolved descriptor, 
 Serves: twin-scope-precision
 
 <!-- modified-removes: Reference in shared territory is typed ambiguous -->
+
 <!-- superseded by declaration-scope locality: a shared-territory reference is no longer always ambiguous — it resolves to the single twin inside its deciding declaration when exactly one is enclosed ("Same-document reference inside exactly one twin's scope is attributed to it"), and stays ambiguous otherwise ("Same-document reference whose deciding scope holds several twins stays ambiguous"). See design.md § Scope-grained locality. -->
 
 #### Scenario: Definition occurrences attach to their own duplicate

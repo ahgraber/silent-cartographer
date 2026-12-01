@@ -7,8 +7,7 @@
 
 `c10r` can already tell you what depends on a symbol once you name that symbol (`trace <symbol> --relation dependents`).
 But the person most in need of that answer is the one who just made an edit and does not yet know which symbols they touched — they have a diff, not a symbol id.
-This change closes that gap with a new top-level verb, `impact`: it seeds the existing reverse-reachability dependents traversal from a git diff, so someone who just changed code can ask "what could my actual edits affect?"
-and point review and testing where the change really reaches, instead of guessing symbol by symbol.
+This change closes that gap with a new top-level verb, `impact`: it seeds the existing reverse-reachability dependents traversal from a git diff, so someone who just changed code can ask "what could my actual edits affect?" and point review and testing where the change really reaches, instead of guessing symbol by symbol.
 
 The reverse-reachability traversal and the position-to-symbol resolution already exist and are reused unchanged.
 What is net-new — and why this is its own change — is the git integration as a new external boundary (where correctness and safety come first, CLAUDE.md directive #1) and the honesty layer that keeps a diff-seeded answer calibrated when the index and the working tree have drifted apart.
@@ -90,6 +89,7 @@ This proposal fixes the diff-to-dependents spine, the git boundary's error taxon
   Which snapshot's dependents the answer claims (and how loudly it discloses that) needs a design paragraph; the working-tree/staged modes do not have this wrinkle.
 - **Rename/copy depth.**
   Following a plain rename to its post-change path is in scope; whether copy detection and content-move (a symbol relocated across files) need any handling beyond plain rename-follow, or are explicitly deferred, is open.
-- **Byte-range derivation.** `git diff` is line-oriented; deriving pre-change-side byte offsets that align with the indexed spans (e.g. via `git show <base>:<path>`) is a mechanism detail for `design.md`.
+- **Byte-range derivation.**
+  `git diff` is line-oriented; deriving pre-change-side byte offsets that align with the indexed spans (e.g. via `git show <base>:<path>`) is a mechanism detail for `design.md`.
 - **Seed-empty vs. seed-unmappable.**
   A diff that touches only non-symbol regions (comments, blank lines, generated files) yields an empty seed set; whether that is reported identically to an empty diff, or distinguished so the caller can tell "no change" from "changed nothing the graph tracks," is open.

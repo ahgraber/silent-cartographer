@@ -121,7 +121,8 @@ The protocol does not namespace tool names, and hosts prefix them with the serve
 
 ## Open Questions
 
-- **Python tooling floor for a Rust repository.** `ruff` linting and formatting are already configured in `.pre-commit-config.yaml`, so a Python subtree lints from day one.
+- **Python tooling floor for a Rust repository.**
+  `ruff` linting and formatting are already configured in `.pre-commit-config.yaml`, so a Python subtree lints from day one.
   No type checker is configured, and this change introduces the repository's first Python package.
   Whether to add one, and which, is unresolved.
 

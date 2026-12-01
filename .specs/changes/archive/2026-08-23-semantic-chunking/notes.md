@@ -46,7 +46,8 @@ Container passages (synthesized interface-tier content) were excluded from query
 Per-workspace rank-1 at 0 → 64 → 128: ripgrep 107 → 116 → 124 of 153; fd 17 → 19 → 19 of 23; httpx2 79 → 87 → 86 of 134; flask 54 → 55 → 56 of 70; Faker 412 → 457 → 470 of 569.
 
 **Verdict: the lift is material, and the default moved to 64.**
-The pre-registered rule said a null result keeps no overlap and a material lift changes the default; the result was not null — +6.8pp rank-1 at 64, consistent in direction across all five workspaces, at +2.6% vectors (far below the 1.34x projection, because packing absorbs carried units). 128 adds +2.3pp rank-1 for +6.7% total vectors: half the marginal gain at more than double the carried cost, so 64 is the knee.
+The pre-registered rule said a null result keeps no overlap and a material lift changes the default; the result was not null — +6.8pp rank-1 at 64, consistent in direction across all five workspaces, at +2.6% vectors (far below the 1.34x projection, because packing absorbs carried units).
+128 adds +2.3pp rank-1 for +6.7% total vectors: half the marginal gain at more than double the carried cost, so 64 is the knee.
 The user ratified the move; `DEFAULT_CHUNK_OVERLAP` is 64, the README and surface snapshot record it, and the 14-query regression pass above was re-run at the new default with no movement.
 
 The probe instrument and its per-run outputs are kept in `._scratch/semantic-chunking-probes/`.

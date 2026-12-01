@@ -9,12 +9,14 @@ Baselines: httpx2 from `.specs/changes/archive/2026-07-09-python-adapter/dogfood
 
 The first httpx2 rebuild deviated from the stated expectations in four ways; per the design's expected-delta discipline each was investigated before recording, and three became fixes/amendments (all user-approved, spec + design amended in place):
 
-- **D1 (defect):** the `build` output line omitted the `module_name` bucket (buckets summed to 30,777 under a printed 34,577). Fixed.
-- **D2 (defect):** the Rust module-span rule accepted 8 Python occurrences — zero-width module markers on *empty* `__init__.py` files, where a zero-width span vacuously equals the whole document. Kind-scoped rules are now language-gated in dispatch; the 8 correctly refuse.
+- **D1 (defect):** the `build` output line omitted the `module_name` bucket (buckets summed to 30,777 under a printed 34,577).
+  Fixed.
+- **D2 (defect):** the Rust module-span rule accepted 8 Python occurrences — zero-width module markers on _empty_ `__init__.py` files, where a zero-width span vacuously equals the whole document.
+  Kind-scoped rules are now language-gated in dispatch; the 8 correctly refuse.
 - **D3 (amendment):** the residual module family decomposed into relative-import spans (`._api`, 253), full dotted-path spans (`anyio.abc`, 106), prefix-token spans (`h2` carrying `h2.connection` — a range quirk, 269), and zero-width markers (111).
   The first two carry the same clean evidence as the bare terminal; the rule was amended to the trailing-component-run condition.
   Prefix tokens and markers stay refused.
-- **D4 (wrong prediction, correct behavior):** `duplicate_ambiguous` fell to 0, not the predicted ≈8 — the four "class-attribute" twin groups turned out to be *two same-named classes per file* (async/sync test variants), whose references sit cleanly in one class's scope each.
+- **D4 (wrong prediction, correct behavior):** `duplicate_ambiguous` fell to 0, not the predicted ≈8 — the four "class-attribute" twin groups turned out to be _two same-named classes per file_ (async/sync test variants), whose references sit cleanly in one class's scope each.
   Hand-verified: `ErrorOnRequestTooLargeStream.count` refs at lines 96/98 attribute to the line-93 definition's twin, refs at 146/148 to the line-143 one.
 
 One audited surprise in the final numbers: `module_name` came in 67 above the amended prediction.
@@ -23,13 +25,13 @@ Zero acceptances sit in comments or plain strings.
 
 ## Final accounting (all five targets)
 
-| target | aligned | exact | module_name | other rules | text_mismatch | dup_ambiguous | syntax_only | aligned % |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| httpx2 | 34995 | 30769 | 4226 | 0 | 1356 | 0 | 0 | 96.3% |
-| Flask | 15951 | 14362 | 1589 | 0 | 437 | 6 | 2 | 97.3% |
-| ripgrep | 49956 | 45427 | 0 | 4529 | 1093 | 72 | 111 | 97.5% |
-| fd | 7446 | 6702 | 0 | 744 | 88 | 0 | 20 | 98.6% |
-| self | 18036 | 16251 | 0 | 1785 | 335 | 0 | 4 | 98.2% |
+| target  | aligned | exact | module_name | other rules | text_mismatch | dup_ambiguous | syntax_only | aligned % |
+| ------- | ------- | ----- | ----------- | ----------- | ------------- | ------------- | ----------- | --------- |
+| httpx2  | 34995   | 30769 | 4226        | 0           | 1356          | 0             | 0           | 96.3%     |
+| Flask   | 15951   | 14362 | 1589        | 0           | 437           | 6             | 2           | 97.3%     |
+| ripgrep | 49956   | 45427 | 0           | 4529        | 1093          | 72            | 111         | 97.5%     |
+| fd      | 7446    | 6702  | 0           | 744         | 88            | 0             | 20          | 98.6%     |
+| self    | 18036   | 16251 | 0           | 1785        | 335           | 0             | 4           | 98.2%     |
 
 - **httpx2 vs baseline** (30700/5582/69): `text_mismatch` −4,226, `duplicate_ambiguous` 69 → 0, `exact` +69 (the scope-resolved twin references, all aligning under the default rule).
   `semantic_only` 0 throughout.
@@ -56,7 +58,7 @@ Alias-shaped families, per target, with the binding mechanism:
 
 1. **Import-as aliases (Flask):** `from jinja2 import Environment as BaseEnvironment` → 6 refs refused as expected `Environment` found `BaseEnvironment`; `from werkzeug.wrappers import Response as BaseResponse` → 5 refs (`Response`@`BaseResponse`).
    Binding evidence is the `import … as` statement in the same document — a per-document alias table from the syntax layer would cover it.
-2. **Assignment-bound runtime alias (httpx2):** `pytest.mark` → `MARK_GEN` (248 refs) — the alias is `mark = MarkGenerator()` inside `_pytest`, an assignment in a *third-party* module; per-document syntax evidence cannot see it.
+2. **Assignment-bound runtime alias (httpx2):** `pytest.mark` → `MARK_GEN` (248 refs) — the alias is `mark = MarkGenerator()` inside `_pytest`, an assignment in a _third-party_ module; per-document syntax evidence cannot see it.
    A different evidence source (the semantic index's own definition of `mark` as a re-binding) would be needed.
 3. **Facade re-exports (ripgrep, Rust):** `pub use` path aliases (`grep::matcher` → `grep-matcher` crate root), 32 refs — the Rust instance of family 1.
 4. **NOT alias-shaped (recorded to prevent future confusion):**
