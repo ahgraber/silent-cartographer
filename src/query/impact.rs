@@ -352,12 +352,43 @@ impl QueryEngine<'_> {
         };
         match post.locate(*hunk, pre_text) {
             Located::Unmappable => Ok(None),
-            Located::Nothing => Ok(Some(Vec::new())),
-            Located::Part { part, in_attributes } => {
-                let overlapping = self.store.symbols_overlapping_span(pre_path, part.0, part.1)?;
-                Ok(Some(insertion_seeds(overlapping, part, in_attributes)))
-            }
+            Located::Undeclared { point } => match self.stored_part_around(pre_path, point)? {
+                Some(stored) => self.insertion_seeds_in(pre_path, stored, false),
+                None => Ok(Some(Vec::new())),
+            },
+            Located::Part {
+                part,
+                in_attributes,
+                point,
+            } => match self.stored_part_around(pre_path, point)? {
+                Some(stored) if stored.1 - stored.0 < part.1 - part.0 => {
+                    self.insertion_seeds_in(pre_path, stored, false)
+                }
+                _ => self.insertion_seeds_in(pre_path, part, in_attributes),
+            },
         }
+    }
+
+    /// The seeds of an insertion whose innermost containing declaration occupies `part` before the change.
+    fn insertion_seeds_in(
+        &self,
+        pre_path: &str,
+        part: (usize, usize),
+        in_attributes: bool,
+    ) -> Result<Option<Vec<SymbolRow>>, QueryError> {
+        let overlapping = self.store.symbols_overlapping_span(pre_path, part.0, part.1)?;
+        Ok(Some(insertion_seeds(overlapping, part, in_attributes)))
+    }
+
+    /// The span of the narrowest stored declaration that strictly contains the pre-change `point`.
+    /// The indexer supplies spans the syntax tree cannot see, such as a function a macro generates.
+    fn stored_part_around(&self, pre_path: &str, point: usize) -> Result<Option<(usize, usize)>, QueryError> {
+        let rows = self.store.symbols_overlapping_span(pre_path, point, point + 1)?;
+        Ok(drop_document_module(rows)
+            .iter()
+            .map(span_of)
+            .filter(|(start, end)| *start < point && point < *end)
+            .min_by_key(|(start, end)| end - start))
     }
 
     /// The union of `dependents` reached from every seed: one combined walk over the whole seed set
@@ -433,11 +464,16 @@ struct PostChange {
 enum Located {
     /// The post-change syntax does not parse where the lines were inserted.
     Unmappable,
-    /// No declaration present before the change contains the inserted lines.
-    Nothing,
-    /// The pre-change bytes of the innermost declaration that contains the inserted lines, and
-    /// whether the lines are attributes of a Rust field or variant.
-    Part { part: (usize, usize), in_attributes: bool },
+    /// The post-change syntax holds no declaration present before the change that contains the
+    /// inserted lines, or the lines are all blank; they sit at pre-change offset `point`.
+    Undeclared { point: usize },
+    /// The pre-change bytes of the innermost declaration that contains the inserted lines, whether the
+    /// lines are attributes of a Rust field or variant, and the pre-change offset `point` they sit at.
+    Part {
+        part: (usize, usize),
+        in_attributes: bool,
+        point: usize,
+    },
 }
 
 impl PostChange {
@@ -458,28 +494,34 @@ impl PostChange {
 
     /// Resolve the post-change range `hunk`, which only inserts lines, against `pre_text`.
     fn locate(&self, hunk: LineRange, pre_text: &str) -> Located {
-        let Some(inserted) = inserted_text(self.tree.source(), &self.line_index, hunk) else {
-            return Located::Nothing;
-        };
+        let region = line_region(&self.line_index, hunk);
         let lines = ByteSpan {
-            start: inserted.lines.0,
-            end: inserted.lines.1,
+            start: region.0,
+            end: region.1,
         };
         if self.tree.has_error_within(lines) {
             return Located::Unmappable;
         }
+        let point = self.hunks.to_pre_change(region.0, false);
+        let Some(inserted) = inserted_text(self.tree.source(), region) else {
+            return Located::Undeclared { point };
+        };
         let Some(declaration) = innermost_declaration(&self.declarations, &inserted) else {
-            return Located::Nothing;
+            return Located::Undeclared { point };
         };
         let Some(part) = pre_change_part(&self.hunks, declaration.full_span, pre_text) else {
-            return Located::Nothing;
+            return Located::Undeclared { point };
         };
         let in_attributes = matches!(declaration.member, Some(MemberKind::Field | MemberKind::Variant))
             && self
                 .tree
                 .rust_member_form_start(declaration.full_span)
                 .is_some_and(|form_start| inserted.content.0 < form_start);
-        Located::Part { part, in_attributes }
+        Located::Part {
+            part,
+            in_attributes,
+            point,
+        }
     }
 }
 
@@ -540,9 +582,8 @@ struct InsertedText {
     content: (usize, usize),
 }
 
-/// The text the post-change range `hunk` inserted; `None` when every inserted line is blank.
-fn inserted_text(post_text: &str, post_index: &LineIndex, hunk: LineRange) -> Option<InsertedText> {
-    let lines = line_region(post_index, hunk);
+/// The text the post-change `lines` region inserted; `None` when every inserted line is blank.
+fn inserted_text(post_text: &str, lines: (usize, usize)) -> Option<InsertedText> {
     let text = post_text.get(lines.0..lines.1)?;
     let trimmed = text.trim();
     let start = lines.0 + (text.len() - text.trim_start().len());

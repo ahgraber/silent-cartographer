@@ -3862,6 +3862,25 @@ fn an_insertion_as_the_first_line_of_a_body_seeds_its_declaration() {
     )]);
 }
 
+// A line inserted inside a multi-line macro invocation seeds the function the invocation generates,
+// which the syntax tree cannot see and the indexer supplies a span for.
+#[test]
+fn an_insertion_inside_a_macro_invocation_seeds_the_generated_function() {
+    check_rust_insertions(&[("src/macros.rs", &[(16, "    // note\n")], &["macros::third_check"])]);
+}
+
+// A blank line inserted inside a body has no content to locate by, so its position decides: it seeds
+// the declaration that contains that position.
+#[test]
+fn a_blank_line_inserted_inside_a_body_seeds_its_declaration() {
+    check_python_insertions(&[(
+        "pkg/session.py",
+        &[(16, "\n")],
+        &["pkg::session::SessionInterface::open"],
+    )]);
+    check_rust_insertions(&[("src/model.rs", &[(70, "\n")], &["model::impl::Settings<'a>::size"])]);
+}
+
 // _(An attribute line added to a Rust field seeds what an edited attribute seeds)_ — a struct field
 // and a field of a struct-like variant.
 #[test]
@@ -4065,4 +4084,33 @@ fn an_insertion_that_does_not_parse_after_the_change_is_unmappable() {
     let spans = SpansRepo::rust();
     spans.insert_after("src/model.rs", &[(70, "        let = ;\n")]);
     assert_unmappable(&spans.impact(), "src/model.rs", "rust");
+}
+
+// An error that begins on the line right after an insertion, outside the inserted lines, does not
+// make the insertion unmappable; an incomplete statement inside the inserted lines still does. The
+// Rust insertion closes `check` early, so its own closing brace at column 0 is stray. No fixture
+// Python function is followed directly by a column-0 line, so the Python insertion closes the
+// `LIMITS` dict early.
+#[test]
+fn an_error_on_the_line_after_an_insertion_leaves_the_insertion_mappable() {
+    check_rust_insertions(&[("src/model.rs", &[(94, "    }\n")], &["model::check"])]);
+    check_python_insertions(&[(
+        "pkg/config.py",
+        &[(7, "    \"write\": 3,\n}\n")],
+        &["pkg::config::LIMITS"],
+    )]);
+
+    let assert_none_resolvable = |answer: &serde_json::Value, context: &str| {
+        let report = report(answer);
+        assert_eq!(report["seed_outcome"], "none_resolvable", "{context}: {answer}");
+        assert!(report["unmappable"].is_array(), "{context}: {answer}");
+    };
+    for file in PYTHON_INDEXES {
+        let spans = SpansRepo::python(file);
+        spans.insert_after("pkg/session.py", &[(16, "        x = (\n")]);
+        assert_none_resolvable(&spans.impact(), file);
+    }
+    let spans = SpansRepo::rust();
+    spans.insert_after("src/model.rs", &[(70, "        let x = 1\n")]);
+    assert_none_resolvable(&spans.impact(), "rust");
 }

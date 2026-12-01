@@ -245,8 +245,8 @@ impl QueryEngine<'_> {
     /// The semantic-index identity every estimation-graded answer carries.
     ///
     /// A store recording none is refused here rather than answered without provenance: the marker
-    /// asserts a ranking derived under a particular regime, and an answer that cannot name the
-    /// regime is not one this surface will produce.
+    /// labels an answer decided under a particular semantic index, and an answer that cannot name
+    /// that index is not one this surface will produce.
     fn semantic_index_view(&self) -> Result<SemanticIndexView, QueryError> {
         let identity = self
             .store

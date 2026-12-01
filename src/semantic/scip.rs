@@ -81,44 +81,54 @@ pub fn parse_scip_symbol(symbol: &str) -> ParsedSymbol {
 
 /// Read a legacy SCIP range (`[startLine, startChar, endChar]` or
 /// `[startLine, startChar, endLine, endChar]`) into a [`SourceRange`].
+/// A range with a negative coordinate is unreadable.
 pub(super) fn read_legacy_range(range: &[i32]) -> Option<SourceRange> {
     match range {
-        [sl, sc, ec] => Some(SourceRange::new(*sl as u32, *sc as u32, *sl as u32, *ec as u32)),
-        [sl, sc, el, ec] => Some(SourceRange::new(*sl as u32, *sc as u32, *el as u32, *ec as u32)),
+        [sl, sc, ec] => source_range(*sl, *sc, *sl, *ec),
+        [sl, sc, el, ec] => source_range(*sl, *sc, *el, *ec),
         _ => None,
     }
 }
 
-fn single_line(range: &scip_types::SingleLineRange) -> SourceRange {
-    let line = range.line as u32;
-    SourceRange::new(line, range.start_character as u32, line, range.end_character as u32)
+/// Build a [`SourceRange`] from SCIP's signed coordinates, or `None` when any is negative.
+fn source_range(start_line: i32, start_char: i32, end_line: i32, end_char: i32) -> Option<SourceRange> {
+    Some(SourceRange::new(
+        u32::try_from(start_line).ok()?,
+        u32::try_from(start_char).ok()?,
+        u32::try_from(end_line).ok()?,
+        u32::try_from(end_char).ok()?,
+    ))
 }
 
-fn multi_line(range: &scip_types::MultiLineRange) -> SourceRange {
-    SourceRange::new(
-        range.start_line as u32,
-        range.start_character as u32,
-        range.end_line as u32,
-        range.end_character as u32,
+fn single_line(range: &scip_types::SingleLineRange) -> Option<SourceRange> {
+    source_range(range.line, range.start_character, range.line, range.end_character)
+}
+
+fn multi_line(range: &scip_types::MultiLineRange) -> Option<SourceRange> {
+    source_range(
+        range.start_line,
+        range.start_character,
+        range.end_line,
+        range.end_character,
     )
 }
 
-/// The position a typed occurrence range names, or `None` for an absent or unrecognized variant.
+/// The position a typed occurrence range names, or `None` for an absent, unrecognized, or negative-coordinate variant.
 pub(super) fn typed_range_position(typed: &Option<scip_types::occurrence::Typed_range>) -> Option<SourceRange> {
     use scip_types::occurrence::Typed_range;
     match typed {
-        Some(Typed_range::SingleLineRange(range)) => Some(single_line(range)),
-        Some(Typed_range::MultiLineRange(range)) => Some(multi_line(range)),
+        Some(Typed_range::SingleLineRange(range)) => single_line(range),
+        Some(Typed_range::MultiLineRange(range)) => multi_line(range),
         _ => None,
     }
 }
 
-/// The position a typed enclosing range names, or `None` for an absent or unrecognized variant.
+/// The position a typed enclosing range names, or `None` for an absent, unrecognized, or negative-coordinate variant.
 fn typed_enclosing_position(typed: &Option<scip_types::occurrence::Typed_enclosing_range>) -> Option<SourceRange> {
     use scip_types::occurrence::Typed_enclosing_range;
     match typed {
-        Some(Typed_enclosing_range::SingleLineEnclosingRange(range)) => Some(single_line(range)),
-        Some(Typed_enclosing_range::MultiLineEnclosingRange(range)) => Some(multi_line(range)),
+        Some(Typed_enclosing_range::SingleLineEnclosingRange(range)) => single_line(range),
+        Some(Typed_enclosing_range::MultiLineEnclosingRange(range)) => multi_line(range),
         _ => None,
     }
 }
@@ -526,5 +536,55 @@ mod tests {
         let translated = translate_index(&one_occurrence_index(occ), &test_provenance()).unwrap();
 
         assert_eq!(translated.symbols[0].occurrences[0].range, SourceRange::new(2, 4, 2, 6));
+    }
+
+    #[test]
+    fn a_position_with_a_negative_coordinate_is_unreadable() {
+        let occurrence = |symbol: &str, range: Vec<i32>| {
+            let mut occ = scip_types::Occurrence::new();
+            occ.symbol = symbol.to_string();
+            occ.range = range;
+            occ
+        };
+        let mut doc = scip_types::Document::new();
+        doc.relative_path = "m.py".to_string();
+        doc.occurrences = vec![
+            occurrence("scip-python python p 0 f().", vec![0, 0, 1]),
+            occurrence("scip-python python p 0 g().", vec![-1, 0, 1]),
+        ];
+        let mut index = scip_types::Index::new();
+        index.documents = vec![doc];
+
+        let translated = translate_index(&index, &test_provenance()).unwrap();
+
+        assert_eq!(translated.symbols.len(), 1);
+        assert_eq!(translated.unreadable_occurrences.len(), 1);
+    }
+
+    #[test]
+    fn a_typed_position_with_a_negative_coordinate_falls_back_to_the_legacy_encoding() {
+        let mut occ = scip_types::Occurrence::new();
+        occ.symbol = "scip-python python p 0 f().".to_string();
+        occ.range = vec![0, 3, 4];
+        let mut range = scip_types::SingleLineRange::new();
+        range.line = 0;
+        range.start_character = -3;
+        range.end_character = 4;
+        occ.set_single_line_range(range);
+
+        let translated = translate_index(&one_occurrence_index(occ), &test_provenance()).unwrap();
+
+        assert_eq!(translated.symbols[0].occurrences[0].range, SourceRange::new(0, 3, 0, 4));
+    }
+
+    #[test]
+    fn an_index_whose_every_position_has_a_negative_coordinate_is_refused() {
+        let mut occ = scip_types::Occurrence::new();
+        occ.symbol = "scip-python python p 0 f().".to_string();
+        occ.range = vec![0, -3, 4, -1];
+
+        let error = translate_index(&one_occurrence_index(occ), &test_provenance()).unwrap_err();
+
+        assert!(matches!(error, SemanticError::UnreadablePositions { .. }), "{error:?}");
     }
 }

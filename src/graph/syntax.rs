@@ -411,7 +411,7 @@ impl SyntaxTree {
         let mut cursor = self.tree.walk();
         let mut stack = vec![self.tree.root_node()];
         while let Some(node) = stack.pop() {
-            if !node.has_error() || node.start_byte() > span.end || span.start > node.end_byte() {
+            if !node.has_error() || node.start_byte() >= span.end || span.start > node.end_byte() {
                 continue;
             }
             if node.is_error() || node.is_missing() {

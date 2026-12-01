@@ -555,6 +555,7 @@ pub fn declaration_spans_rust_sources() -> Vec<(String, String)> {
             "src/model.rs",
             "src/sole.rs",
             "src/sole_user.rs",
+            "src/tokens.rs",
             "src/usage.rs",
         ],
     )

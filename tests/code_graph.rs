@@ -3835,6 +3835,25 @@ fn a_variants_payload_keeps_its_enums_edge() {
     assert_edge(&store, EdgeKind::Uses, &declaration_spans_id("model::Choice"), &flag);
 }
 
+// _(A field of a struct-like variant keeps its enum's edge)_
+#[test]
+fn a_field_of_a_struct_like_variant_keeps_its_enums_edge() {
+    let store = declaration_spans_rust_store();
+    let span = declaration_spans_row(&store, "tokens::Span").canonical_id;
+    assert_edge(
+        &store,
+        EdgeKind::Uses,
+        &declaration_spans_id("tokens::Token::Pair::left"),
+        &span,
+    );
+    assert_edge(&store, EdgeKind::Uses, &declaration_spans_id("tokens::Token"), &span);
+    let sources = store.edge_sources(EdgeKind::Uses, &span).unwrap();
+    assert!(
+        !sources.contains(&declaration_spans_id("tokens::Token::Pair")),
+        "the variant has no edge to {span:?}: {sources:?}"
+    );
+}
+
 // _(A class variable's value keeps its class's edge)_
 #[test]
 fn a_class_variables_value_keeps_its_class_edge() {
