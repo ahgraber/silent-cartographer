@@ -2,13 +2,14 @@
 
 The repository ships two artifacts, versioned and released independently.
 
-| Artifact                      | Version in           | Tags          |
-| ----------------------------- | -------------------- | ------------- |
-| the `c10r` binary             | `Cargo.toml`         | `v*`          |
-| the `c10r-mcp` Python package | `mcp/pyproject.toml` | `c10r-mcp-v*` |
+| Artifact                                     | Version in           | Tags          |
+| -------------------------------------------- | -------------------- | ------------- |
+| the `silent-cartographer` binaries (`c10r`)  | `Cargo.toml`         | `v*`          |
+| the `silent-cartographer-mcp` Python package | `mcp/pyproject.toml` | `c10r-mcp-v*` |
 
 You cut the release locally in two steps: `just changelog` writes the new changelog section, you edit it, and `just release` bumps the version, commits, tags, and pushes.
-GitHub Actions reacts to the tag: it runs the test suite against the tagged commit, then creates the GitHub release and attaches the built artifacts.
+GitHub Actions reacts to the tag: it runs the test suite against the tagged commit, uploads the package to PyPI, then creates the GitHub release and attaches the built artifacts.
+A `c10r` tag also publishes the documentation site.
 A failed test job leaves the tag with no release; fix the problem and re-run the workflow.
 
 The release commit names its paths, so unrelated work in progress elsewhere in the tree neither blocks the release nor rides along in it.
@@ -72,14 +73,29 @@ Push is the last step, so a failure there leaves a local tag to delete before re
 
 ## Package registries
 
-Publishing is off.
-Nothing in the release path runs `cargo publish` or uploads a wheel.
+Both artifacts publish to PyPI from their release workflows: the binary as `silent-cartographer`, and the MCP server as `silent-cartographer-mcp`.
+PyPI refuses the name `c10r` as too similar to an existing project.
+Each package installs two commands under two names, so `uvx` works with the package name and the short names stay available:
 
-crates.io needs a token and a publish step.
-It also needs an offline path in [`build.rs`](../build.rs), because that script downloads the embedding model on every build and docs.rs builds without network access.
-PyPI needs a trusted publisher and one wheel per platform, built in CI; the Linux wheel has to be built inside a manylinux container.
-Both are planned for the same time.
-Until then, users install with `cargo install --git` or `uv tool install git+…`, which build from a tag.
+| PyPI project              | Commands                                             |
+| ------------------------- | ---------------------------------------------------- |
+| `silent-cartographer`     | `c10r`, and `silent-cartographer`, which runs `c10r` |
+| `silent-cartographer-mcp` | `c10r-mcp` and `silent-cartographer-mcp`             |
+
+`silent-cartographer` ships one wheel per release target, holding both binaries; the Linux wheel is built inside the `manylinux_2_28` container, so it installs on glibc 2.28 and newer.
+There is no sdist, because building from source downloads the embedding model.
+Each workflow uploads to PyPI before the GitHub release is published, so a failed upload leaves no release that points at a missing package.
+
+The upload uses PyPI trusted publishing, so the repository holds no PyPI token.
+Each project needs a trusted publisher on pypi.org with these values:
+
+| PyPI project              | Workflow       | Environment |
+| ------------------------- | -------------- | ----------- |
+| `silent-cartographer`     | `cd-c10r.yaml` | `pypi`      |
+| `silent-cartographer-mcp` | `cd-mcp.yaml`  | `pypi`      |
+
+crates.io is not used.
+The embedded model is 32 MB, crates.io refuses a package over 10 MB, and each workaround downloads the model at build time or at first run.
 
 ## Continuous integration
 

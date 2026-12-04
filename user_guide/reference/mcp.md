@@ -3,7 +3,7 @@ title: MCP reference
 ---
 
 `c10r` is a CLI (command-line interface) tool.
-The `c10r-mcp` package makes the `c10r` CLI available to local AI agents through MCP (Model Context Protocol), over stdio.
+The `silent-cartographer-mcp` package provides the `c10r-mcp` command, which makes the `c10r` CLI available to local AI agents through MCP (Model Context Protocol), over stdio.
 See [agent setup](../tutorials/first-agent.md) for installation.
 
 ## Settings

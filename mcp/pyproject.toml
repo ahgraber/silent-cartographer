@@ -1,5 +1,5 @@
 [project]
-name = "c10r-mcp"
+name = "silent-cartographer-mcp"
 version = "0.1.0"
 description = "An MCP server exposing the c10r code-graph CLI as tools."
 readme = "README.md"
@@ -11,6 +11,7 @@ dependencies = [
 
 [project.scripts]
 c10r-mcp = "c10r_mcp.__main__:main"
+silent-cartographer-mcp = "c10r_mcp.__main__:main"
 
 [dependency-groups]
 dev = [

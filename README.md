@@ -78,7 +78,7 @@ See [Troubleshooting](https://ahgraber.github.io/silent-cartographer/user-guide/
 
 ## MCP server
 
-The separate `c10r-mcp` package lets AI agents call c10r as tools.
+The separate `silent-cartographer-mcp` package, whose command is `c10r-mcp`, lets AI agents call c10r as tools.
 [Connect an AI agent](https://ahgraber.github.io/silent-cartographer/user-guide/tutorials/first-agent.html) using Claude Code, pi, or another MCP app.
 
 The server runs every `c10r` command without `VIRTUAL_ENV`.

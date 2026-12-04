@@ -1,9 +1,10 @@
-# Builds the c10r binary into a wheel, so `uv tool install git+<repo>@<tag>` works.
+# Builds the `c10r` and `silent-cartographer` commands into one wheel, published to PyPI as
+# `silent-cartographer`; `uv tool install git+<repo>@<tag>` builds the same wheel.
 # The version comes from Cargo.toml, so a release does not edit this file.
 # Setting `project.name` here stops maturin from reading the other metadata out of
 # Cargo.toml, so those fields are repeated below.
 [project]
-name = "c10r"
+name = "silent-cartographer"
 dynamic = ["version"]
 description = "A persistent codebase knowledge graph answering precise, type-aware navigation."
 readme = "README.md"

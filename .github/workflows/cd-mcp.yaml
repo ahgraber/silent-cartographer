@@ -1,6 +1,7 @@
 ---
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
-# Publishes the `c10r-mcp` Python package for a tag cut locally with `just release mcp`.
+# Publishes the `silent-cartographer-mcp` package (the `c10r-mcp` server) for a tag
+# cut locally with `just release mcp`.
 # The tag is the only input: tests run against it, and nothing is published unless
 # they pass. See docs/releasing.md.
 name: "CD (MCP server)"
@@ -18,17 +19,14 @@ jobs:
     name: Test
     uses: $/.github/workflows/ci-python.yaml
 
-  release:
-    name: Build and release
+  build:
+    name: Build
     needs: test
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # create the release and upload the distributions
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the previous tag in this series has to be reachable
           persist-credentials: false
 
       # Caching stays off: a cache a pull request run can write must not reach a
@@ -40,6 +38,51 @@ jobs:
 
       - name: Build the sdist and wheel
         run: uv build --directory mcp
+
+      - name: Keep the distributions for the later jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: mcp/dist/*
+          if-no-files-found: error
+
+  # PyPI never accepts the same version twice, so the upload comes before the GitHub
+  # release: a failed upload leaves no release that points at a missing package.
+  pypi:
+    name: Upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing
+    steps:
+      - name: Collect the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Upload
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  release:
+    name: Release
+    needs: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload the distributions
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the previous tag in this series has to be reachable
+          persist-credentials: false
+
+      - name: Collect the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: mcp/dist
 
       # The changelog section written for this version is the release body. Falling
       # back to generated notes keeps a release from being blocked on formatting.
@@ -86,6 +129,6 @@ jobs:
           # Drafted first, then published, so a failed upload never leaves a visible
           # release with missing distributions.
           gh release create "${TAG}" --repo="${GITHUB_REPOSITORY}" --draft \
-              --title="c10r-mcp ${version}" "${notes_args[@]}" mcp/dist/*
+              --title="silent-cartographer-mcp ${version}" "${notes_args[@]}" mcp/dist/*
 
           gh release edit "${TAG}" --repo="${GITHUB_REPOSITORY}" --draft=false

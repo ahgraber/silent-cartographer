@@ -65,6 +65,6 @@ Continue with [Getting started](../tutorials/first-project.md) or [Connect an AI
 
 For an archive install, replace or remove the executable.
 For uv or Cargo, repeat the install command with the new tag to upgrade.
-Remove with `uv tool uninstall c10r` or `cargo uninstall c10r`, matching your install route.
+Remove with `uv tool uninstall silent-cartographer` or `cargo uninstall silent-cartographer`, matching your install route.
 
 For setup or upgrade errors, see [Troubleshooting](troubleshooting.md).
