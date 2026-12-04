@@ -179,3 +179,9 @@ chrome-profile
 # models/potion-code-16M-v2.manifest.json; never committed.
 # -------------------------------------------------------
 models/potion-code-16M-v2/
+
+# -------------------------------------------------------
+# Great Docs build output (ephemeral, do not commit)
+# -------------------------------------------------------
+great-docs/
+_great_docs_build/

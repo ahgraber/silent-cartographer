@@ -9,6 +9,12 @@ description = "A persistent codebase knowledge graph answering precise, type-awa
 readme = "README.md"
 license = "Apache-2.0"
 
+[dependency-groups]
+# Builds the documentation site: `uv run --only-group docs great-docs build`.
+# `--only-group` skips building the c10r wheel, which the site does not need.
+# quarto-cli bundles Quarto and the pandoc it needs.
+docs = ["great-docs", "quarto-cli"]
+
 [build-system]
 requires = ["maturin>=1.15,<2"]
 build-backend = "maturin"

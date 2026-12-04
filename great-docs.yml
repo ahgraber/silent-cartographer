@@ -1,0 +1,46 @@
+# Great Docs configuration: https://posit-dev.github.io/great-docs/user-guide/configuration.html
+# Options left out keep their defaults.
+#
+# README.md is the home page. Authored guides and command reference stay separate.
+
+display_name: silent-cartographer
+
+# No API reference and no PyPI link: there is no Python API to document or install.
+reference: []
+pypi: false
+
+# A generated SKILL.md would describe a Python package that does not exist.
+skill:
+  enabled: false
+
+site_url: https://ahgraber.github.io/silent-cartographer/
+
+rust_cli:
+  enabled: false
+mcp:
+  enabled: false
+
+user_guide:
+  - section: Tutorials
+    contents:
+      - tutorials/first-project.md
+      - tutorials/first-agent.md
+  - section: How-to guides
+    contents:
+      - how-to/install.md
+      - how-to/keep-current.md
+      - how-to/investigate-change.md
+      - how-to/find-related-code.md
+      - how-to/troubleshooting.md
+  - section: MCP reference
+    contents:
+      - reference/mcp.md
+  - section: Explanation
+    contents:
+      - explanation/index-and-indexers.md
+      - explanation/read-answers.md
+
+sections:
+  - title: Command reference
+    dir: docs/commands
+    index: true

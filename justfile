@@ -198,3 +198,10 @@ check-python:
 [group('check')]
 check-hooks:
     prek run --all-files
+
+# --- docs --------------------------------------------------------------------
+
+# Build the documentation site into great-docs/_site/, as the docs workflow does.
+[group('docs')]
+docs:
+    uv run --locked --only-group docs great-docs build
