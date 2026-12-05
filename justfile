@@ -1,15 +1,17 @@
 # Release runbook. Every recipe runs from the repository root; `just` lists them by group.
 #
-# Releasing takes two steps, the same for both artifacts:
+# Changelog entries are written by hand under `## [Unreleased]` as changes land.
 #
-#   just changelog <package> <bump>   writes the new section; you edit it
-#   just release   <package> <bump>   bumps, commits, tags, pushes
+#   just changelog <package>          lists the package's commits since its last tag
+#   just docs examples                refreshes the user guide's example output (c10r only)
+#   just release   <package> <bump>   turns [Unreleased] into the version's section,
+#                                     bumps, commits, tags, pushes
 #
-# The gap between them is the point at which the generated entries get rewritten by hand.
-# `release` refuses if the changelog has no section for the version it is about to cut.
+# `release` refuses if [Unreleased] has no entries, and for c10r, if the example output
+# is older than the committed sources.
 #
 # Commits name their paths explicitly, so unrelated work in progress elsewhere in the tree
-# neither blocks a release nor rides along in one. See docs/releasing.md.
+# neither blocks a release nor rides along in one. See RELEASING.md.
 #
 # `package` is `c10r` or `mcp`. `bump` is `patch`, `minor`, `major`, or an explicit
 # version such as `1.2.0`.
@@ -49,34 +51,26 @@ next-version package bump:
             ;;
     esac
 
-# Write the next version's changelog section, for editing before the release.
+# List the package's commits since its last release tag, to check [Unreleased] against.
 [group('release')]
-changelog package bump:
+changelog package:
     #!/usr/bin/env bash
     set -euo pipefail
-    version="$({{ just_executable() }} next-version {{ package }} {{ bump }})"
     case "{{ package }}" in
-        c10r)
-            changelog=CHANGELOG.md
-            git-cliff --tag "v${version}" --unreleased --prepend "${changelog}"
-            ;;
-        mcp)
-            changelog=mcp/CHANGELOG.md
-            git-cliff --config mcp/.cliff.toml --tag "c10r-mcp-v${version}" \
-                --unreleased --prepend "${changelog}"
-            ;;
+        # The crate's changelog leaves out commits that touch only the package, the eval harness, or the specs.
+        c10r) pattern='v*'; paths=(. ':(exclude)mcp' ':(exclude)evals' ':(exclude).specs') ;;
+        mcp) pattern='c10r-mcp-v*'; paths=(mcp) ;;
         *)
             echo "unknown package: {{ package }} (expected c10r or mcp)" >&2
             exit 2
             ;;
     esac
-    # Normalize now, so the file being edited is already what the commit hooks accept.
-    if command -v prek >/dev/null; then
-        prek run --files "${changelog}" >/dev/null 2>&1 || true
+    if last="$(git describe --tags --abbrev=0 --match "${pattern}" 2>/dev/null)"; then
+        range="${last}..HEAD"
+    else
+        range=HEAD
     fi
-    echo
-    echo "wrote the ${version} section to ${changelog}."
-    echo "edit it, then: just release {{ package }} {{ bump }}"
+    git log --format='%h %s' "${range}" -- "${paths[@]}"
 
 # Pass --dry-run to report what would happen without changing anything.
 # Cut a release: bump the version, commit, tag, push. Run `just changelog` first.
@@ -120,12 +114,12 @@ release package bump *flags:
     if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
         echo "tag ${tag} already exists" >&2; exit 1
     fi
-    # The release body comes from this section, so a missing one means the edit step
-    # was skipped and the published notes would fall back to generated ones.
-    escaped="${version//./\\.}"
-    if ! grep -qE "^## .*[^0-9.]${escaped}([^0-9.]|\$)" "${changelog}"; then
-        echo "${changelog} has no section for ${version}" >&2
-        echo "run: just changelog {{ package }} {{ bump }}" >&2
+    # The release body comes from the section [Unreleased] becomes, so an empty one would
+    # publish generated notes instead.
+    if ! awk '/^## \[Unreleased\]$/ { inside = 1; next } /^## / { inside = 0 } inside && /^- / { found = 1 } END { exit !found }' \
+        "${changelog}"; then
+        echo "${changelog} has no entries under [Unreleased]" >&2
+        echo "list the commits to cover with: just changelog {{ package }}" >&2
         exit 1
     fi
     if [[ -n "$(git status --porcelain -- "${sources[@]}")" ]]; then
@@ -138,9 +132,18 @@ release package bump *flags:
 
     if [[ "${dry_run}" == true ]]; then
         echo "{{ package }} ${previous} → ${version}, tagged ${tag} at $(git rev-parse --short HEAD)"
-        echo "release body: the ${version} section of ${changelog}"
+        echo "release body: the [Unreleased] entries of ${changelog}, as the ${version} section"
         exit 0
     fi
+
+    # Kept so a failed commit can restore the entries, including edits not yet committed.
+    backup="$(mktemp)"
+    cp "${changelog}" "${backup}"
+    # [Unreleased] becomes the version's section, under a new empty [Unreleased].
+    awk -v heading="## [${version}] - $(date +%Y-%m-%d)" '
+        /^## \[Unreleased\]$/ && !done { print; print ""; print heading; done = 1; next }
+        { print }
+    ' "${backup}" >"${changelog}"
 
     # Settle the formatters before anything is bumped. A hook that rewrites a file
     # during the commit aborts it, and the bump would already have been applied —
@@ -169,10 +172,10 @@ release package bump *flags:
     # `-m` has to precede `--`; everything after it is read as a pathspec.
     if ! git commit -m "bump({{ package }}): ${previous} → ${version}" \
         -- "${manifests[@]}" "${changelog}"; then
-        # Undo the bump so a retry resolves the same version again. The changelog
-        # keeps its section, so the editing work survives.
+        # Undo the bump and the promotion so a retry starts from the same state.
         git checkout HEAD -- "${manifests[@]}"
-        echo "commit failed; rolled the version back to ${previous}" >&2
+        cp "${backup}" "${changelog}"
+        echo "commit failed; rolled the version back to ${previous} and restored ${changelog}" >&2
         exit 1
     fi
     git tag -a "${tag}" -m "{{ package }} ${version}"

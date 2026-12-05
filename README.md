@@ -95,6 +95,10 @@ A workspace with none of these needs one `c10r build --environment <PATH>` from 
 
 See [MCP startup failures](https://ahgraber.github.io/silent-cartographer/user-guide/how-to/troubleshooting.html#mcp-startup-failures).
 
+## Releasing
+
+Maintainers: see [RELEASING.md](https://github.com/ahgraber/silent-cartographer/blob/main/RELEASING.md) for how to cut and publish a release.
+
 ## Embedded model credit
 
 Semantic search uses [`potion-code-16M-v2`](https://huggingface.co/minishlab/potion-code-16M-v2), a static code-embedding model by [The Minish Lab](https://minish.ai/), redistributed under the MIT License (see `models/potion-code-16M-v2.LICENSE`).

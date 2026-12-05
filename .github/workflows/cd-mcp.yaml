@@ -3,7 +3,7 @@
 # Publishes the `silent-cartographer-mcp` package (the `c10r-mcp` server) for a tag
 # cut locally with `just release mcp`.
 # The tag is the only input: tests run against it, and nothing is published unless
-# they pass. See docs/releasing.md.
+# they pass. See RELEASING.md.
 name: "CD (MCP server)"
 
 on: # yamllint disable-line rule:truthy
