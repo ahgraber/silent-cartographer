@@ -2,19 +2,14 @@ name: docs
 
 # Builds the documentation site with great-docs and publishes it to GitHub Pages.
 # Pages must be set to publish from GitHub Actions in the repository settings.
-# It publishes on c10r release tags, not on pushes to main, so the site describes
-# the release that users install rather than unreleased work.
+# `cd-c10r.yaml` calls it after the GitHub release is created, so the site describes
+# the release that users install rather than unreleased work. It can also be run by hand.
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -38,6 +33,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    # One deployment at a time; a queued one waits rather than cancelling a running one.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write
