@@ -2,7 +2,7 @@
 title: Connect an AI agent
 ---
 
-Objective: connect your AI app to c10r, so your agent can query the project you indexed in [Getting started](first-project.md).
+Objective: connect your AI app to c10r, so your agent can query the project you indexed in [Getting started](first-project.qmd).
 You need [Git](https://git-scm.com/), [rustup](https://rustup.rs), [uv](https://docs.astral.sh/uv/getting-started/installation/), and an MCP app such as Claude Code or pi.
 MCP (Model Context Protocol) lets the app call c10r as named tools.
 The question below uses Flask (Python); run the steps in your own indexed project.

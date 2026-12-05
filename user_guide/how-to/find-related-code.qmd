@@ -1,13 +1,21 @@
 ---
 title: Find related code
+# A fresh kernel per render, so each `just docs examples` run uses its own environment.
+execute:
+  daemon: false
 ---
+
+```{python}
+#| include: false
+from docs_examples import example
+```
 
 When you or your agent cannot see the whole codebase, it is easy to write a helper that already exists, or to fix a bug in one copy of some code and miss the others.
 Over time this adds duplicate code, and the copies drift apart.
 c10r can find existing code before you write new code, and can find every copy before you change one.
 
 This page uses Flask as the example; run the same commands in your own project.
-You need [an indexed project](../tutorials/first-project.md).
+You need [an indexed project](../tutorials/first-project.qmd).
 
 Pick the command that matches what you know:
 
@@ -27,19 +35,15 @@ c10r search 'DESCRIPTION'
 
 For example, before adding a way to load settings from a file to a Flask app, check whether Flask already has one:
 
-```sh
-c10r search 'load configuration from a file'
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "search 'load configuration from a file' --limit 5")
 ```
 
-```text
-...
-25 results
-  flask::flask::flask::config::Config::from_file  from_file  [method] at src/flask/config.py:256:9
-...
-```
-
+`--limit 5` shows the first 5 results; without it, `search` shows 25.
 `Config.from_file` already does this, so you can use it instead of writing your own.
-Results are ranked guesses, so read the top few with `c10r get SYMBOL --detail body` before you decide.
+Results are ranked guesses, so read the top few with `c10r get SYMBOL --detail body`.
 
 ## Find code like a function you have
 
@@ -47,19 +51,17 @@ Results are ranked guesses, so read the top few with `c10r get SYMBOL --detail b
 c10r similar SYMBOL
 ```
 
-Use this before you add a helper, to see if a similar one exists, or when reviewing a new function, to see if it repeats existing code.
+Use this after drafting new functionality to see if similar code already existed that you should use instead, or during code review to see if the codebase has repetitive sprawl.
 For example:
 
-```sh
-c10r similar flask.helpers.url_for
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "similar flask.helpers.url_for --limit 5")
 ```
 
-```text
-...
-25 results
-  flask::flask::flask::app::Flask::url_for  url_for  [method] at src/flask/app.py:1003:9  [used_by_subject]
-...
-```
+Each result shows the first 10 lines of the symbol's signature.
+A `content truncated` line means the signature is longer; add `--max-lines 0` to show all of it.
 
 A label after a result tells you how it relates to your function:
 
@@ -89,17 +91,15 @@ c10r clones SYMBOL
 
 For example, before changing `Flask.send_static_file`:
 
-```sh
-c10r clones flask.app.Flask.send_static_file
-```
-
-```text
-...
-1 result
-  flask::flask::flask::blueprints::Blueprint::send_static_file  send_static_file  [method] at src/flask/blueprints.py:82:9  [exact clone: identical token sequence]  [whole symbol]
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "clones flask.app.Flask.send_static_file")
 ```
 
 `Blueprint.send_static_file` is an exact copy, so a fix to one belongs in the other.
+The `grade` line says that c10r compares the code's tokens (its names, keywords, and punctuation) and does not run the code, so two copies can still behave differently.
+The `guaranteed fragment length` line says that c10r always finds a shared run of 32 or more tokens.
 
 `clones` reports two kinds of copy:
 
@@ -109,5 +109,5 @@ c10r clones flask.app.Flask.send_static_file
   You can often replace the copies with one function that takes the difference as a parameter.
 
 To list all copies in the project, largest first, run `c10r clones` with no symbol.
-In Flask, it finds six `Blueprint` methods, such as `before_app_request` and `after_app_request`, that are variant clones of one another.
+In Flask, it finds several `Blueprint` methods, such as `before_app_request` and `after_app_request`, that are variant clones of one another.
 See [clones](../../docs/commands/clones.md) for how copies are compared.

@@ -23,14 +23,14 @@ mcp:
 user_guide:
   - section: Tutorials
     contents:
-      - tutorials/first-project.md
+      - tutorials/first-project.qmd
       - tutorials/first-agent.md
   - section: How-to guides
     contents:
       - how-to/install.md
       - how-to/keep-current.md
-      - how-to/investigate-change.md
-      - how-to/find-related-code.md
+      - how-to/investigate-change.qmd
+      - how-to/find-related-code.qmd
       - how-to/troubleshooting.md
   - section: MCP reference
     contents:
@@ -38,7 +38,7 @@ user_guide:
   - section: Explanation
     contents:
       - explanation/index-and-indexers.md
-      - explanation/read-answers.md
+      - explanation/read-answers.qmd
 
 sections:
   - title: Command reference

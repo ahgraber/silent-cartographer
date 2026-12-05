@@ -16,7 +16,7 @@
 
 # List the available recipes.
 default:
-    @just --list
+    @just --list --list-submodules
 
 # --- release -----------------------------------------------------------------
 
@@ -131,6 +131,10 @@ release package bump *flags:
     if [[ -n "$(git status --porcelain -- "${sources[@]}")" ]]; then
         echo "warning: uncommitted changes under ${sources[*]} will not be in ${tag}" >&2
     fi
+    # A c10r tag publishes the docs site, which shows the example output saved by `just docs examples`.
+    if [[ "{{ package }}" == c10r ]] && ! {{ just_executable() }} docs examples-current; then
+        exit 1
+    fi
 
     if [[ "${dry_run}" == true ]]; then
         echo "{{ package }} ${previous} → ${version}, tagged ${tag} at $(git rev-parse --short HEAD)"
@@ -201,7 +205,5 @@ check-hooks:
 
 # --- docs --------------------------------------------------------------------
 
-# Build the documentation site into great-docs/_site/, as the docs workflow does.
-[group('docs')]
-docs:
-    uv run --locked --only-group docs great-docs build
+# Documentation site (see docs.just): `just docs build`, `just docs examples`.
+mod docs 'docs.just'

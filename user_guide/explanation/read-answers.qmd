@@ -1,6 +1,14 @@
 ---
 title: Understanding results
+# A fresh kernel per render, so each `just docs examples` run uses its own environment.
+execute:
+  daemon: false
 ---
+
+```{python}
+#| include: false
+from docs_examples import example
+```
 
 A c10r answer is only useful when it accurately answers your query.
 This means it must be correct, and it must represent the current state of your codebase.
@@ -57,16 +65,19 @@ So before you delete or rename a symbol, check for unconfirmed uses, even when t
 3. If neither step finds a use, the symbol is likely unused.
    Run your tests after you remove it.
 
-For example, in Flask, `c10r trace flask.app.Flask.test_client --relation references` confirms 34 calls of `Flask.test_client`, and its `unresolved` list shows 19 more calls, such as `app.test_client()`:
+For example, in Flask, list the references to `Flask.test_client`.
+`--limit 5` shows the first 5 rows of each list:
 
-```text
-...
-unresolved: 5 of 19 calls named test_client have no resolved target (each may or may not call this symbol)
-  app.test_client  at examples/javascript/tests/conftest.py:15:16 in flask::flask::examples::javascript::tests::conftest::client
-  app.test_client  at examples/tutorial/tests/conftest.py:38:16 in flask::flask::examples::tutorial::tests::conftest::client
-  app.test_client  at tests/conftest.py:68:16 in flask::flask::tests::conftest::client
-  ...
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "trace flask.app.Flask.test_client --relation references --limit 5")
 ```
+
+The first list shows confirmed calls of `Flask.test_client`, and the `page` line gives their total.
+The `unresolved` list shows more calls, such as `app.test_client()`, that c10r could not link to a definition.
+To see every row, run the command again with `--limit 0`.
+To see the next 5 rows instead, run it again with the `--cursor` value from the last line.
 
 pytest passes `app` into each test when the tests run, so c10r cannot tell that `app` is a `Flask`.
 These are real uses, and deleting `test_client` would break every one of those tests.

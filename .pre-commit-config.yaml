@@ -16,7 +16,9 @@ default_stages:
 exclude: |
   (?x)^(
     ^.*(copier-answers\.ya?ml)$ |
-    ^.*\.rej$
+    ^.*\.rej$ |
+    # the docs site's saved example output, written by `just docs examples`
+    ^_freeze/.*$
   )$
 
 repos:
@@ -146,6 +148,7 @@ repos:
             # these file types may have nonstandard indents
             ^(LICENSE)$ |
             ^.*(\.md)$ |
+            ^.*(\.qmd)$ |
             ^.*(\.rst)$
           )$
         stages: [pre-commit]

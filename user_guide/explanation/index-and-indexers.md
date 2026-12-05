@@ -27,7 +27,7 @@ The indexer is the reason c10r can tell two functions with the same name apart, 
 
 The indexer analyzes your code without running it.
 A use that is only decided while the program runs, such as a function looked up by a string, is not in the graph.
-See [Understanding results](read-answers.md#does-an-answer-list-every-use).
+See [Understanding results](read-answers.qmd#does-an-answer-list-every-use).
 
 ## Search by meaning
 

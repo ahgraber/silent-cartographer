@@ -1,0 +1,96 @@
+---
+title: Check what a change affects
+# A fresh kernel per render, so each `just docs examples` run uses its own environment.
+execute:
+  daemon: false
+---
+
+```{python}
+#| include: false
+from docs_examples import example
+```
+
+Before changing a function, check its users and tests to find what could break.
+Prerequisite: [an indexed project](../tutorials/first-project.qmd); Git is needed for diff checks.
+Examples use ripgrep (Rust); run the commands in your own project.
+
+## Check a function's dependents
+
+When you change what a function accepts, returns, or does, the code that uses it can break.
+That code is the function's dependents.
+Some dependents call the function directly; others call code that calls it, so a change can spread further than the callers you can see.
+Check the dependents before you change a function, so you know which code to update and to test.
+
+Use `c10r trace SYMBOL --relation dependents`.
+For example, in ripgrep:
+
+```{python}
+#| echo: false
+#| output: asis
+example("ripgrep", "trace 'ripgrep::ripgrep+bin.rg::search::search_path' --relation dependents")
+```
+
+Each dependent shows its distance from your function.
+Distance 1 calls or imports your function directly, so check each one against your change.
+Distance 2 uses a distance-1 dependent, and so on.
+The `beyond bound` group counts the farther dependents, which shows how far a change can spread.
+Here, `SearchWorker::search_path` calls `search_path` directly, and the `beyond bound` counts show the functions that depend on it through other code.
+The `dependents` line describes the answer:
+
+- `depth_bound=1` is the distance up to which dependents are listed one by one.
+- `horizon=20` is the farthest distance that c10r counts.
+- `reach=extends beyond bound` says that farther dependents exist.
+  If the dependents stop within the bound, `reach` says so; if they continue past the horizon, `reach` says that the count was cut off.
+
+To list the farther dependents, add `--depth N`, for example `--depth 2`.
+The list holds only the uses c10r confirmed; see [Understanding results](../explanation/read-answers.qmd#does-an-answer-list-every-use) for uses it cannot confirm.
+
+## Find the tests for a function
+
+After you change a function, run the tests that exercise it, to find out quickly whether you broke it.
+If no test calls the function, add a test before you change it, so you can tell whether the change keeps its behavior.
+
+Use `c10r trace SYMBOL --relation tests` to list the places in test code that call or refer to the function.
+For example, in ripgrep:
+
+```{python}
+#| echo: false
+#| output: asis
+example("ripgrep", "trace 'ripgrep::grep-searcher::searcher::impl::BinaryDetection::quit' --relation tests")
+```
+
+Each result gives the place in a test that refers to the function, and names that test after `in`.
+Here, tests such as `binary_detection` use `BinaryDetection::quit`.
+Run them after you change `quit`.
+The `note` line says that c10r decides what is test code from file names and code markers, as the next paragraph describes.
+
+c10r recognizes test code by its location and name: files and directories such as `tests/` and `test_*.py` in Python, and `#[test]` functions and `#[cfg(test)]` modules in Rust.
+The list holds direct references only.
+A test that reaches your function through other code appears in the function's dependents, at distance 2 or more.
+
+## Check a Git change
+
+For your uncommitted change, run:
+
+```sh
+c10r impact
+```
+
+To compare against a revision, use `c10r impact REVISION`.
+For example, in ripgrep:
+
+```{python}
+#| echo: false
+#| output: asis
+example("ripgrep", "impact HEAD~5 --limit 5")
+```
+
+The answer has three parts:
+
+- The seeds are the symbols that the change touched: here, the symbols changed in the last five commits.
+- The dependents are the code that uses the seeds, in the same form as `trace --relation dependents`.
+  `--limit 5` lists the first 5 dependents at distance 1, and the `page` line gives their total; the `beyond bound` group counts the farther ones.
+- The `approximate` block appears when the index was built from a different version of the code than the start of the change.
+  It lists the commands that build a second index at that version, so the answer can be exact.
+
+If the answer says `approximate`, run the commands in its recovery recipe; [impact](../../docs/commands/impact.md#the-answer) explains each step.

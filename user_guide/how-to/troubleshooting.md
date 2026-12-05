@@ -11,7 +11,7 @@ Examples use Flask (Python); run the commands in your own project.
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | Command not found                    | Check that the c10r executable is on your `PATH`.                                                                   |
 | Indexer/setup failure (exit 5)       | Run `c10r doctor` and check your language's row; follow its install hint.                                           |
-| `no index found at`                  | Run from your project directory, check `--db`, or [build an index](../tutorials/first-project.md#build-an-index).   |
+| `no index found at`                  | Run from your project directory, check `--db`, or [build an index](../tutorials/first-project.qmd#build-an-index).  |
 | Incompatible index (exit 4)          | Your c10r version cannot read this index. [Build it again](keep-current.md#rebuild-by-hand); the build replaces it. |
 | `stale (content changed)`            | Run the answer's `refresh` command.                                                                                 |
 | `is not a c10r index store` (exit 6) | Check `--db`; do not overwrite an unrelated file.                                                                   |

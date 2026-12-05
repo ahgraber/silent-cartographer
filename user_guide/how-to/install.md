@@ -59,7 +59,7 @@ npm install -g @sourcegraph/scip-python
 For the optional ty-scip indexer, see [indexer selection and limits](../../docs/commands/build.md#python-indexer).
 :::
 
-Continue with [Getting started](../tutorials/first-project.md) or [Connect an AI agent](../tutorials/first-agent.md).
+Continue with [Getting started](../tutorials/first-project.qmd) or [Connect an AI agent](../tutorials/first-agent.md).
 
 ## Upgrade or remove
 

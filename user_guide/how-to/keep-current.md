@@ -8,7 +8,7 @@ When you edit, commit, switch branches, or merge, your code changes, and the ind
 c10r then marks its answers `stale`, and the answers describe the old code: line numbers can point at the wrong place, and new or moved functions are missing.
 To get answers about your current code, build the index again.
 
-Start from [an indexed project](../tutorials/first-project.md).
+Start from [an indexed project](../tutorials/first-project.qmd).
 
 ## Install the hooks
 

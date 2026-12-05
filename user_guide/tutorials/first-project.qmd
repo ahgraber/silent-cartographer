@@ -1,6 +1,14 @@
 ---
 title: Getting started
+# A fresh kernel per render, so each `just docs examples` run uses its own environment.
+execute:
+  daemon: false
 ---
+
+```{python}
+#| include: false
+from docs_examples import example
+```
 
 Objective: index your Rust or Python project, then use the index to find a function, read its source, check what depends on it, and find code by describing what it does.
 
@@ -9,17 +17,13 @@ Examples use Flask (Python) and ripgrep (Rust); run the commands in your own pro
 
 ## 1. Build an index
 
-Open your project directory and run `c10r doctor`:
+Open your project directory and run `c10r doctor`.
+For example, in ripgrep:
 
-```text
-rust-analyzer  present      rust-analyzer 1.95.0 (59807616 2026-04-14)
-scip-python    present      0.6.6
-ty-scip        present      (optional) ty-scip 0.1.0
-hooks:
-  post-commit  not installed  fix: c10r hooks install
-  post-rewrite  not installed  fix: c10r hooks install
-  post-checkout  not installed  fix: c10r hooks install
-  post-merge  not installed  fix: c10r hooks install
+```{python}
+#| echo: false
+#| output: asis
+example("ripgrep", "doctor")
 ```
 
 Check that `rust-analyzer` says `present` for Rust, or `scip-python` for Python.
@@ -58,20 +62,21 @@ c10r can rebuild the index from your code at any time, so add `.c10r/` to your p
 Run `c10r status`.
 For example, in Flask:
 
-```sh
-c10r status
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "status")
 ```
 
-```text
-workspace: flask
-analyzer: scip-python 0.6.6
-freshness: fresh
-...
-```
-
+The first three lines name your project, name the indexer that built the index, and say whether the index matches your code.
 `freshness: fresh` means the index matches your code.
 If it says `stale`, your code, your indexer, or your active Python environment changed after the build: run the build again.
 If the build failed, see [Troubleshooting](../how-to/troubleshooting.md).
+
+The other lines are build statistics.
+The lines from `aligned` to `syntax_only` count how many places in your code c10r matched to a symbol from the indexer, and how many it could not match.
+The last line names the model and settings that built the search index.
+You do not need these lines to use c10r; [status](../../docs/commands/status.md) explains each one.
 
 ## 3. Find a function
 
@@ -79,17 +84,14 @@ Choose a function in your project and search for part of its name: `c10r find FR
 A symbol is a named code element, such as a function, class, or variable.
 For example, in Flask:
 
-```sh
-c10r find url_for
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "find url_for")
 ```
 
-```text
-scip-python 0.6.6 · fresh
-8 results
-  flask::flask::flask::app::Flask::url_for  url_for  at src/flask/app.py:1003:9
-  flask::flask::flask::helpers::url_for  url_for  at src/flask/helpers.py:195:5
-...
-```
+Each row gives an identity, the short name, and the file, line, and column where the symbol is defined.
+`find` matches the fragment anywhere in a name, so the tests whose names contain `url_for` appear too.
 
 An identity is the full name c10r gives a symbol to distinguish it from other symbols.
 Copy the identity from the row you want.
@@ -100,65 +102,10 @@ A short name, a dotted Python name, or the full identity all work; use the full 
 Use `c10r get SYMBOL --detail body`.
 In Flask, the dotted name `flask.helpers.url_for` selects the identity shown above:
 
-```sh
-c10r get flask.helpers.url_for --detail body
-```
-
-```text
-scip-python 0.6.6 · fresh
-flask::flask::flask::helpers::url_for  url_for  [function]
-def url_for(
-    endpoint: str,
-    *,
-    _anchor: str | None = None,
-    _method: str | None = None,
-    _scheme: str | None = None,
-    _external: bool | None = None,
-    **values: t.Any,
-) -> str:
-    """Generate a URL to the given endpoint with the given values.
-
-    This requires an active request or application context, and calls
-    :meth:`current_app.url_for() <flask.Flask.url_for>`. See that method
-    for full documentation.
-
-    :param endpoint: The endpoint name associated with the URL to
-        generate. If this starts with a ``.``, the current blueprint
-        name (if any) will be used.
-    :param _anchor: If given, append this as ``#anchor`` to the URL.
-    :param _method: If given, generate the URL associated with this
-        method for the endpoint.
-    :param _scheme: If given, the URL will have this scheme if it is
-        external.
-    :param _external: If given, prefer the URL to be internal (False) or
-        require it to be external (True). External URLs include the
-        scheme and domain. When not in an active request, URLs are
-        external by default.
-    :param values: Values to use for the variable parts of the URL rule.
-        Unknown keys are appended as query string arguments, like
-        ``?a=b&c=d``.
-
-    .. versionchanged:: 2.2
-        Calls ``current_app.url_for``, allowing an app to override the
-        behavior.
-
-    .. versionchanged:: 0.10
-       The ``_scheme`` parameter was added.
-
-    .. versionchanged:: 0.9
-       The ``_anchor`` and ``_method`` parameters were added.
-
-    .. versionchanged:: 0.9
-       Calls ``app.handle_url_build_error`` on build errors.
-    """
-    return current_app.url_for(
-        endpoint,
-        _anchor=_anchor,
-        _method=_method,
-        _scheme=_scheme,
-        _external=_external,
-        **values,
-    )
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "get flask.helpers.url_for --detail body")
 ```
 
 The answer has three parts:
@@ -176,42 +123,37 @@ Use `c10r trace SYMBOL --relation dependents`.
 Dependents are code elements that use the selected symbol, directly or through other code.
 For example, in ripgrep:
 
-```sh
-c10r trace 'ripgrep::ripgrep+bin.rg::search::search_path' --relation dependents
+```{python}
+#| echo: false
+#| output: asis
+example("ripgrep", "trace 'ripgrep::ripgrep+bin.rg::search::search_path' --relation dependents")
 ```
 
-```text
-...
-dependents: depth_bound=1 horizon=20 reach=extends beyond bound
-1 detailed
-  ripgrep::ripgrep+bin.rg::search::impl::SearchWorker<W>::search_path  search_path  crates/core/search.rs:342:8 at distance 1 via uses
-beyond bound
-  2 at distance 2 via uses
-...
-```
-
+The `note` line says that dependents at the same distance are listed with the most important first.
 The `detailed` list gives individual dependents within the requested depth.
-The `beyond bound` group counts dependents farther away, without listing them individually.
+Here, `SearchWorker::search_path` calls `search_path` directly.
+The `beyond bound` group counts dependents farther away, without listing them individually, so you can see how far a change could spread.
 Use `c10r trace SYMBOL --relation dependents --depth N` to list dependents up to N relationships away.
 In ripgrep, that is `c10r trace 'ripgrep::ripgrep+bin.rg::search::search_path' --relation dependents --depth 2`.
 The list holds the uses c10r confirmed from your code.
-Before you delete or rename a symbol, also check for uses that only happen while the program runs; see [Understanding results](../explanation/read-answers.md#does-an-answer-list-every-use).
+Before you delete or rename a symbol, also check for uses that only happen while the program runs; see [Understanding results](../explanation/read-answers.qmd#does-an-answer-list-every-use).
 
 ## 6. Search by description
 
 Use `c10r search 'DESCRIPTION'` when you do not know a name.
 For example, in Flask:
 
-```sh
-c10r search 'load configuration from a file'
+```{python}
+#| echo: false
+#| output: asis
+example("flask", "search 'load configuration from a file' --limit 5")
 ```
 
-```text
-...
-25 results
-  flask::flask::flask::config::Config::from_file  from_file  [method] at src/flask/config.py:256:9
-...
-```
+`search` ranks the code in the index by how close it is in meaning to your description, so the closest match comes first.
+Each result shows the symbol's signature, the first lines of its definition.
+`--limit 5` shows the first 5 results; without it, `search` shows 25.
+The `page 0` line says how many results exist and that the list was cut.
+To see the next 5, run the command again with `--cursor` and the token from the last line.
 
 Read a candidate's source to decide whether it fits your task.
 Next, [connect an AI agent](first-agent.md) or [keep the index current](../how-to/keep-current.md).
