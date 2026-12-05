@@ -103,9 +103,11 @@ These pairs are expected to modify the same requirement:
 - "A Python build selects its indexer": `c10r-settings` and `ty-scip-default`.
 - "Build selects exactly one language backend" and "Unavailable backend is a typed refusal, never a partial index": `retained-utility` and `multi-language-builds`.
 - The status report's changed-file classification in `code-navigation`: `unreadable-sources`, if it chooses exclusion.
+- "Relationship trace" and "Empty answers of reference-derived relations claim no proof": `implements-disclosure` and `retained-utility`.
 
 ## Independent
 
+- `implements-disclosure`
 - `unreadable-sources`
 - `c10r-settings`
 
