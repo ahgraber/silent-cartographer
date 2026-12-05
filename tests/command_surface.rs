@@ -1123,8 +1123,8 @@ fn help_text(args: &[&str]) -> String {
 fn help_scopes_an_empty_answer_to_resolved_instances() {
     let trace = help_text(&["trace"]);
     let (reference_derived, structural) = trace
-        .split_once("Structural relations")
-        .expect("trace help separates the structural relations");
+        .split_once("`implementers` and `implements` leave out implementations that macros generate")
+        .expect("trace help states what the implementation relations leave out");
     assert!(
         reference_derived.contains("`tests` means no resolved instance was recorded"),
         "trace help: {reference_derived}"
@@ -1135,7 +1135,10 @@ fn help_scopes_an_empty_answer_to_resolved_instances() {
             "trace help makes no {word} claim for the reference-derived relations: {reference_derived}"
         );
     }
-    assert!(structural.contains("definite none"), "trace help: {structural}");
+    assert!(
+        structural.contains("An empty answer of `containers` or `contains` is a definite none"),
+        "trace help: {structural}"
+    );
 
     let impact = help_text(&["impact"]);
     assert!(

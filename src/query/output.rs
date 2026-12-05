@@ -315,6 +315,9 @@ pub enum EmptyScope {
     Dependents,
     /// `importers`: no resolved importer was recorded.
     Importers,
+    /// `implements` and `implementers`: no declared supertype or implementation was recorded, and
+    /// implementations that macros generate are never recorded.
+    Implementations,
 }
 
 /// The outcome of a query: a found result set, a typed candidate set on ambiguity, or typed absence.
@@ -340,8 +343,9 @@ pub enum Outcome<T> {
     /// The subject carries no comparable content, so no comparison was possible — distinct from
     /// `Empty`, where the comparison ran and found no instance. Produced only by `clones`.
     NotComparable,
-    /// The relation exists but the index recorded no instance of it for the subject. For a structural
-    /// relation this is a definite empty set; for `references`, `dependents`, `importers`, and
+    /// The relation exists but the index recorded no instance of it for the subject. For `containers`
+    /// and `contains` this is a definite empty set; for `implements` and `implementers` it leaves out
+    /// implementations that macros generate; for `references`, `dependents`, `importers`, and
     /// `impact` it means only that no resolved instance was recorded.
     Empty,
 }

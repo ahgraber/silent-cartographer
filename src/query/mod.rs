@@ -438,6 +438,9 @@ impl<'a> QueryEngine<'a> {
                     .with_empty_scope(EmptyScope::References)
             }
             TraceRelation::Importers => answer.with_empty_scope(EmptyScope::Importers),
+            TraceRelation::Implements | TraceRelation::Implementers => {
+                answer.with_empty_scope(EmptyScope::Implementations)
+            }
             _ => answer,
         };
         // Every `tests` answer — found and empty alike — carries the structural heuristic-grade

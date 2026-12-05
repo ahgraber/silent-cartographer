@@ -306,8 +306,8 @@ pub struct TraceArgs {
 
     /// The relation to trace. An empty answer of `references`, `dependents`, `importers`, or `tests` means no
     /// resolved instance was recorded, not that none exists: calls by frameworks, implicit calls, and
-    /// lookups by string are not seen. Structural relations (`containers`, `contains`, `implementers`, `implements`)
-    /// answer a definite none.
+    /// lookups by string are not seen. `implementers` and `implements` leave out implementations that macros
+    /// generate, such as Rust `#[derive(...)]`. An empty answer of `containers` or `contains` is a definite none.
     #[arg(long, value_enum)]
     pub relation: RelationArg,
 

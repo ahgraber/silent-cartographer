@@ -159,6 +159,17 @@ async def test_trace_description_scopes_an_empty_answer_to_resolved_instances(se
     assert "complete" not in claim, claim
 
 
+async def test_trace_description_states_what_the_implementation_relations_leave_out(server: FastMCP) -> None:
+    """`implementers` and `implements` are never advertised as a definite none."""
+    description = await _description(server, "trace")
+
+    definite = description[: description.index("definite none")]
+    definite = definite[definite.rindex("An empty answer") :]
+    for relation in ("implementers", "implements"):
+        assert f"`{relation}`" not in definite, definite
+    assert "leave out implementations that macros generate" in description, description
+
+
 async def test_impact_description_scopes_an_empty_answer_to_resolved_instances(server: FastMCP) -> None:
     description = await _description(server, "impact")
 

@@ -331,8 +331,9 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
         The structural question tool. Use `dependents` before changing a symbol to
         see what could break, `references` to find resolved references and the
         unresolved calls that share the name, `containers` and `contains` to orient
-        in unfamiliar code, and `tests` to find what exercises it. An empty answer of `containers`, `contains`, `implementers`, or `implements` is a
-        definite none. An empty answer of `references`, `dependents`, `importers`,
+        in unfamiliar code, and `tests` to find what exercises it. An empty answer of `containers` or `contains` is a
+        definite none. `implementers` and `implements` leave out implementations that macros
+        generate, such as Rust `#[derive(...)]`. An empty answer of `references`, `dependents`, `importers`,
         or `tests` means only that no resolved instance was recorded: calls by
         frameworks, implicit calls such as constructors and operators, and lookups
         by string are not seen. A `references` answer also lists calls with the subject's name
