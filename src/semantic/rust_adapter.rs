@@ -90,6 +90,8 @@ impl SemanticEngine for RustAdapter {
             .arg(project_root)
             .arg("--output")
             .arg(&output_path)
+            // c10r's standard output carries only its answer; the indexer's progress is a diagnostic.
+            .stdout(std::io::stderr())
             .status()
             .map_err(|e| {
                 SemanticError::Unavailable(format!(

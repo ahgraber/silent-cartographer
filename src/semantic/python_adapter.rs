@@ -207,7 +207,9 @@ impl PythonAdapter {
             .arg(output)
             .current_dir(project_root)
             .env("VIRTUAL_ENV", &self.environment)
-            .env("PATH", child_path);
+            .env("PATH", child_path)
+            // c10r's standard output carries only its answer; the indexer's progress is a diagnostic.
+            .stdout(std::io::stderr());
         if self.indexer == PythonIndexer::ScipPython {
             let status = command.status().map_err(unavailable)?;
             if !status.success() {

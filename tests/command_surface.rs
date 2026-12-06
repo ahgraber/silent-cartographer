@@ -435,6 +435,65 @@ fn answer_on_stdout_diagnostic_on_stderr() {
     assert!(!err.stderr.is_empty(), "the diagnostic is on standard error");
 }
 
+// _(Output stream discipline)_ — an indexer that prints progress on its own standard output during a
+// build leaves `c10r`'s standard output holding only the machine answer, for every indexer; the
+// progress still reaches the user, on standard error.
+#[test]
+fn indexer_output_stays_off_the_build_answer() {
+    const PROGRESS: &str = "indexer progress line";
+    let cases: [(&str, &str, &[&str]); 3] = [
+        ("rust", "rust-analyzer", &[]),
+        ("python", "scip-python", &["--python-indexer", "scip-python"]),
+        ("python", "ty-scip", &["--python-indexer", "ty-scip"]),
+    ];
+    for (language, indexer, extra_args) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        if language == "rust" {
+            std::fs::write(workspace.join("Cargo.toml"), "# fixture manifest\n").unwrap();
+            std::fs::create_dir_all(workspace.join("src")).unwrap();
+            std::fs::write(workspace.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        } else {
+            std::fs::write(workspace.join("pyproject.toml"), "[project]\nname = \"pkg\"\n").unwrap();
+            std::fs::write(workspace.join("app.py"), "x = 1\n").unwrap();
+            let venv_bin = workspace.join(".venv").join("bin");
+            std::fs::create_dir_all(&venv_bin).unwrap();
+            support::write_indexing_stub(&venv_bin, "python", "Python 3.12.0");
+            std::fs::create_dir_all(workspace.join(".venv/lib/python3.12/site-packages")).unwrap();
+        }
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        support::write_indexing_stub(&bin_dir, indexer, "1.0.0");
+        std::fs::write(bin_dir.join("on_analyze"), format!("echo '{PROGRESS}'\n")).unwrap();
+        let path = std::env::join_paths([bin_dir.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+
+        let out = c10r()
+            .current_dir(&workspace)
+            .arg("--json")
+            .arg("--db")
+            .arg(dir.path().join("index.db"))
+            .args(["build", ".", "--language", language])
+            .args(extra_args)
+            .env_remove("VIRTUAL_ENV")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{indexer}: the build succeeds: {stderr}");
+        let answer: Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout);
+        assert!(
+            answer.is_ok(),
+            "{indexer}: standard output is only the machine answer: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            stderr.contains(PROGRESS),
+            "{indexer}: the indexer's progress reaches standard error: {stderr}"
+        );
+    }
+}
+
 /// Collect every long-flag spelling accepted across the command tree — canonical names and every
 /// alias, hidden or visible — excluding clap's auto-generated `--help` and `--version`.
 ///
