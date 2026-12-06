@@ -222,6 +222,8 @@ Cross-cutting rules apply to both; language-specific tooling is grouped under it
   Run `which -a c10r` before concluding anything from a bare `c10r` invocation — unrelated binaries of that name may shadow the installed one.
 - Give the working-tree build its own store, e.g. `cargo run --release -- --db .c10r/dev.db …`.
   The `--db` default `.c10r/index.db` is shared with the installed build, and a store written under a different schema version is refused on open.
+- Pass `--environment <workspace>/.venv` explicitly to every Python build of a dogfood or example workspace.
+  Otherwise an activated `$VIRTUAL_ENV` (such as `evals/.venv`) wins over the workspace's own environment, and the index resolves the workspace's imports against the wrong installed packages.
 - Config and trust boundaries map the Python stack onto Rust crates:
   - (de)serialization (pydantic models) → `serde` with `toml` / `serde_json`;
   - layered configuration, pydantic-settings style (defaults < file < env < flags) → `figment` (or `config`);
