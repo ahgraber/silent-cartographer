@@ -3,13 +3,14 @@
 This file records the recommended order in which the active changes are fleshed out and implemented, and why.
 Remove an entry when its change is archived.
 
-`retained-utility` is fully proposed.
+`python-environment-choice` and `retained-utility` are fully proposed.
 The other eight active changes are placeholders: each has a proposal and no delta specs, `design.md`, or `tasks.md`.
 The order puts dependencies first, then severity.
 Severity ranks a wrong answer above a loud failure, and a loud failure above a missing feature.
 
 ## Sequence
 
+0. `python-environment-choice`
 1. `retained-utility`
 2. `multi-language-builds`
 3. `unresolved-call-hints`
@@ -19,6 +20,13 @@ Severity ranks a wrong answer above a loud failure, and a loud failure above a m
 7. `ty-scip-default` (blocked; see Blocked)
 8. `search-accuracy`
 9. `blink-embedding-model`
+
+### 0. `python-environment-choice`
+
+It fixes a common silent wrong answer: a Python index built from a shell with another project's environment activated, or through the MCP server, resolves against the wrong environment and reports fresh.
+It depends on no active change, and it must land before the first PyPI release.
+`c10r-settings` depends on it: that change lists the interpreter environment as a candidate setting, and any such setting has to take a place in this change's resolution rule, above `$VIRTUAL_ENV`.
+This change finds a per-machine environment path a poor fit for a committed settings file.
 
 ### 1. `retained-utility`
 
@@ -69,7 +77,7 @@ A persistent list of excluded paths, which this change leaves out of scope, belo
 
 ### 6. `c10r-settings`
 
-It depends on no other change, so its place depends on how urgent it is.
+It depends only on `python-environment-choice`, for the place of an environment setting in the resolution rule, so its place otherwise depends on how urgent it is.
 The chunk parameters are the case that motivates it: a build that omits the chunk flags rebuilds the whole index at the defaults without a report.
 
 The Python indexer is a weaker case.
@@ -107,7 +115,6 @@ These pairs are expected to modify the same requirement:
 ## Independent
 
 - `unreadable-sources`
-- `c10r-settings`
 
 ## Blocked
 
