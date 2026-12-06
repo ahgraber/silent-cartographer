@@ -5910,8 +5910,8 @@ fn implements_of_a_rust_impl_method_is_the_trait_item() {
     );
 }
 
-// _(An empty implements answer is a definite none)_ — a method that overrides nothing is typed
-// absence, with no unseen-cases scope.
+// _(An empty implements answer of a Python method states the coverage)_ — a method that overrides
+// nothing has the empty outcome.
 #[test]
 fn implements_of_a_method_that_overrides_nothing_is_typed_empty() {
     let store = method_overrides_store(

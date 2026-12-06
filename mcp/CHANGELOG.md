@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Accept `position` on `get`, `similar`, and `clones` to pass `at` as a byte offset
 
+### Changed
+
+- Require `fastmcp` 4.2.6
+
 ### Fixed
 
 - Stop describing an empty `implements` or `implementers` answer of `trace` as a definite none; state that macro-generated implementations, such as Rust derives, are not recorded

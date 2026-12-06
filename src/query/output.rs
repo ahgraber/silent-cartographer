@@ -305,8 +305,8 @@ pub struct OverrideRelations {
     pub subject: CanonicalId,
 }
 
-/// The relation an empty answer came from, for the three whose empty answer is scoped to resolved
-/// instances. Read only by the human rendering.
+/// The relation an empty answer came from, for the relations whose empty answer is scoped to what
+/// the index records. Read only by the human rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyScope {
     /// `references`: no resolved reference was recorded.

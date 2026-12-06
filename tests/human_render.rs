@@ -1289,8 +1289,9 @@ fn an_empty_references_answer_with_unresolved_calls_gives_their_total() {
 }
 
 // _(An empty dependents answer states what it cannot see)_,
-// _(An empty importers answer states what it cannot see)_ and
-// _(Structural relations keep the definite wording)_ — through the built binary.
+// _(An empty importers answer states what it cannot see)_,
+// _(Structural relations keep the definite wording)_ and
+// _(An empty structural relation is a definite none)_ — through the built binary.
 #[test]
 fn empty_dependents_and_importers_state_what_they_cannot_see_and_contains_stays_definite() {
     let dir = tempfile::tempdir().unwrap();
@@ -1381,7 +1382,8 @@ fn a_rust_type_that_only_derives_traits_states_the_coverage() {
 }
 
 // _(A derived trait is absent beside a written implementation)_ — `Settings` derives `Debug` and
-// implements `Describe` in an `impl` block; only `Describe` is returned.
+// implements `Describe` in an `impl` block; only `Describe` is returned, and the rendering of the
+// found answer of either relation makes no definite or complete claim.
 #[test]
 fn a_derived_trait_is_absent_beside_a_written_implementation() {
     let dir = tempfile::tempdir().unwrap();
@@ -1407,6 +1409,19 @@ fn a_derived_trait_is_absent_beside_a_written_implementation() {
         .map(|row| row["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["Describe"], "{answer}");
+
+    // A found answer of either relation is never called definite or complete.
+    for (subject, relation, related) in [
+        ("Settings", "implements", "Describe"),
+        ("Describe", "implementers", "Settings"),
+    ] {
+        let stdout = human_trace(dir.path(), &db, subject, relation, &[]);
+        assert!(stdout.contains(related), "{relation}: {stdout}");
+        assert!(
+            !stdout.contains("definite") && !stdout.contains("complete"),
+            "{relation}: {stdout}"
+        );
+    }
 }
 
 // _(The group renders after the results with its label)_ — `fetch` has a resolved reference and one

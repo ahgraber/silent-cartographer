@@ -13,6 +13,8 @@ Neither relation's answer SHALL be described, in its human rendering, in the com
 
 > Previously: every structural relation, `implementers` and `implements` included, answered a definite "none".
 
+<!-- modified-removes: An empty implements answer is a definite none -->
+
 Serves: implementation-answers-state-their-coverage
 
 #### Scenario: Trace contains
