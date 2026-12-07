@@ -225,6 +225,11 @@ Installed once for many projects, name the workspace explicitly:
 
 A configured workspace that is not an existing directory is refused at startup rather than replaced by the process's own directory.
 
+The server runs every `c10r` command without `VIRTUAL_ENV`.
+Under `uv run`, that variable names the server's own environment, and a server shared by several projects cannot tell which project an inherited one belongs to.
+`c10r` then chooses each Python workspace's environment from the project's own configuration, a `.venv` or `venv` directory, or the environment its index was last built against; see [Python environment](docs/commands/build.md#python-environment).
+A workspace with none of these needs one `c10r build --environment <PATH>` from a terminal.
+
 ### Startup refusals
 
 The server checks the binary before advertising anything, and refuses on either of two conditions:

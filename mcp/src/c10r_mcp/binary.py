@@ -89,13 +89,19 @@ async def run(binary: str, args: Sequence[str], cwd: Path, stdin: bytes | None =
     closed. When omitted the child reads end-of-file at once: under the stdio
     transport the server's own standard input carries the protocol, and a child
     that inherited it could consume the host's messages.
+
+    The child runs without `VIRTUAL_ENV`. The server cannot tell which workspace an
+    activated environment belongs to, so `c10r` resolves each workspace's
+    environment as it does from a shell with none activated.
     """
+    env = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
     try:
         process = await asyncio.create_subprocess_exec(
             binary,
             "--json",
             *args,
             cwd=str(cwd),
+            env=env,
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

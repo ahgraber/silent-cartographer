@@ -129,3 +129,19 @@ async def test_a_call_without_input_gives_the_command_no_standard_input(tmp_path
             os.close(fd)
 
     assert completed.stdout.decode().strip() == "null"
+
+
+@pytest.mark.parametrize("activated", ["server", "client"])
+async def test_a_call_runs_the_command_without_an_activated_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, activated: str
+) -> None:
+    """The command never sees the server's activated environment."""
+    value = sys.prefix if activated == "server" else str(tmp_path / "client-env")
+    monkeypatch.setenv("VIRTUAL_ENV", value)
+    probe = tmp_path / "probe"
+    probe.write_text(f"#!{sys.executable}\nimport os\nprint(os.environ.get('VIRTUAL_ENV', 'unset'))\n")
+    probe.chmod(0o755)
+
+    completed = await binary.run(str(probe), [], tmp_path)
+
+    assert completed.stdout.decode().strip() == "unset"

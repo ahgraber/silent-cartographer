@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - Stop describing an empty `implements` or `implementers` answer of `trace` as a definite none; state that macro-generated implementations, such as Rust derives, are not recorded
+- Run every `c10r` command without `VIRTUAL_ENV`, so a Python workspace is indexed against its own environment and not the server's or the client's
 - Pass `reference`, `fragment`, and `query` after `--`, so a value starting with a dash is not read as a `c10r` option, and refuse an `impact` `revspec` that starts with a dash
 
 ## [0.1.0] - 2026-09-08
