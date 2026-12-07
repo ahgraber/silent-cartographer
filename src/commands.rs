@@ -39,7 +39,8 @@ use crate::semantic::model::{
 };
 use crate::semantic::probe::PROBE_DEADLINE;
 use crate::semantic::python_adapter::{
-    PythonAdapter, PythonIndexer, environment_facts, resolve_environment, select_python_indexer,
+    PythonAdapter, PythonIndexer, ResolvedEnvironment, candidate_python_indexer, environment_facts,
+    resolve_environment, select_python_indexer,
 };
 use crate::semantic::{SemanticEngine, SemanticError, rust_adapter::RustAdapter};
 
@@ -364,8 +365,27 @@ fn observe_state_from(
         // does not resolve (or whose facts cannot be read) is absent — which the freshness
         // comparison reports as drift against a recorded environment, never as fresh.
         let virtual_env = std::env::var_os("VIRTUAL_ENV").map(PathBuf::from);
-        let environment = match resolve_environment(None, virtual_env.as_deref(), root) {
-            Ok(env) => match environment_facts(&env) {
+        let recorded_environment = recorded_environment(recorded.as_ref(), root);
+        let resolution = recorded_python_indexer(recorded.as_ref()).and_then(|indexer| {
+            resolve_environment(
+                indexer,
+                None,
+                recorded_environment.as_deref(),
+                virtual_env.as_deref(),
+                root,
+            )
+            .inspect_err(|e| {
+                eprintln!(
+                    "{}",
+                    crate::render::sanitize(&format!(
+                        "warning: the Python environment does not resolve, so the freshness label reports it as changed: {e}"
+                    ))
+                );
+            })
+            .ok()
+        });
+        let environment = match resolution {
+            Some(env) => match environment_facts(&env.path) {
                 Ok(facts) => Some(facts),
                 Err(SemanticError::Timeout(_)) => {
                     // A present-but-unresponsive interpreter is disclosed, then the environment is
@@ -378,7 +398,7 @@ fn observe_state_from(
                 }
                 Err(_) => None,
             },
-            Err(_) => None,
+            None => None,
         };
         // Prefer the live version of the indexer the store records; fall back to the recorded
         // provenance. A timeout is disclosed before the fallback; a missing tool falls back silently.
@@ -671,21 +691,39 @@ pub fn run_build(
     // The analyzer is resolved before anything is analyzed, because its identity is one of the
     // inputs the currency check compares — and resolving it once serves both the check and the
     // analysis that may follow.
-    let engine: Box<dyn SemanticEngine> = match language {
-        Language::Rust => Box::new(RustAdapter::new(rust_analyzer).map_err(|e| Failure::IndexerSetup(e.to_string()))?),
+    let (engine, resolved_environment): (Box<dyn SemanticEngine>, Option<ResolvedEnvironment>) = match language {
+        Language::Rust => (
+            Box::new(RustAdapter::new(rust_analyzer).map_err(|e| Failure::IndexerSetup(e.to_string()))?),
+            None,
+        ),
         Language::Python => {
+            // The environment rule reads the selected indexer's own project configuration, so the
+            // indexer is chosen first; its tool is looked up only after the environment resolves.
             // $VIRTUAL_ENV is read here, at the outer edge; resolution itself is pure.
+            let recorded = stored_metadata(db);
+            let recorded_indexer = recorded_python_indexer(recorded.as_ref());
+            let candidate = candidate_python_indexer(python_indexer, recorded_indexer);
             let virtual_env = std::env::var_os("VIRTUAL_ENV").map(PathBuf::from);
-            let resolved = resolve_environment(environment, virtual_env.as_deref(), root)
-                .map_err(|e| Failure::IndexerSetup(format!("{e}")))?;
-            let (indexer, _) = select_python_indexer(python_indexer, recorded_python_indexer(db), |candidate| {
+            let resolved = resolve_environment(
+                candidate,
+                environment,
+                recorded_environment(recorded.as_ref(), root).as_deref(),
+                virtual_env.as_deref(),
+                root,
+            )
+            .map_err(|e| Failure::IndexerSetup(format!("{e}")))?;
+            let (indexer, _) = select_python_indexer(python_indexer, recorded_indexer, |candidate| {
                 PythonAdapter::discover_version(candidate, python.of(candidate))
             })
             .map_err(|e| Failure::IndexerSetup(format!("{e}")))?;
-            Box::new(
-                PythonAdapter::new(indexer, python.of(indexer), resolved, workspace_id.as_str())
-                    .map_err(|e| Failure::IndexerSetup(format!("{e}")))?,
+            let adapter = PythonAdapter::new(
+                indexer,
+                python.of(indexer),
+                resolved.path.clone(),
+                workspace_id.as_str(),
             )
+            .map_err(|e| Failure::IndexerSetup(format!("{e}")))?;
+            (Box::new(adapter), Some(resolved))
         }
     };
 
@@ -700,7 +738,7 @@ pub fn run_build(
             &sources,
             engine.as_ref(),
             language,
-            environment,
+            resolved_environment.as_ref().map(|env| env.path.as_path()),
             root,
             chunk_params,
         )?
@@ -712,6 +750,7 @@ pub fn run_build(
             rebuilt: false,
             replaced_store: None,
             removed_temporary_stores,
+            environment_inputs: resolved_environment.into_iter().collect(),
         });
     }
 
@@ -756,6 +795,7 @@ pub fn run_build(
         rebuilt: true,
         replaced_store,
         removed_temporary_stores,
+        environment_inputs: resolved_environment.into_iter().collect(),
     })
 }
 
@@ -910,6 +950,9 @@ pub struct BuildOutcome {
     pub replaced_store: Option<PathBuf>,
     /// The leftover temporary stores of stopped forced builds that this build removed.
     pub removed_temporary_stores: Vec<PathBuf>,
+    /// The interpreter environment the build resolved and the source that chose it; empty for a
+    /// backend that declares no environment input.
+    pub environment_inputs: Vec<ResolvedEnvironment>,
 }
 
 /// What a store that already describes the workspace recorded when it was built.
@@ -932,7 +975,7 @@ fn current_index_accounting(
     sources: &[(String, String)],
     engine: &dyn SemanticEngine,
     language: Language,
-    environment: Option<&Path>,
+    resolved_environment: Option<&Path>,
     root: &Path,
     chunk_params: &ChunkParams,
 ) -> Result<Option<CurrentIndex>> {
@@ -959,12 +1002,7 @@ fn current_index_accounting(
     // it exactly as `status` does; the Rust backend declares none.
     let environment_facts = match language {
         Language::Rust => None,
-        Language::Python => {
-            let virtual_env = std::env::var_os("VIRTUAL_ENV").map(PathBuf::from);
-            resolve_environment(environment, virtual_env.as_deref(), root)
-                .ok()
-                .and_then(|env| environment_facts(&env).ok())
-        }
+        Language::Python => resolved_environment.and_then(|env| environment_facts(env).ok()),
     };
     // The chunk parameters are part of the semantic-index identity: a store built under different
     // parameters holds vectors from a regime the requested build would not produce.
@@ -1083,6 +1121,13 @@ pub fn build_outcome_line(outcome: &BuildOutcome) -> String {
          (use --force to build anyway)"
             .to_string()
     }];
+    lines.extend(outcome.environment_inputs.iter().map(|input| {
+        crate::render::sanitize(&format!(
+            "environment: {} ({})",
+            input.path.display(),
+            input.source.in_words()
+        ))
+    }));
     lines.extend(unit_warnings(&outcome.undetermined_units));
     lines.extend(outcome.changed_during_build.iter().map(|difference| {
         crate::render::sanitize(&format!(
@@ -1146,6 +1191,9 @@ fn unit_warnings(undetermined_units: &UndeterminedUnits) -> Vec<String> {
     packages.chain(documents).collect()
 }
 
+/// The `name` of the Python interpreter environment's entry in `environment_inputs`.
+const INTERPRETER_ENVIRONMENT_INPUT: &str = "interpreter_environment";
+
 /// The structured `build` answer: the accounting projection, plus whether this invocation rebuilt
 /// the store or found it already current, the files that moved while it ran, and the packages and
 /// documents whose units could not be determined.
@@ -1161,6 +1209,18 @@ pub fn build_outcome_json(outcome: &BuildOutcome) -> serde_json::Value {
             "undetermined_units".to_string(),
             serde_json::to_value(&outcome.undetermined_units).unwrap_or_default(),
         );
+        let environment_inputs: Vec<serde_json::Value> = outcome
+            .environment_inputs
+            .iter()
+            .map(|input| {
+                serde_json::json!({
+                    "name": INTERPRETER_ENVIRONMENT_INPUT,
+                    "value": input.path.display().to_string(),
+                    "source": input.source.as_str(),
+                })
+            })
+            .collect();
+        object.insert("environment_inputs".to_string(), environment_inputs.into());
         if let Some(path) = &outcome.replaced_store {
             object.insert("replaced_store".to_string(), path.display().to_string().into());
         }
@@ -1309,6 +1369,15 @@ pub fn run_status(
         "duplicated_descriptors": {
             "group_count": duplicated_groups.len(),
         },
+        // The environment the index was built against, not the one in effect.
+        "environment_inputs": meta
+            .environment
+            .iter()
+            .map(|facts| serde_json::json!({
+                "name": INTERPRETER_ENVIRONMENT_INPUT,
+                "value": facts.environment_path,
+            }))
+            .collect::<Vec<_>>(),
     });
 
     if freshness.is_stale() {
@@ -1502,6 +1571,9 @@ fn render_status_report(report: &serde_json::Value, position: PositionUnit) -> S
         .collect();
     if !reasons.is_empty() {
         lines.push(format!("stale reasons: {}", reasons.join(", ")));
+    }
+    for input in report["environment_inputs"].as_array().into_iter().flatten() {
+        lines.push(format!("environment: {}", status_text(&input["value"])));
     }
     if let Some(refresh) = report.get("refresh") {
         lines.push(format!("refresh: {}", status_text(refresh)));
@@ -3466,31 +3538,40 @@ pub fn run_hooks_uninstall(root: &Path, db: &Path, workspace: Option<&str>) -> R
     })
 }
 
-/// The language backend recorded by the index at `db`, when one exists, its metadata is readable, and
-/// its recorded analyzer names a recognized backend — `None` otherwise, which leaves `run_build` to
-/// detect the backend from the workspace's manifest, exactly as it does for a first build.
+/// The language backend `meta` records, when its recorded analyzer names a recognized backend —
+/// `None` otherwise, which leaves `run_build` to detect the backend from the workspace's manifest,
+/// exactly as it does for a first build.
 ///
 /// A hook build passes this through rather than leaving it to manifest detection, so a workspace with
 /// both a `Cargo.toml` and a `pyproject.toml` — ambiguous to detection — still refreshes once it has
 /// been built once with an explicit `--language`.
-fn recorded_language(db: &Path) -> Option<Language> {
-    crate::graph::backend_language(&recorded_analyzer_name(db)?).ok()
+fn recorded_language(meta: Option<&IndexMetadata>) -> Option<Language> {
+    crate::graph::backend_language(&meta?.provenance.analyzer_name).ok()
 }
 
-/// The Python indexer recorded by the index at `db`, or `None` when there is no readable store or its
-/// analyzer is not a Python indexer.
-fn recorded_python_indexer(db: &Path) -> Option<PythonIndexer> {
-    PythonIndexer::from_analyzer_name(&recorded_analyzer_name(db)?)
+/// The Python indexer `meta` records, if any.
+fn recorded_python_indexer(meta: Option<&IndexMetadata>) -> Option<PythonIndexer> {
+    PythonIndexer::from_analyzer_name(&meta?.provenance.analyzer_name)
 }
 
-/// The analyzer name recorded by the readable index at `db`.
-fn recorded_analyzer_name(db: &Path) -> Option<String> {
+/// The environment path `meta` records, if `meta` was recorded for the workspace at `root`.
+fn recorded_environment(meta: Option<&IndexMetadata>, root: &Path) -> Option<PathBuf> {
+    // Another workspace's index records that workspace's environment.
+    if relation_to_root(meta, root).is_some() {
+        return None;
+    }
+    meta?
+        .environment
+        .as_ref()
+        .map(|facts| PathBuf::from(&facts.environment_path))
+}
+
+fn stored_metadata(db: &Path) -> Option<IndexMetadata> {
     if !db.exists() {
         return None;
     }
     let store = GraphStore::open(db).ok()?;
-    let meta = store.read_metadata().ok().flatten()?;
-    Some(meta.provenance.analyzer_name)
+    store.read_metadata().ok().flatten()
 }
 
 /// `hooks run`: decide whether `event` calls for a refresh of `workspace`'s index in the git worktree
@@ -3522,7 +3603,7 @@ pub fn run_hooks_run(
             &PythonExecutables::default(),
             None,
             None,
-            recorded_language(db),
+            recorded_language(stored_metadata(db).as_ref()),
             ForcedBuild::No,
             &ChunkParams::default(),
             &|_| false,
@@ -4172,6 +4253,7 @@ mod tests {
             rebuilt: false,
             replaced_store: None,
             removed_temporary_stores: Vec::new(),
+            environment_inputs: Vec::new(),
         };
         let line = build_outcome_line(&outcome);
         assert!(line.starts_with("already current:"), "{line}");

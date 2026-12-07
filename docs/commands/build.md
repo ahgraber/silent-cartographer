@@ -17,16 +17,16 @@ c10r build --force --yes  # the same, without the question
 
 ## Options
 
-| Flag                                      | Default                             | Meaning                                                                                                   |
-| ----------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `--language <rust\|python>`               | from the project manifest           | Which backend to build with                                                                               |
-| `--rust-analyzer <PATH>`                  | `rust-analyzer`                     | Path to the `rust-analyzer` executable                                                                    |
-| `--python-indexer <ty-scip\|scip-python>` | none                                | Which Python indexer to build with; see [Python indexer](#python-indexer)                                 |
-| `--environment <PATH>`                    | `$VIRTUAL_ENV`, then `.venv`/`venv` | An explicit interpreter environment; meaningful for the Python backend                                    |
-| `--force`                                 | off                                 | Build even when the stored index already describes the workspace; see [Forcing a build](#forcing-a-build) |
-| `--yes`                                   | off                                 | Answer yes to the question `--force` asks; accepted only with `--force`                                   |
-| `--chunk-size <TOKENS>`                   | `512`                               | Bound on the whole text embedded per chunk, the passage header included                                   |
-| `--chunk-overlap <TOKENS>`                | `64`                                | Overlap between adjacent chunks of one passage; must be smaller than the chunk size                       |
+| Flag                                      | Default                                       | Meaning                                                                                                   |
+| ----------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `--language <rust\|python>`               | from the project manifest                     | Which backend to build with                                                                               |
+| `--rust-analyzer <PATH>`                  | `rust-analyzer`                               | Path to the `rust-analyzer` executable                                                                    |
+| `--python-indexer <ty-scip\|scip-python>` | none                                          | Which Python indexer to build with; see [Python indexer](#python-indexer)                                 |
+| `--environment <PATH>`                    | see [Python environment](#python-environment) | An explicit interpreter environment; meaningful for the Python backend                                    |
+| `--force`                                 | off                                           | Build even when the stored index already describes the workspace; see [Forcing a build](#forcing-a-build) |
+| `--yes`                                   | off                                           | Answer yes to the question `--force` asks; accepted only with `--force`                                   |
+| `--chunk-size <TOKENS>`                   | `512`                                         | Bound on the whole text embedded per chunk, the passage header included                                   |
+| `--chunk-overlap <TOKENS>`                | `64`                                          | Overlap between adjacent chunks of one passage; must be smaller than the chunk size                       |
 
 With no `--language`, the workspace's manifest decides: `Cargo.toml` selects rust, `pyproject.toml` selects python.
 If both are present, `--language` is required.
@@ -67,6 +67,54 @@ No partial index is stored, and c10r never excludes files on your behalf.
 ty-scip records no references into third-party packages.
 Answers built with ty-scip contain no edges to third-party targets.
 The scip-python indexer records them.
+
+## Python environment
+
+A Python index resolves the workspace's imports against one interpreter environment.
+The build takes the first of these sources that names one:
+
+1. The environment the selected indexer's project configuration declares.
+   For scip-python, that is `venvPath` and `venv` together, in the nearest `pyrightconfig.json` at or above the workspace root, or, when no directory has one, in the `[tool.pyright]` table of the nearest `pyproject.toml`.
+   For ty-scip, that is `python` in `[environment]` of the nearest `ty.toml`, or in `[tool.ty.environment]` of the nearest `pyproject.toml` that has a `[tool.ty]` table.
+2. The `--environment` option.
+3. A `.venv` directory in the workspace root, then a `venv` directory.
+4. The environment the existing index was built against, while that path is still a directory.
+5. The activated environment named by `$VIRTUAL_ENV`.
+
+The indexer itself obeys a declaration, whatever environment c10r passes it, so the declaration comes first.
+An `--environment` that names a different environment than the declaration is refused, as is a declared path or an `--environment` path that is not a directory.
+A configuration file that does not parse is also refused.
+When no source names an environment, the build refuses and lists the remedies.
+
+An activated environment is the last source, because activation does not say which workspace it belongs to.
+A build from a shell with another project's environment activated therefore still uses the workspace's own `.venv`.
+An environment chosen once with `--environment`, in a workspace without its own, is kept by later builds without the option, including builds run by refresh hooks and by the MCP server.
+
+Queries and [`status`](status.md) resolve the environment by the same rule, without the option, to judge whether it changed since the build.
+
+The build's answer names the environment and the source that chose it.
+The human answer prints one line:
+
+```text
+environment: /work/my-repo/.venv (workspace directory)
+```
+
+Under `--json`, the answer carries `"environment_inputs"`, a list with one entry for a Python build and an empty list for a Rust build:
+
+```json
+{
+  "environment_inputs": [
+    {
+      "name": "interpreter_environment",
+      "value": "/work/my-repo/.venv",
+      "source": "workspace_directory"
+    }
+  ]
+}
+```
+
+`source` is one of `project_declaration`, `option`, `workspace_directory`, `previous_build`, and `activated_environment`.
+A build that finds the index already current names the environment too.
 
 ## Rebuilding is lazy
 

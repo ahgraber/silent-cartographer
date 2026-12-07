@@ -3,10 +3,9 @@
 //! translation.
 //!
 //! Resolution meaning depends on the interpreter environment the index ran against, so the adapter
-//! resolves an environment explicitly — explicit path, then the activated `$VIRTUAL_ENV`, then a
-//! `.venv`/`venv` directory under the workspace root — and refuses with a typed error when none
-//! resolves. There is no silent fallback to a system interpreter: indexing against the wrong
-//! environment produces confidently wrong third-party resolution. The resolved environment's facts
+//! resolves an environment explicitly, by the rule [`resolve_environment`] states, and refuses with a
+//! typed error when none resolves. There is no silent fallback to a system interpreter:
+//! indexing against the wrong environment produces confidently wrong third-party resolution. The resolved environment's facts
 //! (interpreter version, path, installed-package fingerprint) ride the produced index as declared
 //! provenance so staleness can compare them.
 
@@ -78,18 +77,23 @@ impl PythonIndexer {
     }
 }
 
+/// The indexer a build or freshness check runs: the explicit choice, else the indexer recorded by
+/// the existing store, else scip-python. Nothing is probed.
+pub fn candidate_python_indexer(explicit: Option<PythonIndexer>, recorded: Option<PythonIndexer>) -> PythonIndexer {
+    explicit.or(recorded).unwrap_or(PythonIndexer::ScipPython)
+}
+
 /// Choose the indexer a build or freshness check runs and probe its version.
 ///
-/// The candidate is the explicit choice, else the indexer recorded by the existing store, else
-/// scip-python. Only the candidate is probed: when it is absent or unresponsive the probe's error
-/// passes through, and the other indexer is never tried, so a host's installed tools cannot change
-/// which indexer a store is built by.
+/// The candidate is [`candidate_python_indexer`]. Only the candidate is probed: when it is absent
+/// or unresponsive the probe's error passes through, and the other indexer is never tried, so a
+/// host's installed tools cannot change which indexer a store is built by.
 pub fn select_python_indexer(
     explicit: Option<PythonIndexer>,
     recorded: Option<PythonIndexer>,
     probe: impl Fn(PythonIndexer) -> Result<String, SemanticError>,
 ) -> Result<(PythonIndexer, String), SemanticError> {
-    let candidate = explicit.or(recorded).unwrap_or(PythonIndexer::ScipPython);
+    let candidate = candidate_python_indexer(explicit, recorded);
     probe(candidate).map(|version| (candidate, version))
 }
 
@@ -766,47 +770,252 @@ fn site_packages_dir(environment: &Path) -> Result<PathBuf, SemanticError> {
     )))
 }
 
-/// Resolve the Python environment for a workspace, in fixed precedence: an explicit path argument,
-/// then the activated `$VIRTUAL_ENV` (its value passed in by the caller — the process environment is
-/// read only at the outer edge, keeping this function pure and testable), then a `.venv/` or `venv/`
-/// directory under the workspace root.
+/// Where a resolved environment came from, in the rule's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentSource {
+    /// The environment the selected indexer's own project configuration declares.
+    ProjectDeclaration,
+    /// The `--environment` option.
+    Option,
+    /// A `.venv/` or `venv/` directory in the workspace root.
+    WorkspaceDirectory,
+    /// The environment the existing index was built against.
+    PreviousBuild,
+    /// The activated `$VIRTUAL_ENV`.
+    ActivatedEnvironment,
+}
+
+impl EnvironmentSource {
+    /// The name machine answers carry.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProjectDeclaration => "project_declaration",
+            Self::Option => "option",
+            Self::WorkspaceDirectory => "workspace_directory",
+            Self::PreviousBuild => "previous_build",
+            Self::ActivatedEnvironment => "activated_environment",
+        }
+    }
+
+    /// The wording human answers use.
+    pub fn in_words(self) -> &'static str {
+        match self {
+            Self::ProjectDeclaration => "project declaration",
+            Self::Option => "--environment option",
+            Self::WorkspaceDirectory => "workspace directory",
+            Self::PreviousBuild => "previous build",
+            Self::ActivatedEnvironment => "activated environment",
+        }
+    }
+}
+
+/// The canonical environment path a workspace resolves to, with the source that chose it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedEnvironment {
+    pub path: PathBuf,
+    pub source: EnvironmentSource,
+}
+
+/// An environment a project's own configuration names, with the configuration file that names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declaration {
+    pub environment: PathBuf,
+    pub file: PathBuf,
+}
+
+/// The environment the selected indexer will itself resolve from project configuration, if any.
+fn read_declaration(indexer: PythonIndexer, workspace_root: &Path) -> Result<Option<Declaration>, SemanticError> {
+    match indexer {
+        PythonIndexer::ScipPython => pyright_declaration(workspace_root),
+        PythonIndexer::TyScip => ty_declaration(workspace_root),
+    }
+}
+
+/// The environment scip-python takes from pyright configuration.
 ///
-/// Returns the canonical absolute path, so the same environment resolves to the same text regardless
-/// of how the workspace root or an explicit path was spelled; a path that cannot be canonicalized is
-/// returned as resolved.
+/// The nearest `pyrightconfig.json` at or above the workspace root is the only file read; without
+/// one, the nearest `pyproject.toml` is, through its `[tool.pyright]` table. A declaration exists
+/// only when both `venvPath` and `venv` are strings; a relative `venvPath` is relative to the
+/// configuration file's directory.
+pub fn pyright_declaration(workspace_root: &Path) -> Result<Option<Declaration>, SemanticError> {
+    let start = canonicalize_or(workspace_root);
+    if let Some(file) = nearest_file(&start, "pyrightconfig.json") {
+        let config = parse_jsonc_file(&file)?;
+        return Ok(pyright_environment(&config, file));
+    }
+    if let Some(file) = nearest_file(&start, "pyproject.toml") {
+        let project = parse_toml_file(&file)?;
+        return Ok(pyright_environment(&project["tool"]["pyright"], file));
+    }
+    Ok(None)
+}
+
+fn pyright_environment(config: &serde_json::Value, file: PathBuf) -> Option<Declaration> {
+    let venv_path = config.get("venvPath")?.as_str()?;
+    let venv = config.get("venv")?.as_str()?;
+    let environment = tidy(file.parent()?.join(venv_path).join(venv));
+    Some(Declaration { environment, file })
+}
+
+/// The environment ty-scip takes from ty configuration.
 ///
-/// Never falls back to a system interpreter: when none resolves, the typed refusal names all three
-/// mechanisms.
+/// Walking up from the workspace root, a directory's `ty.toml` is the configuration file; failing
+/// that, its `pyproject.toml` is, when it has a `[tool.ty]` table; otherwise the search continues.
+/// The file found is the only one read, for `environment.python`. A `python` naming an interpreter
+/// file stands for the environment two directories above it.
+pub fn ty_declaration(workspace_root: &Path) -> Result<Option<Declaration>, SemanticError> {
+    for dir in canonicalize_or(workspace_root).ancestors() {
+        let ty_toml = dir.join("ty.toml");
+        let (file, python) = if ty_toml.is_file() {
+            let config = parse_toml_file(&ty_toml)?;
+            let python = config["environment"]["python"].clone();
+            (ty_toml, python)
+        } else {
+            let pyproject = dir.join("pyproject.toml");
+            if !pyproject.is_file() {
+                continue;
+            }
+            let project = parse_toml_file(&pyproject)?;
+            if project["tool"]["ty"].is_null() {
+                continue;
+            }
+            let python = project["tool"]["ty"]["environment"]["python"].clone();
+            (pyproject, python)
+        };
+        let Some(python) = python.as_str() else {
+            return Ok(None);
+        };
+        let named = tidy(dir.join(python));
+        // Text arithmetic on purpose: resolving the interpreter's link would leave the environment.
+        let environment = match (named.is_file(), named.parent().and_then(Path::parent)) {
+            (true, Some(prefix)) => prefix.to_path_buf(),
+            _ => named,
+        };
+        return Ok(Some(Declaration { environment, file }));
+    }
+    Ok(None)
+}
+
+/// `path` without its `.` components, so a declared `.` names the directory itself.
+fn tidy(path: PathBuf) -> PathBuf {
+    path.components().collect()
+}
+
+/// The `name` file in `start` or the nearest ancestor of it that has one.
+fn nearest_file(start: &Path, name: &str) -> Option<PathBuf> {
+    start.ancestors().map(|dir| dir.join(name)).find(|file| file.is_file())
+}
+
+fn read_config_text(file: &Path) -> Result<String, SemanticError> {
+    std::fs::read_to_string(file).map_err(|e| {
+        SemanticError::Environment(format!(
+            "could not read the project configuration {} ({e}), so no index was built.",
+            file.display()
+        ))
+    })
+}
+
+fn unparseable(file: &Path, error: impl std::fmt::Display) -> SemanticError {
+    SemanticError::Environment(format!(
+        "the project configuration {} does not parse ({error}), so no index was built. Fix the file.",
+        file.display()
+    ))
+}
+
+fn parse_toml_file(file: &Path) -> Result<serde_json::Value, SemanticError> {
+    toml::from_str(&read_config_text(file)?).map_err(|e| unparseable(file, e))
+}
+
+/// A JSON file that may carry comments and trailing commas, as pyright accepts.
+fn parse_jsonc_file(file: &Path) -> Result<serde_json::Value, SemanticError> {
+    jsonc_parser::parse_to_serde_value(&read_config_text(file)?, &Default::default()).map_err(|e| unparseable(file, e))
+}
+
+/// Resolve the Python environment for a workspace, taking the first of these that applies:
+///
+/// 1. the environment the selected indexer's project configuration declares, which the indexer
+///    obeys whatever environment it is handed;
+/// 2. the `--environment` option (`option`), which must name the declared environment when there is
+///    one;
+/// 3. a `.venv/`, then a `venv/`, directory in the workspace root;
+/// 4. the environment the existing index was built against (`recorded`), while it is a directory;
+/// 5. the activated `$VIRTUAL_ENV`.
+///
+/// Returns the canonical absolute path, so the same environment resolves to the same text however
+/// it was spelled; a path that cannot be canonicalized is returned as resolved.
+///
+/// Never falls back to a system interpreter: every refusal is a typed [`SemanticError::Environment`]
+/// naming what to fix.
 pub fn resolve_environment(
-    explicit: Option<&Path>,
+    indexer: PythonIndexer,
+    option: Option<&Path>,
+    recorded: Option<&Path>,
     virtual_env: Option<&Path>,
     workspace_root: &Path,
-) -> Result<PathBuf, SemanticError> {
-    // An explicitly named environment is the user's word: it wins outright, and a missing one is a
-    // refusal to surface, never a reason to silently try the next mechanism.
-    if let Some(path) = explicit {
-        if path.is_dir() {
-            return Ok(canonicalize_or(path));
-        }
+) -> Result<ResolvedEnvironment, SemanticError> {
+    let resolved = |path: &Path, source| ResolvedEnvironment {
+        path: canonicalize_or(path),
+        source,
+    };
+    let declaration = read_declaration(indexer, workspace_root)?;
+    if let Some(declared) = &declaration
+        && !declared.environment.is_dir()
+    {
         return Err(SemanticError::Environment(format!(
-            "the explicit environment path {} is not a directory, so no index was built. Pass `--environment <virtualenv>` with an existing directory.",
-            path.display()
+            "the project declares the environment {} in {}, which is not a directory, so no index was built. \
+             Create the environment or correct the declaration.",
+            declared.environment.display(),
+            declared.file.display()
         )));
     }
-    // An activated environment is taken as-is: activation is the user's declaration of intent.
-    if let Some(path) = virtual_env {
-        return Ok(canonicalize_or(path));
+    // With a declaration, any other option is refused for the conflict, a missing path included, so
+    // the refusal names the declaration rather than inviting another directory that would also fail.
+    if let (Some(declared), Some(path)) = (&declaration, option)
+        && canonicalize_or(path) != canonicalize_or(&declared.environment)
+    {
+        return Err(SemanticError::Environment(format!(
+            "--environment {} differs from the environment {} that {} declares, and the indexer uses the \
+             declared one, so no index was built. Drop `--environment`, or change the declaration.",
+            path.display(),
+            declared.environment.display(),
+            declared.file.display()
+        )));
+    }
+    match (declaration, option) {
+        (Some(declared), _) => return Ok(resolved(&declared.environment, EnvironmentSource::ProjectDeclaration)),
+        (None, Some(path)) if !path.is_dir() => {
+            return Err(SemanticError::Environment(format!(
+                "the explicit environment path {} is not a directory, so no index was built. Pass `--environment <virtualenv>` with an existing directory.",
+                path.display()
+            )));
+        }
+        (None, Some(path)) => return Ok(resolved(path, EnvironmentSource::Option)),
+        (None, None) => {}
     }
     for candidate in [".venv", "venv"] {
         let dir = workspace_root.join(candidate);
         if dir.is_dir() {
-            return Ok(canonicalize_or(&dir));
+            return Ok(resolved(&dir, EnvironmentSource::WorkspaceDirectory));
         }
     }
+    if let Some(path) = recorded
+        && path.is_dir()
+    {
+        return Ok(resolved(path, EnvironmentSource::PreviousBuild));
+    }
+    // Last, because an activated environment does not say which workspace it belongs to.
+    if let Some(path) = virtual_env {
+        return Ok(resolved(path, EnvironmentSource::ActivatedEnvironment));
+    }
     Err(SemanticError::Environment(format!(
-        "no Python environment resolved for {}, so no index was built. Pass `--environment <virtualenv>`, activate one \
-         (set $VIRTUAL_ENV), or create a .venv/ (or venv/) directory in the workspace root.",
-        workspace_root.display()
+        "no Python environment resolved for {}, so no index was built. Declare one in the project's {} configuration, \
+         pass `--environment <virtualenv>`, create a .venv/ (or venv/) directory in the workspace root, \
+         or activate one (set $VIRTUAL_ENV).",
+        workspace_root.display(),
+        match indexer {
+            PythonIndexer::ScipPython => "pyright",
+            PythonIndexer::TyScip => "ty",
+        }
     )))
 }
 
@@ -1654,62 +1863,354 @@ mod tests {
         assert!(text.contains("--environment"), "{text}");
     }
 
-    // Precedence among the three environment-resolution mechanisms: an explicit path outranks an
-    // activated $VIRTUAL_ENV, which outranks the workspace's .venv, which outranks a bare venv
-    // directory.
-    #[test]
-    fn env_resolution_prefers_explicit_then_virtual_env_then_dot_venv() {
-        let (_root_guard, root) = canonical_tempdir();
-        std::fs::create_dir(root.join(".venv")).unwrap();
-        std::fs::create_dir(root.join("venv")).unwrap();
-        let (_explicit_guard, explicit) = canonical_tempdir();
-        let (_active_guard, active) = canonical_tempdir();
-        // Every input is reached through a symbolic link, so each result is canonical only through
-        // resolution. (`PathBuf` equality ignores `.` components, so a `/./` spelling would not show it.)
-        let (_links_guard, links) = canonical_tempdir();
-        let linked = |path: &Path| {
-            let link = links.join(path.file_name().unwrap());
-            if !link.exists() {
-                std::os::unix::fs::symlink(path, &link).unwrap();
-            }
-            link
-        };
-
-        // All three mechanisms available: the explicit path wins.
-        let resolved = resolve_environment(Some(&linked(&explicit)), Some(&linked(&active)), &linked(&root)).unwrap();
-        assert_eq!(resolved, explicit, "explicit path outranks $VIRTUAL_ENV and .venv");
-
-        // No explicit path: the activated $VIRTUAL_ENV wins over the workspace's .venv.
-        let resolved = resolve_environment(None, Some(&linked(&active)), &linked(&root)).unwrap();
-        assert_eq!(resolved, active, "$VIRTUAL_ENV outranks .venv");
-
-        // Neither: the workspace's .venv is found, preferred over venv.
-        let resolved = resolve_environment(None, None, &linked(&root)).unwrap();
-        assert_eq!(resolved, root.join(".venv"), ".venv outranks venv");
-
-        // With .venv gone, venv resolves.
-        std::fs::remove_dir(root.join(".venv")).unwrap();
-        let resolved = resolve_environment(None, None, &linked(&root)).unwrap();
-        assert_eq!(resolved, root.join("venv"), "venv is the final directory candidate");
+    fn write_file(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 
-    // A refusal when no mechanism resolves an environment names every mechanism it tried, so the
-    // caller knows what to fix.
+    const PYRIGHT_KEYS: &str = r#"{"venvPath": ".", "venv": "declared"}"#;
+
+    fn pyright_pyproject(venv_path: &str, venv: &str) -> String {
+        format!("[tool.pyright]\nvenvPath = \"{venv_path}\"\nvenv = \"{venv}\"\n")
+    }
+
+    fn ty_toml(python: &str) -> String {
+        format!("[environment]\npython = \"{python}\"\n")
+    }
+
+    fn ty_pyproject(python: &str) -> String {
+        format!("[tool.ty.environment]\npython = \"{python}\"\n")
+    }
+
+    #[test]
+    fn pyright_config_outranks_pyproject_even_from_a_parent_directory() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("ws");
+        write_file(&root.join("pyproject.toml"), &pyright_pyproject(".", "from-pyproject"));
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("from-pyproject"));
+        assert_eq!(declared.file, root.join("pyproject.toml"));
+
+        write_file(&top.join("pyrightconfig.json"), PYRIGHT_KEYS);
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, top.join("declared"));
+        assert_eq!(declared.file, top.join("pyrightconfig.json"));
+    }
+
+    // A nearer file without environment keys hides a farther file that has them.
+    #[test]
+    fn pyright_reads_only_the_nearest_file() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("ws");
+        write_file(&top.join("pyproject.toml"), &pyright_pyproject(".", "declared"));
+        write_file(&root.join("pyproject.toml"), "[project]\nname = \"x\"\n");
+        assert_eq!(pyright_declaration(&root).unwrap(), None);
+
+        std::fs::remove_file(top.join("pyproject.toml")).unwrap();
+        write_file(&top.join("pyrightconfig.json"), PYRIGHT_KEYS);
+        write_file(&root.join("pyrightconfig.json"), "{}");
+        assert_eq!(pyright_declaration(&root).unwrap(), None);
+    }
+
+    #[test]
+    fn pyright_relative_venv_path_resolves_from_the_file() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("a/ws");
+        std::fs::create_dir_all(&root).unwrap();
+        write_file(&top.join("pyproject.toml"), &pyright_pyproject("envs", "main"));
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, top.join("envs/main"));
+    }
+
+    #[test]
+    fn pyright_needs_both_keys() {
+        let (_guard, root) = canonical_tempdir();
+        for config in [
+            r#"{"venv": "declared"}"#,
+            r#"{"venvPath": "."}"#,
+            r#"{"venvPath": ".", "venv": 3}"#,
+        ] {
+            write_file(&root.join("pyrightconfig.json"), config);
+            assert_eq!(pyright_declaration(&root).unwrap(), None, "{config}");
+        }
+    }
+
+    #[test]
+    fn pyright_config_accepts_comments_and_trailing_commas() {
+        let (_guard, root) = canonical_tempdir();
+        write_file(
+            &root.join("pyrightconfig.json"),
+            "{\n  // the environment\n  \"venvPath\": \".\", /* base */\n  \"venv\": \"declared\",\n}\n",
+        );
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("declared"));
+    }
+
+    #[test]
+    fn an_unparseable_configuration_file_refuses_naming_it() {
+        type Reader = fn(&Path) -> Result<Option<Declaration>, SemanticError>;
+        let cases: [(&str, &str, Reader); 4] = [
+            ("pyrightconfig.json", "{\"venv\": ", pyright_declaration),
+            ("pyproject.toml", "[tool.pyright\n", pyright_declaration),
+            ("ty.toml", "environment = = 1\n", ty_declaration),
+            ("pyproject.toml", "[tool.ty\n", ty_declaration),
+        ];
+        for (name, text, read) in cases {
+            let (_guard, root) = canonical_tempdir();
+            write_file(&root.join(name), text);
+            let err = read(&root).expect_err("an unparseable file refuses");
+            assert!(matches!(err, SemanticError::Environment(_)), "{err:?}");
+            let message = err.to_string();
+            assert!(message.contains(&root.join(name).display().to_string()), "{message}");
+            assert!(message.contains("no index was built"), "{message}");
+        }
+    }
+
+    #[test]
+    fn ty_toml_outranks_pyproject_and_the_nearest_file_wins() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("ws");
+        write_file(&top.join("ty.toml"), &ty_toml("parent-env"));
+        write_file(&root.join("pyproject.toml"), &ty_pyproject("from-pyproject"));
+        let declared = ty_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("from-pyproject"));
+
+        write_file(&root.join("ty.toml"), &ty_toml("from-ty-toml"));
+        let declared = ty_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("from-ty-toml"));
+        assert_eq!(declared.file, root.join("ty.toml"));
+
+        std::fs::remove_file(root.join("ty.toml")).unwrap();
+        std::fs::remove_file(root.join("pyproject.toml")).unwrap();
+        let declared = ty_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, top.join("parent-env"));
+    }
+
+    // A `[tool.ty]` table without an environment ends the search with no declaration.
+    #[test]
+    fn ty_search_skips_a_pyproject_without_a_tool_ty_table() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("ws");
+        write_file(&top.join("ty.toml"), &ty_toml("parent-env"));
+        write_file(&root.join("pyproject.toml"), "[project]\nname = \"x\"\n");
+        let declared = ty_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, top.join("parent-env"));
+
+        write_file(&root.join("pyproject.toml"), "[tool.ty.rules]\n");
+        assert_eq!(ty_declaration(&root).unwrap(), None);
+    }
+
+    #[test]
+    fn ty_interpreter_path_gives_its_environment_without_resolving_links() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("ws");
+        let real = top.join("elsewhere/python3");
+        write_file(&real, "");
+        let bin = root.join("env/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&real, bin.join("python")).unwrap();
+        write_file(&root.join("ty.toml"), &ty_toml("env/bin/python"));
+        let declared = ty_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("env"));
+    }
+
+    fn declare_pyright(root: &Path, name: &str) -> PathBuf {
+        write_file(
+            &root.join("pyrightconfig.json"),
+            &format!("{{\"venvPath\": \".\", \"venv\": \"{name}\"}}"),
+        );
+        let environment = root.join(name);
+        std::fs::create_dir_all(&environment).unwrap();
+        environment
+    }
+
+    fn resolve(
+        root: &Path,
+        option: Option<&Path>,
+        recorded: Option<&Path>,
+        virtual_env: Option<&Path>,
+    ) -> Result<ResolvedEnvironment, SemanticError> {
+        resolve_environment(PythonIndexer::ScipPython, option, recorded, virtual_env, root)
+    }
+
+    // Each assertion removes the winner of the one before.
+    #[test]
+    fn env_resolution_follows_the_rule_order() {
+        let (_guard, root) = canonical_tempdir();
+        let declared = declare_pyright(&root, "declared");
+        let option = root.join("option-env");
+        let recorded = root.join("recorded-env");
+        let active = root.join("active-env");
+        for dir in [".venv", "venv", "option-env", "recorded-env", "active-env"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        let source = |option: Option<&Path>, recorded: Option<&Path>, active: Option<&Path>| {
+            resolve(&root, option, recorded, active).map(|r| (r.path, r.source))
+        };
+
+        // The option names a different environment than the declaration: refused, never ranked.
+        assert!(source(Some(&option), Some(&recorded), Some(&active)).is_err());
+        assert_eq!(
+            source(None, Some(&recorded), Some(&active)).unwrap(),
+            (declared, EnvironmentSource::ProjectDeclaration)
+        );
+
+        std::fs::remove_file(root.join("pyrightconfig.json")).unwrap();
+        assert_eq!(
+            source(Some(&option), Some(&recorded), Some(&active)).unwrap(),
+            (option.clone(), EnvironmentSource::Option)
+        );
+        assert_eq!(
+            source(None, Some(&recorded), Some(&active)).unwrap(),
+            (root.join(".venv"), EnvironmentSource::WorkspaceDirectory)
+        );
+
+        std::fs::remove_dir(root.join(".venv")).unwrap();
+        assert_eq!(
+            source(None, Some(&recorded), Some(&active)).unwrap(),
+            (root.join("venv"), EnvironmentSource::WorkspaceDirectory)
+        );
+
+        std::fs::remove_dir(root.join("venv")).unwrap();
+        assert_eq!(
+            source(None, Some(&recorded), Some(&active)).unwrap(),
+            (recorded.clone(), EnvironmentSource::PreviousBuild)
+        );
+
+        // A recorded path that is not a directory is skipped.
+        assert_eq!(
+            source(None, Some(&root.join("gone")), Some(&active)).unwrap(),
+            (active.clone(), EnvironmentSource::ActivatedEnvironment)
+        );
+    }
+
+    #[test]
+    fn env_resolution_returns_canonical_paths_and_accepts_the_declared_directory_as_option() {
+        let (_guard, root) = canonical_tempdir();
+        let declared = declare_pyright(&root, "declared");
+        let (_links_guard, links) = canonical_tempdir();
+        let link = links.join("alias");
+        std::os::unix::fs::symlink(&declared, &link).unwrap();
+        let resolved = resolve(&root, Some(&link), None, None).unwrap();
+        assert_eq!(resolved.path, declared);
+        assert_eq!(resolved.source, EnvironmentSource::ProjectDeclaration);
+    }
+
     #[test]
     fn env_resolution_refuses_when_nothing_resolves() {
         let (_root_guard, root) = canonical_tempdir();
-        let err = resolve_environment(None, None, &root).expect_err("nothing resolves");
+        let err = resolve(&root, None, None, None).expect_err("nothing resolves");
         assert!(
             matches!(err, SemanticError::Environment(_)),
             "typed environment refusal, got: {err:?}"
         );
         let message = err.to_string();
-        for mechanism in ["--environment", "VIRTUAL_ENV", ".venv"] {
-            assert!(
-                message.contains(mechanism),
-                "the refusal names the {mechanism} mechanism: {message}"
-            );
+        for remedy in ["pyright", "--environment", "VIRTUAL_ENV", ".venv"] {
+            assert!(message.contains(remedy), "the refusal names {remedy}: {message}");
         }
+    }
+
+    #[test]
+    fn env_resolution_refusals_name_the_path_or_the_declaration() {
+        let (_guard, root) = canonical_tempdir();
+        let missing = root.join("missing");
+        let err = resolve(&root, Some(&missing), None, None).expect_err("a missing option refuses");
+        assert!(matches!(err, SemanticError::Environment(_)), "{err:?}");
+        assert!(err.to_string().contains(&missing.display().to_string()), "{err}");
+
+        let declared = declare_pyright(&root, "declared");
+        let other = root.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let err = resolve(&root, Some(&other), None, None).expect_err("a conflicting option refuses");
+        assert!(matches!(err, SemanticError::Environment(_)), "{err:?}");
+        let message = err.to_string();
+        for named in [&other, &declared, &root.join("pyrightconfig.json")] {
+            assert!(message.contains(&named.display().to_string()), "{message}");
+        }
+
+        // A missing option under a declaration conflicts with it: another directory would fail too.
+        let err = resolve(&root, Some(&missing), None, None).expect_err("a missing option refuses");
+        let message = err.to_string();
+        for named in [&missing, &declared, &root.join("pyrightconfig.json")] {
+            assert!(message.contains(&named.display().to_string()), "{message}");
+        }
+        assert!(!message.contains("existing directory"), "{message}");
+
+        std::fs::remove_dir(&declared).unwrap();
+        let err = resolve(&root, None, None, None).expect_err("a declared non-directory refuses");
+        assert!(matches!(err, SemanticError::Environment(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains(&declared.display().to_string()), "{message}");
+        assert!(message.contains("pyrightconfig.json"), "{message}");
+    }
+
+    #[test]
+    fn env_resolution_matches_the_rule_over_every_combination() {
+        #[derive(Clone, Copy)]
+        enum Recorded {
+            Absent,
+            Missing,
+            Directory,
+        }
+        let mut combinations = 0;
+        for bits in 0..16u8 {
+            for recorded_case in [Recorded::Absent, Recorded::Missing, Recorded::Directory] {
+                for virtual_env_present in [false, true] {
+                    let [declaration, option, dot_venv, venv] = [0, 1, 2, 3].map(|bit| bits & (1 << bit) != 0);
+                    let (_guard, root) = canonical_tempdir();
+                    let make = |name: &str| {
+                        let dir = root.join(name);
+                        std::fs::create_dir(&dir).unwrap();
+                        dir
+                    };
+                    let declared = declaration.then(|| declare_pyright(&root, "declared"));
+                    let option_dir = option.then(|| make("option-env"));
+                    let dot_venv_dir = dot_venv.then(|| make(".venv"));
+                    let venv_dir = venv.then(|| make("venv"));
+                    let recorded_path = match recorded_case {
+                        Recorded::Absent => None,
+                        Recorded::Missing => Some(root.join("recorded-gone")),
+                        Recorded::Directory => Some(make("recorded-env")),
+                    };
+                    let active = virtual_env_present.then(|| root.join("active-env"));
+
+                    let expected = if declared.is_some() && option_dir.is_some() {
+                        None
+                    } else {
+                        declared
+                            .clone()
+                            .map(|path| (path, EnvironmentSource::ProjectDeclaration))
+                            .or(option_dir.clone().map(|path| (path, EnvironmentSource::Option)))
+                            .or(dot_venv_dir.map(|path| (path, EnvironmentSource::WorkspaceDirectory)))
+                            .or(venv_dir.map(|path| (path, EnvironmentSource::WorkspaceDirectory)))
+                            .or(matches!(recorded_case, Recorded::Directory)
+                                .then(|| recorded_path.clone().unwrap())
+                                .map(|path| (path, EnvironmentSource::PreviousBuild)))
+                            .or(active
+                                .clone()
+                                .map(|path| (path, EnvironmentSource::ActivatedEnvironment)))
+                    };
+                    let outcome = resolve(
+                        &root,
+                        option_dir.as_deref(),
+                        recorded_path.as_deref(),
+                        active.as_deref(),
+                    );
+                    match (outcome, expected) {
+                        (Ok(resolved), Some((path, source))) => {
+                            assert_eq!((resolved.path, resolved.source), (path, source));
+                        }
+                        (Err(SemanticError::Environment(_)), None) => {}
+                        (outcome, expected) => panic!(
+                            "declaration={declaration} option={option} .venv={dot_venv} venv={venv} \
+                             active={virtual_env_present}: got {outcome:?}, expected {expected:?}"
+                        ),
+                    }
+                    combinations += 1;
+                }
+            }
+        }
+        assert_eq!(combinations, 96);
     }
 
     #[test]

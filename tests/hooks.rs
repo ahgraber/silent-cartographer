@@ -36,7 +36,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use support::{prepend_path, write_indexing_stub};
+use support::{fake_venv, prepend_path, write_indexing_stub};
 
 /// Apply the developer's own git config isolation (`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM`/
 /// `GIT_CONFIG_NOSYSTEM`) to `cmd`.
@@ -1615,6 +1615,79 @@ fn a_failed_refresh_does_not_fail_a_branch_checkout() {
         stderr.contains("stale") && stderr.contains("c10r build"),
         "the failure says the index is stale and names the refresh command: {stderr}"
     );
+}
+
+// _(Scenario: A refresh hook keeps the workspace environment)_
+#[cfg(unix)]
+#[test]
+fn a_refresh_hook_keeps_the_workspace_environment() {
+    let repo = TestRepo::new();
+    std::fs::write(repo.path().join("pyproject.toml"), "# fixture manifest\n").unwrap();
+    std::fs::write(repo.path().join("app.py"), "x = 1\n").unwrap();
+    let venv = fake_venv(repo.path(), ".venv");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let activated = fake_venv(elsewhere.path(), "env");
+    let stubs = tempfile::tempdir().unwrap();
+    write_indexing_stub(stubs.path(), "scip-python", "0.6.0");
+    let path = prepend_path(&[&c10r_bin_dir(), stubs.path()]);
+
+    let recorded_environment = |repo: &TestRepo| -> serde_json::Value {
+        let out = repo
+            .c10r()
+            .args(["--json", "status"])
+            .env("PATH", &path)
+            .env_remove("VIRTUAL_ENV")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["environment_inputs"].clone()
+    };
+
+    let build = repo
+        .c10r()
+        .args(["build", "--language", "python"])
+        .env("PATH", &path)
+        .env_remove("VIRTUAL_ENV")
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let before = recorded_environment(&repo);
+    assert_eq!(
+        before[0]["value"].as_str().map(PathBuf::from),
+        Some(venv.canonicalize().unwrap()),
+        "the index is built against the workspace's own environment: {before}"
+    );
+    let install = repo.c10r().args(["hooks", "install"]).output().unwrap();
+    assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+
+    std::fs::write(repo.path().join("app.py"), "x = 2\n").unwrap();
+    repo.git(&["add", "-A"]);
+    let mut commit = Command::new("git");
+    isolate_git_config(&mut commit)
+        .args([
+            "-c",
+            "user.email=hooks-test@example.com",
+            "-c",
+            "user.name=Hooks Test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "change",
+        ])
+        .current_dir(repo.path())
+        .env("PATH", &path)
+        .env("VIRTUAL_ENV", &activated);
+    let output = commit.output().unwrap();
+    assert!(output.status.success(), "{}", combined_output(&output));
+    assert!(
+        combined_output(&output).lines().any(|line| line.starts_with("built:")),
+        "the hook rebuilt the index: {}",
+        combined_output(&output)
+    );
+    assert_eq!(recorded_environment(&repo), before);
 }
 
 // _(Hook builds and the stale refresh command use the backend the index records)_ — a workspace with

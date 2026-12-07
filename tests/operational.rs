@@ -878,6 +878,7 @@ fn build_outcome_renders_distinguish_a_skip_from_a_build() {
         rebuilt: false,
         replaced_store: None,
         removed_temporary_stores: Vec::new(),
+        environment_inputs: Vec::new(),
     };
     let line = silent_cartographer::commands::build_outcome_line(&skip);
     assert!(line.contains("already current"), "the skip line says so: {line}");
@@ -892,6 +893,7 @@ fn build_outcome_renders_distinguish_a_skip_from_a_build() {
         rebuilt: true,
         replaced_store: None,
         removed_temporary_stores: Vec::new(),
+        environment_inputs: Vec::new(),
     };
     let line = silent_cartographer::commands::build_outcome_line(&built);
     assert!(
@@ -4058,6 +4060,7 @@ fn a_non_forced_builds_json_carries_neither_new_key() {
             "aligned",
             "changed_during_build",
             "duplicate_ambiguous",
+            "environment_inputs",
             "rebuilt",
             "semantic_only",
             "syntax_only",

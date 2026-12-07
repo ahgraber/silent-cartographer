@@ -79,6 +79,10 @@ duplicated descriptor groups: 0
 semantic index: <model> corpus definition 2 chunk size 512 overlap 64
 ```
 
+For a Python index, the output also carries an `environment:` line naming the interpreter environment the index was built against.
+Under `--json`, `"environment_inputs"` carries the same path as `{"name": "interpreter_environment", "value": <path>}`; the list is empty for a Rust index.
+The recorded path is reported even when the environment in effect differs, which `stale_environment` then reports.
+
 With `--detail`, the human output also names each file on a `changed:`, `added:`, or `removed:` line, and discloses truncation with the cursor that resumes the list.
 For an index with two edited files, one new file, and one deleted file, `status --detail --limit 3` prints:
 

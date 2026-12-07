@@ -600,6 +600,18 @@ pub fn write_indexing_stub(dir: &std::path::Path, name: &str, version: &str) -> 
     path
 }
 
+/// A fake Python environment named `name` under `parent`: a version-answering `bin/python` and a
+/// site-packages directory holding one distribution, enough for c10r to read its facts. Returned
+/// canonical, the spelling c10r records and reports.
+pub fn fake_venv(parent: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let venv = parent.join(name);
+    let bin = venv.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_indexing_stub(&bin, "python", "Python 3.12.0");
+    std::fs::create_dir_all(venv.join("lib/python3.12/site-packages/foo-1.0.dist-info")).unwrap();
+    venv.canonicalize().unwrap()
+}
+
 /// Write an executable stub tool that is present but never answers `--version`, so a readiness probe
 /// of it times out.
 pub fn write_hanging_stub(dir: &std::path::Path, name: &str) -> std::path::PathBuf {

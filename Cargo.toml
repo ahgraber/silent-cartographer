@@ -57,6 +57,10 @@ thiserror = "2"
 proctitle = "0.1"
 # Free-space and process-liveness probes (`statvfs`, `kill`).
 libc = "0.2"
+# Python indexers' project configuration: `pyproject.toml` / `ty.toml`, and `pyrightconfig.json`,
+# which pyright accepts with comments and trailing commas.
+toml = "1.2.3"
+jsonc-parser = { version = "0.34.2", features = ["serde"] }
 
 [build-dependencies]
 # The model-payload fetch/verify script: manifest parsing and checksum verification.

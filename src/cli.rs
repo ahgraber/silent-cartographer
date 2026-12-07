@@ -640,8 +640,9 @@ pub struct BuildArgs {
     #[arg(long, value_enum)]
     pub python_indexer: Option<PythonIndexerArg>,
 
-    /// An explicit interpreter-environment path (meaningful for the Python backend). Overrides
-    /// `$VIRTUAL_ENV` and the workspace's `.venv`/`venv` directories.
+    /// An explicit interpreter-environment path (meaningful for the Python backend). Overrides the
+    /// workspace's `.venv`/`venv` directories, the previous build's environment, and `$VIRTUAL_ENV`;
+    /// refused when it differs from an environment the project's indexer configuration declares.
     #[arg(long)]
     pub environment: Option<PathBuf>,
 
