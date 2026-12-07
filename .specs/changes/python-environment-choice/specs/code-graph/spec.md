@@ -73,6 +73,12 @@ Serves: one-environment-per-workspace
 - **WHEN** a build runs again without `--environment`, with `$VIRTUAL_ENV` naming another environment
 - **THEN** the index resolves against the environment the existing index was built against
 
+#### Scenario: Another workspace's index does not name the environment
+
+- **GIVEN** an index built for another workspace against an environment chosen with `--environment`, and a Python workspace with no declaration and no `.venv` or `venv` directory
+- **WHEN** this workspace is built over that index without `--environment`, with `$VIRTUAL_ENV` naming an environment
+- **THEN** the index resolves against the activated environment
+
 #### Scenario: A removed recorded environment is not reused
 
 - **GIVEN** a Python workspace with no declaration and no `.venv` or `venv` directory, whose index was built against an environment that has since been deleted

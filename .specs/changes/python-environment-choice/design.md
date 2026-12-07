@@ -36,7 +36,9 @@ Today the build resolves the environment before it selects the indexer.
 
 ### Decision: Read declarations exactly as each indexer reads them
 
-**Chosen:** For scip-python, read `pyrightconfig.json` in the workspace root if it exists, else `[tool.pyright]` in the workspace root's `pyproject.toml`.
+**Chosen:** For scip-python, search the workspace root and then each parent directory for the nearest `pyrightconfig.json`.
+If no directory has one, search the same directories for the nearest `pyproject.toml`, and read its `[tool.pyright]` table.
+The file found is the only file read: a nearer file without environment keys hides a farther file that has them.
 A declaration exists when both `venvPath` and `venv` are set; the environment is `venvPath/venv`, with a relative `venvPath` taken from the configuration file's directory.
 For ty-scip, search the workspace root and then each parent directory for the nearest `ty.toml`, or `pyproject.toml` with a `[tool.ty]` table; in that file, read `environment.python` (`[environment]` in `ty.toml`, `[tool.ty.environment]` in `pyproject.toml`), relative to the file's directory.
 When `python` names an interpreter file, the environment is the directory two levels above it (`<env>/bin/python` gives `<env>`), without resolving the interpreter's symbolic link.
@@ -48,8 +50,55 @@ Each rule follows the indexer's documentation, and task group 1 confirms the cas
 
 - Refuse whenever a declaration exists and differs from the resolved environment: correct, but it makes the user restate in a flag what the project already states.
 
-OPEN QUESTION: whether scip-python 0.6.6 searches parent directories for `pyrightconfig.json` or `pyproject.toml`, and whether it honors `venv` without `venvPath`.
-Task 1.1 answers both; the reader follows the observed behavior, and this section records the result.
+**Observed behavior (2026-12-06):** Each case ran the indexer from the workspace root with `VIRTUAL_ENV` and `PATH` set to a third environment, as c10r runs it.
+Each environment held a package of the same name that defines a function only that environment has, so the reference the indexer resolved identifies the environment.
+
+scip-python 0.6.6:
+
+| Case                                                                                                 | Resolved environment                             |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `pyrightconfig.json` with `venvPath` and `venv`                                                      | declared                                         |
+| `[tool.pyright]` with `venvPath` and `venv`                                                          | declared                                         |
+| both files in the workspace root, naming different environments                                      | the `pyrightconfig.json` one                     |
+| `pyrightconfig.json` without environment keys, and `[tool.pyright]` with them, in the workspace root | passed                                           |
+| `venv` without `venvPath`, in either file, including a `venv` directory in the workspace root        | passed                                           |
+| `venvPath` without `venv`                                                                            | passed                                           |
+| `[tool.pyright]` in the parent directory only                                                        | declared, with `venvPath` relative to the parent |
+| `pyrightconfig.json` in the parent directory only                                                    | declared                                         |
+| `pyrightconfig.json` two directories up                                                              | declared                                         |
+| parent `[tool.pyright]` with the keys, workspace `pyproject.toml` without a `[tool.pyright]` table   | passed                                           |
+| parent `[tool.pyright]` with the keys, workspace `[tool.pyright]` without them                       | passed                                           |
+| parent `pyrightconfig.json`, workspace `pyproject.toml` with or without `[tool.pyright]`             | declared                                         |
+| `pyrightconfig.json` with comments and a trailing comma                                              | declared                                         |
+| absolute `venvPath`                                                                                  | declared                                         |
+| declared environment does not exist                                                                  | passed, with no error                            |
+| `pyrightconfig.json` that does not parse                                                             | none: no import resolved                         |
+| `pyproject.toml` that does not parse                                                                 | passed                                           |
+
+ty-scip 0.1.0:
+
+| Case                                                                                               | Resolved environment                      |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `ty.toml` naming an environment directory, relative                                                | declared                                  |
+| `ty.toml` naming `<env>/bin/python`, a symbolic link to an interpreter outside the environment     | declared                                  |
+| `[tool.ty.environment]` naming a directory or an interpreter                                       | declared                                  |
+| both files in the workspace root, naming different environments                                    | the `ty.toml` one                         |
+| `ty.toml` without `environment.python`, and `[tool.ty.environment]` with it, in the workspace root | passed                                    |
+| `ty.toml` or `[tool.ty.environment]` in the parent directory only                                  | declared, relative to the parent          |
+| parent declaration, workspace `pyproject.toml` without a `[tool.ty]` table                         | declared                                  |
+| parent declaration, workspace `pyproject.toml` with a `[tool.ty]` table and no environment         | passed                                    |
+| absolute path                                                                                      | declared                                  |
+| declared path does not exist                                                                       | the indexer fails, naming the declaration |
+| `ty.toml` that does not parse                                                                      | the indexer fails, naming the file        |
+| `pyproject.toml` that does not parse, in the parent directory of a workspace without configuration | the indexer fails, naming the file        |
+| the same, behind a workspace `pyproject.toml` without a `[tool.ty]` table                          | the indexer fails, naming the file        |
+
+scip-python 0.6.6 passes the environment it is given when the parent directory's `pyproject.toml` does not parse.
+
+The readers follow these results.
+c10r refuses a declared path that is not a directory for both indexers, although scip-python ignores it, because the user stated an environment that cannot be used.
+c10r refuses a file that does not parse for both indexers and both file names.
+For a `pyproject.toml` that scip-python ignores, this refusal is stricter than the indexer; it avoids a second rule for which unparseable files the upward search skips.
 
 ### Decision: Rule order
 
@@ -66,6 +115,22 @@ The recorded environment ranks above `$VIRTUAL_ENV`, so an MCP rebuild or a refr
 
 - Recorded environment above `.venv`: a mistaken `--environment` would persist through every rebuild, which is the 2026-12-02 failure in another form.
 - `$VIRTUAL_ENV` above `.venv`, as today: it reproduces the 2026-12-02 failure, and the refresh hooks switch an index to the committer's environment.
+
+With a declaration, an `--environment` that names another path is refused for the conflict before the path is checked, so a path that does not exist gets the refusal that names the declaration.
+
+### Decision: Only the workspace's own index supplies the recorded environment
+
+**Chosen:** The recorded environment is taken from the index at `--db` only when that index records the workspace root being built or queried.
+The indexer and the language a build takes from the index at `--db` do not depend on the recorded root.
+
+**Rationale:** An environment recorded for another root describes another project, so using it would index this workspace against that project's packages.
+A moved or copied workspace also records another root; for it, forgetting the environment is safe, because a path chosen from the old location may not apply.
+The indexer and the language keep their behavior, so a moved workspace keeps its indexer, and the refresh hooks of a moved workspace with two project manifests keep working.
+Sharing one `--db` between projects is not supported (user decision, 2026-12-06).
+
+**Alternatives considered:**
+
+- Apply the root check to the indexer and the language as well: a moved workspace would silently return to scip-python, and its refresh hooks would fail when it has two project manifests, to serve a shared `--db` that is not supported.
 
 ### Decision: Machine-answer shape
 
@@ -131,9 +196,15 @@ MCP server: run() --(environment without VIRTUAL_ENV)--> c10r
 
 - **A declaration the reader misreads**: the recorded environment again differs from the one the index used.
   Mitigation: task group 1 pins each reader rule against the real indexers, and the integration tests drive real configuration files.
-- **ty's parent-directory search reaches outside the workspace**: a monorepo's top-level `pyproject.toml` can choose the environment for a nested workspace.
-  This matches what ty does, so the recorded environment stays correct; `build` names it, so the choice is visible.
+- **The indexers' parent-directory search reaches outside the workspace**: a monorepo's top-level configuration file can choose the environment for a nested workspace.
+  Both indexers do this, so the recorded environment stays correct; `build` names it, so the choice is visible.
 - **A declared `sys.prefix` directory such as `/usr`**: `environment_facts` may not find a `site-packages` directory and refuses as an unresolvable environment.
   The refusal names the declaration, so the user can see the cause.
 - **A workspace without its own environment, first built through MCP**: no source names an environment, so the build refuses, and the refusal's remedies (`--environment`, a declaration, a `.venv`) need a terminal or a file edit.
   This is preferred to indexing against the server's environment.
+
+## Spec Changes
+
+- code-graph, "One rule resolves the Python environment": added the scenario "Another workspace's index does not name the environment".
+  Source: the requirement's own text, "the existing index of the workspace", found unenforced in review.
+  Approved by the user on 2026-12-06.

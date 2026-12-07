@@ -95,3 +95,5 @@ A test with a prototype of this change made every MCP scenario resolve the same 
   Decided by the user on 2026-12-05.
 - No warning when an activated environment overrides the workspace's own: under the new rule, an activated environment never overrides a workspace environment.
   Decided by the user on 2026-12-05.
+- The recorded environment comes only from an index recorded for the workspace being built or queried; the indexer and the language a build reads from the index at `--db` are unchanged, and sharing one `--db` between projects is not supported.
+  Decided by the user on 2026-12-06.
