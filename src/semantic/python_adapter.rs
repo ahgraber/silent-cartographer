@@ -10,6 +10,7 @@
 //! provenance so staleness can compare them.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -113,14 +114,14 @@ pub struct PythonAdapter {
     /// The tool version, discovered once at construction.
     version: String,
     /// The resolved interpreter environment the index runs against.
-    environment: PathBuf,
+    environment: ResolvedEnvironment,
     /// The project name stamped into every emitted symbol's package segment (the workspace
     /// identity), passed unconditionally as `--project-name`.
     project_name: String,
 }
 
 /// The consequence and remedy for an environment directory that cannot be read.
-const BROKEN_ENVIRONMENT: &str = "The environment looks broken; pass `--environment <virtualenv>` or recreate it.";
+const BROKEN_ENVIRONMENT: &str = "The environment looks broken; recreate it.";
 
 impl PythonAdapter {
     /// Construct an adapter for `indexer`, run through `executable` (production callers pass
@@ -132,7 +133,7 @@ impl PythonAdapter {
     pub fn new(
         indexer: PythonIndexer,
         executable: impl Into<String>,
-        environment: PathBuf,
+        environment: ResolvedEnvironment,
         project_name: impl Into<String>,
     ) -> Result<Self, SemanticError> {
         let executable = executable.into();
@@ -189,7 +190,8 @@ impl PythonAdapter {
     pub fn write_scip_index(&self, project_root: &Path, output: &Path) -> Result<(), SemanticError> {
         // Run with the resolved environment's interpreter active: its bin/ first on PATH and
         // VIRTUAL_ENV set for the child, exactly what an activated venv provides.
-        let child_path = prepend_to_path(&self.environment.join("bin"))?;
+        let child_path =
+            prepend_to_path(&self.environment.path.join("bin")).map_err(|e| self.environment.with_remedy(e))?;
         let name = self.indexer.analyzer_name();
         let unavailable = |e: std::io::Error| {
             SemanticError::Unavailable(format!(
@@ -210,7 +212,7 @@ impl PythonAdapter {
             .arg("--output")
             .arg(output)
             .current_dir(project_root)
-            .env("VIRTUAL_ENV", &self.environment)
+            .env("VIRTUAL_ENV", &self.environment.path)
             .env("PATH", child_path)
             // c10r's standard output carries only its answer; the indexer's progress is a diagnostic.
             .stdout(std::io::stderr());
@@ -637,7 +639,7 @@ impl SemanticEngine for PythonAdapter {
     fn analyze(&self, project_root: &Path) -> Result<ExtractedIndex, SemanticError> {
         // Gather the environment facts first: an environment whose facts cannot be read would
         // produce an index with unverifiable provenance, so it refuses up front.
-        let facts = environment_facts(&self.environment)?;
+        let facts = environment_facts(&self.environment.path).map_err(|e| self.environment.with_remedy(e))?;
 
         let output_path = std::env::temp_dir().join(format!(
             "c10r-{}-{}.scip",
@@ -690,7 +692,7 @@ fn prepend_to_path(bin: &Path) -> Result<std::ffi::OsString, SemanticError> {
     // The existing entries come from splitting PATH, so only `bin` can hold the separator.
     std::env::join_paths(parts).map_err(|_| {
         SemanticError::Analysis(format!(
-            "could not put {} on the PATH for scip-python, because the path contains the PATH separator, so no index was built. Move the environment to a path without that character, or pass `--environment <virtualenv>`.",
+            "could not put {} on the PATH for scip-python, because the path contains the PATH separator, so no index was built. Move the environment to a path without that character.",
             bin.display()
         ))
     })
@@ -709,7 +711,7 @@ pub fn environment_facts(environment: &Path) -> Result<EnvironmentFacts, Semanti
         Ok(ProbeOutcome::TimedOut) => {
             return Err(SemanticError::Timeout(format!(
                 "the environment's interpreter {} did not answer `--version` within {} s. \
-                 Run it by hand to see why, or pass a different `--environment <virtualenv>`.",
+                 Run it by hand to see why.",
                 interpreter.display(),
                 PROBE_DEADLINE.as_secs()
             )));
@@ -717,7 +719,7 @@ pub fn environment_facts(environment: &Path) -> Result<EnvironmentFacts, Semanti
         Err(e) => {
             return Err(SemanticError::Environment(format!(
                 "could not run the environment's interpreter {} ({e}). \
-                 Pass `--environment <virtualenv>`, or recreate the environment.",
+                 Recreate the environment.",
                 interpreter.display()
             )));
         }
@@ -725,7 +727,7 @@ pub fn environment_facts(environment: &Path) -> Result<EnvironmentFacts, Semanti
     if !capture.status.success() {
         return Err(SemanticError::Environment(format!(
             "the environment's interpreter {} --version failed ({}). \
-             Pass `--environment <virtualenv>`, or recreate the environment.",
+             Recreate the environment.",
             interpreter.display(),
             capture.failure_detail()
         )));
@@ -763,8 +765,7 @@ fn site_packages_dir(environment: &Path) -> Result<PathBuf, SemanticError> {
         }
     }
     Err(SemanticError::Environment(format!(
-        "{} holds no python*/site-packages directory, so {} does not look like a virtualenv. \
-         Pass `--environment <virtualenv>`.",
+        "{} holds no python*/site-packages directory, so {} does not look like a virtualenv.",
         lib.display(),
         environment.display()
     )))
@@ -814,6 +815,38 @@ impl EnvironmentSource {
 pub struct ResolvedEnvironment {
     pub path: PathBuf,
     pub source: EnvironmentSource,
+    /// The configuration file that declares the environment, when `source` is a project declaration.
+    pub declared_in: Option<PathBuf>,
+}
+
+impl ResolvedEnvironment {
+    /// An environment chosen by the `--environment` option.
+    pub fn from_option(path: PathBuf) -> Self {
+        Self {
+            path,
+            source: EnvironmentSource::Option,
+            declared_in: None,
+        }
+    }
+
+    /// `error`, about this environment, followed by how to choose another one.
+    fn with_remedy(&self, error: SemanticError) -> SemanticError {
+        // `--environment` is refused when it differs from a declaration, so a declared environment
+        // is replaced only by changing the declaration.
+        let remedy = match &self.declared_in {
+            Some(file) => format!(
+                "{} declares this environment, so `--environment` cannot replace it; change the declaration to choose another.",
+                file.display()
+            ),
+            None => "Pass `--environment <virtualenv>` to choose another.".to_string(),
+        };
+        match error {
+            SemanticError::Environment(message) => SemanticError::Environment(format!("{message} {remedy}")),
+            SemanticError::Timeout(message) => SemanticError::Timeout(format!("{message} {remedy}")),
+            SemanticError::Analysis(message) => SemanticError::Analysis(format!("{message} {remedy}")),
+            other => other,
+        }
+    }
 }
 
 /// An environment a project's own configuration names, with the configuration file that names it.
@@ -841,20 +874,27 @@ pub fn pyright_declaration(workspace_root: &Path) -> Result<Option<Declaration>,
     let start = canonicalize_or(workspace_root);
     if let Some(file) = nearest_file(&start, "pyrightconfig.json") {
         let config = parse_jsonc_file(&file)?;
-        return Ok(pyright_environment(&config, file));
+        return pyright_environment(&config, file);
     }
     if let Some(file) = nearest_file(&start, "pyproject.toml") {
         let project = parse_toml_file(&file)?;
-        return Ok(pyright_environment(&project["tool"]["pyright"], file));
+        return pyright_environment(&project["tool"]["pyright"], file);
     }
     Ok(None)
 }
 
-fn pyright_environment(config: &serde_json::Value, file: PathBuf) -> Option<Declaration> {
-    let venv_path = config.get("venvPath")?.as_str()?;
-    let venv = config.get("venv")?.as_str()?;
-    let environment = tidy(file.parent()?.join(venv_path).join(venv));
-    Some(Declaration { environment, file })
+fn pyright_environment(config: &serde_json::Value, file: PathBuf) -> Result<Option<Declaration>, SemanticError> {
+    let (Some(venv_path), Some(venv), Some(dir)) = (
+        config.get("venvPath").and_then(serde_json::Value::as_str),
+        config.get("venv").and_then(serde_json::Value::as_str),
+        file.parent(),
+    ) else {
+        return Ok(None);
+    };
+    let venv_path = expand_declared_path(venv_path, &file, |name: &str| std::env::var_os(name))?;
+    let venv = expand_declared_path(venv, &file, |name: &str| std::env::var_os(name))?;
+    let environment = tidy(dir.join(venv_path).join(venv));
+    Ok(Some(Declaration { environment, file }))
 }
 
 /// The environment ty-scip takes from ty configuration.
@@ -885,7 +925,9 @@ pub fn ty_declaration(workspace_root: &Path) -> Result<Option<Declaration>, Sema
         let Some(python) = python.as_str() else {
             return Ok(None);
         };
-        let named = tidy(dir.join(python));
+        let named = tidy(dir.join(expand_declared_path(python, &file, |name: &str| {
+            std::env::var_os(name)
+        })?));
         // Text arithmetic on purpose: resolving the interpreter's link would leave the environment.
         let environment = match (named.is_file(), named.parent().and_then(Path::parent)) {
             (true, Some(prefix)) => prefix.to_path_buf(),
@@ -894,6 +936,57 @@ pub fn ty_declaration(workspace_root: &Path) -> Result<Option<Declaration>, Sema
         return Ok(Some(Declaration { environment, file }));
     }
     Ok(None)
+}
+
+/// A declared path with the expansions ty-scip applies to `environment.python`, used for both
+/// indexers' declarations so either reads the same text as the same environment: a leading `~`
+/// alone or before `/` is `$HOME`, and each `$NAME` or `${NAME}` is the value of that variable
+/// from `var`. Any other text, `~user` and `${NAME:-default}` included, is kept as written.
+///
+/// A variable that is not set refuses, naming it and the configuration `file`.
+fn expand_declared_path(
+    text: &str,
+    file: &Path,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Result<PathBuf, SemanticError> {
+    let value = |name: &str| {
+        var(name).ok_or_else(|| {
+            SemanticError::Environment(format!(
+                "{} names the environment variable ${name} in its environment path, and it is not set, so no \
+                 index was built. Set the variable, or write the full path in the declaration.",
+                file.display()
+            ))
+        })
+    };
+    let mut expanded = OsString::new();
+    let mut rest = text;
+    if let Some(after) = rest.strip_prefix('~')
+        && (after.is_empty() || after.starts_with('/'))
+    {
+        expanded.push(value("HOME")?);
+        rest = after;
+    }
+    while let Some(at) = rest.find('$') {
+        expanded.push(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (name, tail) = match after.strip_prefix('{') {
+            Some(braced) => braced.split_once('}').unwrap_or(("", after)),
+            None => after.split_at(after.find(|c: char| !is_name_char(c)).unwrap_or(after.len())),
+        };
+        if name.is_empty() || !name.chars().all(is_name_char) {
+            expanded.push("$");
+            rest = after;
+        } else {
+            expanded.push(value(name)?);
+            rest = tail;
+        }
+    }
+    expanded.push(rest);
+    Ok(PathBuf::from(expanded))
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
 /// `path` without its `.` components, so a declared `.` names the directory itself.
@@ -956,6 +1049,7 @@ pub fn resolve_environment(
     let resolved = |path: &Path, source| ResolvedEnvironment {
         path: canonicalize_or(path),
         source,
+        declared_in: None,
     };
     let declaration = read_declaration(indexer, workspace_root)?;
     if let Some(declared) = &declaration
@@ -982,7 +1076,12 @@ pub fn resolve_environment(
         )));
     }
     match (declaration, option) {
-        (Some(declared), _) => return Ok(resolved(&declared.environment, EnvironmentSource::ProjectDeclaration)),
+        (Some(declared), _) => {
+            return Ok(ResolvedEnvironment {
+                declared_in: Some(declared.file),
+                ..resolved(&declared.environment, EnvironmentSource::ProjectDeclaration)
+            });
+        }
         (None, Some(path)) if !path.is_dir() => {
             return Err(SemanticError::Environment(format!(
                 "the explicit environment path {} is not a directory, so no index was built. Pass `--environment <virtualenv>` with an existing directory.",
@@ -1005,6 +1104,13 @@ pub fn resolve_environment(
     }
     // Last, because an activated environment does not say which workspace it belongs to.
     if let Some(path) = virtual_env {
+        if !path.is_dir() {
+            return Err(SemanticError::Environment(format!(
+                "$VIRTUAL_ENV names the environment {}, which is not a directory, so no index was built. \
+                 Deactivate it, or pass `--environment <virtualenv>` with an existing directory.",
+                path.display()
+            )));
+        }
         return Ok(resolved(path, EnvironmentSource::ActivatedEnvironment));
     }
     Err(SemanticError::Environment(format!(
@@ -1715,7 +1821,13 @@ mod tests {
     fn adapter_over(dir: &Path, stub_body: &str) -> PythonAdapter {
         let exe = write_stub(dir, "scip-python", stub_body);
         let environment = fake_environment(&dir.join("env"), "echo 'Python 3.12.0'");
-        PythonAdapter::new(PythonIndexer::ScipPython, exe, environment, "fixture").unwrap()
+        PythonAdapter::new(
+            PythonIndexer::ScipPython,
+            exe,
+            ResolvedEnvironment::from_option(environment),
+            "fixture",
+        )
+        .unwrap()
     }
 
     // A scip-python that exits nonzero from `index` names the tool, the exit status, and where its
@@ -1784,7 +1896,7 @@ mod tests {
     }
 
     // An interpreter that cannot be run, or fails `--version`, names the interpreter, the cause, and
-    // the flag that points elsewhere.
+    // the remedy.
     #[test]
     fn an_interpreter_that_cannot_run_or_fails_names_the_cause_and_remedy() {
         let (_guard, dir) = canonical_tempdir();
@@ -1794,7 +1906,7 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("bin/python") && text.contains("exit status: 2"), "{text}");
         assert!(text.contains("broken"), "{text}");
-        assert!(text.contains("--environment"), "{text}");
+        assert!(text.contains("Recreate the environment"), "{text}");
 
         std::fs::remove_file(environment.join("bin/python")).unwrap();
         let err = environment_facts(&environment).expect_err("a missing interpreter refuses");
@@ -1804,7 +1916,7 @@ mod tests {
             text.contains("bin/python") && text.contains("No such file or directory"),
             "{text}"
         );
-        assert!(text.contains("--environment"), "{text}");
+        assert!(text.contains("Recreate the environment"), "{text}");
     }
 
     // An unreadable directory under the environment's lib names the directory, the cause, and the
@@ -1831,21 +1943,20 @@ mod tests {
             let text = err.to_string();
             assert!(text.contains(&unreadable.display().to_string()), "{text}");
             assert!(text.contains("Permission denied"), "{text}");
-            assert!(text.contains("--environment"), "{text}");
+            assert!(text.contains("recreate it"), "{text}");
         }
     }
 
-    // An environment whose lib/ holds no site-packages names the directory, the environment, and
-    // the flag that points elsewhere.
+    // An environment whose lib/ holds no site-packages names the directory and the environment.
     #[test]
-    fn environment_without_site_packages_names_the_flag() {
+    fn environment_without_site_packages_names_the_directory_and_the_environment() {
         let (_guard, root) = canonical_tempdir();
         std::fs::create_dir_all(root.join("lib")).unwrap();
         let err = site_packages_dir(&root).expect_err("no site-packages refuses");
         let text = err.to_string();
         assert!(text.contains("site-packages"), "{text}");
         assert!(text.contains(&root.display().to_string()), "{text}");
-        assert!(text.contains("--environment"), "{text}");
+        assert!(text.contains("does not look like a virtualenv"), "{text}");
     }
 
     // An environment whose path holds the PATH separator cannot be put on scip-python's PATH; the
@@ -1860,7 +1971,29 @@ mod tests {
         assert!(text.contains("/envs/my:env/bin"), "{text}");
         assert!(text.contains("PATH separator"), "{text}");
         assert!(text.contains("no index was built"), "{text}");
-        assert!(text.contains("--environment"), "{text}");
+        assert!(text.contains("Move the environment"), "{text}");
+    }
+
+    // The way to choose another environment depends on what chose this one: a declared environment
+    // is replaced by editing its declaration, because `--environment` must match it.
+    #[test]
+    fn an_environment_error_names_how_to_choose_another_by_source() {
+        let error = || SemanticError::Environment("broken.".to_string());
+        let declared = ResolvedEnvironment {
+            declared_in: Some(PathBuf::from("/ws/ty.toml")),
+            ..ResolvedEnvironment::from_option(PathBuf::from("/envs/main"))
+        };
+        let text = declared.with_remedy(error()).to_string();
+        assert!(
+            text.contains("/ws/ty.toml") && text.contains("change the declaration"),
+            "{text}"
+        );
+        assert!(!text.contains("Pass `--environment"), "{text}");
+
+        let text = ResolvedEnvironment::from_option(PathBuf::from("/envs/main"))
+            .with_remedy(error())
+            .to_string();
+        assert!(text.contains("Pass `--environment"), "{text}");
     }
 
     fn write_file(path: &Path, text: &str) {
@@ -2012,6 +2145,45 @@ mod tests {
         write_file(&root.join("ty.toml"), &ty_toml("env/bin/python"));
         let declared = ty_declaration(&root).unwrap().unwrap();
         assert_eq!(declared.environment, root.join("env"));
+    }
+
+    // The forms and the kept-as-written cases are the ones ty-scip 0.1.0 was probed with (design.md).
+    #[test]
+    fn declared_paths_expand_home_and_set_variables_as_ty_does() {
+        let var = |name: &str| match name {
+            "HOME" => Some(OsString::from("/home/u")),
+            "ENVS" => Some(OsString::from("/opt/envs")),
+            "EMPTY" => Some(OsString::new()),
+            _ => None,
+        };
+        let file = Path::new("/ws/ty.toml");
+        for (text, expected) in [
+            ("~", "/home/u"),
+            ("~/envs/main", "/home/u/envs/main"),
+            ("$ENVS/main", "/opt/envs/main"),
+            ("${ENVS}/main", "/opt/envs/main"),
+            ("${EMPTY}envs", "envs"),
+            ("~user/envs", "~user/envs"),
+            ("envs/~/main", "envs/~/main"),
+            ("${ENVS/main", "${ENVS/main"),
+            ("${UNSET:-$ENVS}", "${UNSET:-/opt/envs}"),
+            ("main$", "main$"),
+        ] {
+            assert_eq!(
+                expand_declared_path(text, file, var).unwrap(),
+                Path::new(expected),
+                "{text}"
+            );
+        }
+
+        for (text, unset) in [("$UNSET/main", "$UNSET"), ("${UNSET}/main", "$UNSET")] {
+            let message = expand_declared_path(text, file, var).unwrap_err().to_string();
+            assert!(message.contains(unset), "{message}");
+            assert!(message.contains("/ws/ty.toml"), "{message}");
+            assert!(message.contains("no index was built"), "{message}");
+        }
+        let message = expand_declared_path("~/envs", file, |_| None).unwrap_err().to_string();
+        assert!(message.contains("$HOME"), "{message}");
     }
 
     fn declare_pyright(root: &Path, name: &str) -> PathBuf {
@@ -2172,7 +2344,7 @@ mod tests {
                         Recorded::Missing => Some(root.join("recorded-gone")),
                         Recorded::Directory => Some(make("recorded-env")),
                     };
-                    let active = virtual_env_present.then(|| root.join("active-env"));
+                    let active = virtual_env_present.then(|| make("active-env"));
 
                     let expected = if declared.is_some() && option_dir.is_some() {
                         None
@@ -2282,8 +2454,13 @@ mod tests {
         std::fs::write(&tool, "#!/bin/sh\necho 9.9.9\n").unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         for indexer in [PythonIndexer::TyScip, PythonIndexer::ScipPython] {
-            let adapter = PythonAdapter::new(indexer, tool.to_string_lossy().into_owned(), dir.clone(), "fixture")
-                .expect("fake tool answers --version");
+            let adapter = PythonAdapter::new(
+                indexer,
+                tool.to_string_lossy().into_owned(),
+                ResolvedEnvironment::from_option(dir.clone()),
+                "fixture",
+            )
+            .expect("fake tool answers --version");
             let provenance = adapter.provenance();
             assert_eq!(provenance.analyzer_name, indexer.analyzer_name());
             assert_eq!(provenance.analyzer_version, "9.9.9");
@@ -2464,7 +2641,7 @@ mod tests {
             let adapter = PythonAdapter::new(
                 PythonIndexer::TyScip,
                 tool.to_string_lossy().into_owned(),
-                dir.clone(),
+                ResolvedEnvironment::from_option(dir.clone()),
                 "fixture",
             )
             .unwrap();
@@ -2527,7 +2704,7 @@ mod tests {
         let err = PythonAdapter::new(
             PythonIndexer::ScipPython,
             missing_tool.to_string_lossy().into_owned(),
-            empty.clone(),
+            ResolvedEnvironment::from_option(empty.clone()),
             "fixture",
         )
         .expect_err("tool is absent");

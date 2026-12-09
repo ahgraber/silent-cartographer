@@ -716,13 +716,8 @@ pub fn run_build(
                 PythonAdapter::discover_version(candidate, python.of(candidate))
             })
             .map_err(|e| Failure::IndexerSetup(format!("{e}")))?;
-            let adapter = PythonAdapter::new(
-                indexer,
-                python.of(indexer),
-                resolved.path.clone(),
-                workspace_id.as_str(),
-            )
-            .map_err(|e| Failure::IndexerSetup(format!("{e}")))?;
+            let adapter = PythonAdapter::new(indexer, python.of(indexer), resolved.clone(), workspace_id.as_str())
+                .map_err(|e| Failure::IndexerSetup(format!("{e}")))?;
             (Box::new(adapter), Some(resolved))
         }
     };

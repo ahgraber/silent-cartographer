@@ -59,6 +59,11 @@ impl PythonProject {
 
     /// [`Self::c10r`] against the index at `db`, which may belong to another project.
     fn c10r_at(&self, db: &Path, args: &[&str], virtual_env: Option<&Path>) -> Output {
+        self.command(db, args, virtual_env).output().unwrap()
+    }
+
+    /// The command [`Self::c10r_at`] runs, for a caller that sets more of its environment.
+    fn command(&self, db: &Path, args: &[&str], virtual_env: Option<&Path>) -> Command {
         let bin_dir = Path::new(env!("CARGO_BIN_EXE_c10r")).parent().unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_c10r"));
         cmd.arg("--db")
@@ -70,7 +75,7 @@ impl PythonProject {
             Some(path) => cmd.env("VIRTUAL_ENV", path),
             None => cmd.env_remove("VIRTUAL_ENV"),
         };
-        cmd.output().unwrap()
+        cmd
     }
 
     /// A Python build of the workspace; `extra` holds options placed before the root.
@@ -199,6 +204,22 @@ fn every_source_of_the_rule_is_named_in_both_answers() {
             [format!("environment: {} ({words})", expected.display())],
             "{source}: {text}"
         );
+
+        // The recorded environment comes before `$VIRTUAL_ENV` in the rule, so it chooses the second build.
+        let (source, words) = match source {
+            "activated_environment" => ("previous_build", "previous build"),
+            _ => (source, words),
+        };
+        let again = json(&project.build("json", &extra, virtual_env.as_deref(), true));
+        assert_eq!(again["rebuilt"], false, "{source}: {again}");
+        assert_eq!(again["environment_inputs"], build_input(&expected, source), "{source}");
+        let text = human(&project.build("human", &extra, virtual_env.as_deref(), false));
+        assert!(text.starts_with("already current:"), "{source}: {text}");
+        assert_eq!(
+            environment_lines(&text),
+            [format!("environment: {} ({words})", expected.display())],
+            "{source}: {text}"
+        );
     }
 }
 
@@ -301,6 +322,63 @@ fn a_declaration_is_recorded_as_the_environment_for_each_indexer() {
     }
 }
 
+// _(Scenario: A home-relative declaration resolves the same for either indexer)_ and _(Scenario: A
+// declaration that names an unset variable refuses)_
+#[test]
+fn a_home_relative_declaration_resolves_the_same_for_either_indexer() {
+    for indexer in ["scip-python", "ty-scip"] {
+        let project = PythonProject::new();
+        project.inside_venv(".venv");
+        let declared = project.outside_venv("declared");
+        match indexer {
+            "scip-python" => std::fs::write(
+                project.root().join("pyrightconfig.json"),
+                r#"{ "venvPath": "~", "venv": "declared" }"#,
+            ),
+            _ => std::fs::write(
+                project.root().join("ty.toml"),
+                "[environment]\npython = \"~/declared\"\n",
+            ),
+        }
+        .unwrap();
+        let args = [
+            "--json",
+            "build",
+            "--language",
+            "python",
+            "--python-indexer",
+            indexer,
+            ".",
+        ];
+        let build = |home: Option<&Path>| {
+            let mut cmd = project.command(&project.db("index"), &args, None);
+            match home {
+                Some(home) => cmd.env("HOME", home),
+                None => cmd.env_remove("HOME"),
+            };
+            cmd.output().unwrap()
+        };
+
+        let out = build(Some(project.elsewhere.path()));
+        assert_eq!(
+            json(&out)["environment_inputs"],
+            build_input(&declared, "project_declaration"),
+            "{indexer}"
+        );
+
+        let out = build(None);
+        assert_eq!(out.status.code(), Some(5), "{indexer}: {}", stderr(&out));
+        let file = if indexer == "scip-python" {
+            "pyrightconfig.json"
+        } else {
+            "ty.toml"
+        };
+        for named in ["$HOME", file] {
+            assert!(stderr(&out).contains(named), "{indexer}: {}", stderr(&out));
+        }
+    }
+}
+
 // _(Scenario: An option that conflicts with a declaration refuses)_
 #[test]
 fn an_option_conflicting_with_a_declaration_refuses_and_persists_nothing() {
@@ -329,6 +407,76 @@ fn a_missing_declared_environment_refuses_and_persists_nothing() {
     assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
     assert!(stderr(&out).contains("pyrightconfig.json"), "{}", stderr(&out));
     assert!(!project.db("index").exists(), "the refused build persisted nothing");
+}
+
+// _(Scenario: A declared environment that cannot be used names the declaration to change)_
+#[test]
+fn a_broken_declared_environment_names_the_declaration_to_change() {
+    for (indexer, file) in [("scip-python", "pyrightconfig.json"), ("ty-scip", "ty.toml")] {
+        let project = PythonProject::new();
+        let broken = project.elsewhere.path().join("broken");
+        std::fs::create_dir(&broken).unwrap();
+        match indexer {
+            "scip-python" => write_pyright_declaration(&project, &broken),
+            _ => std::fs::write(
+                project.root().join(file),
+                format!("[environment]\npython = {broken:?}\n"),
+            )
+            .unwrap(),
+        }
+        let out = project.build("index", &["--python-indexer", indexer], None, false);
+        assert!(!out.status.success(), "{indexer}");
+        let message = stderr(&out);
+        assert!(
+            message.contains(file) && message.contains("change the declaration"),
+            "{indexer}: {message}"
+        );
+        assert!(!message.contains("Pass `--environment"), "{indexer}: {message}");
+        assert!(!project.db("index").exists(), "the refused build persisted nothing");
+    }
+}
+
+// _(Scenario: A missing activated environment refuses)_
+#[test]
+fn a_missing_activated_environment_refuses_and_names_the_variable() {
+    for indexer in ["scip-python", "ty-scip"] {
+        let project = PythonProject::new();
+        let missing = project.elsewhere.path().join("gone");
+
+        let out = project.build("index", &["--python-indexer", indexer], Some(&missing), false);
+        assert_eq!(out.status.code(), Some(5), "{indexer}: {}", stderr(&out));
+        let message = stderr(&out);
+        assert!(
+            message.contains("$VIRTUAL_ENV") && message.contains(&missing.display().to_string()),
+            "{indexer}: {message}"
+        );
+        assert!(!project.db("index").exists(), "the refused build persisted nothing");
+    }
+}
+
+// A workspace or an environment reached through a symbolic link at build time is the same directory
+// a query reaches by its real path, so the answer is fresh.
+#[test]
+fn paths_reached_through_symbolic_links_answer_fresh() {
+    for case in ["workspace link", "environment link"] {
+        let project = PythonProject::new();
+        let venv = project.inside_venv(".venv");
+        let link = project.elsewhere.path().join("link");
+        let (target, args): (&Path, Vec<&std::ffi::OsStr>) = match case {
+            "workspace link" => (project.root(), vec![link.as_os_str()]),
+            _ => (&venv, vec!["--environment".as_ref(), link.as_os_str(), ".".as_ref()]),
+        };
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let out = project
+            .command(&project.db("index"), &["build", "--language", "python"], None)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{case}: {}", stderr(&out));
+
+        let answer = project.query("index", None);
+        assert_eq!(answer["freshness"], "fresh", "{case}: {answer}");
+    }
 }
 
 // _(Scenario: The workspace directory outranks an activated environment)_
@@ -514,4 +662,10 @@ fn a_changed_environment_still_names_the_recorded_one() {
         "{status}"
     );
     assert_eq!(status["environment_inputs"], status_input(&activated));
+    let text = human(&project.status("index", false));
+    assert!(text.contains("\nstale reasons: stale_environment\n"), "{text}");
+    assert_eq!(
+        environment_lines(&text),
+        [format!("environment: {}", activated.display())]
+    );
 }

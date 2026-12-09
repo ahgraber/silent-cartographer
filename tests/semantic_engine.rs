@@ -310,7 +310,7 @@ fn exemplar_scip_fixture_translates_and_passes_conformance() {
 #[test]
 #[ignore = "fixture generator; needs python3 + scip-python; run explicitly to regenerate tests/fixtures/python-conformance/index.scip"]
 fn generate_python_conformance_scip_fixture() {
-    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer};
+    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer, ResolvedEnvironment};
 
     let root = support::python_fixture_root();
     let venv = root.join(".venv");
@@ -325,8 +325,13 @@ fn generate_python_conformance_scip_fixture() {
     }
 
     let indexer = PythonIndexer::ScipPython;
-    let adapter = PythonAdapter::new(indexer, indexer.executable(), venv, "python-conformance")
-        .expect("scip-python is required: npm install -g @sourcegraph/scip-python");
+    let adapter = PythonAdapter::new(
+        indexer,
+        indexer.executable(),
+        ResolvedEnvironment::from_option(venv),
+        "python-conformance",
+    )
+    .expect("scip-python is required: npm install -g @sourcegraph/scip-python");
     let output = root.join("index.scip");
     adapter
         .write_scip_index(&root, &output)
@@ -346,7 +351,7 @@ fn generate_python_conformance_scip_fixture() {
 #[test]
 #[ignore = "fixture generator; needs uv + ty-scip; run explicitly to regenerate tests/fixtures/python-conformance/ty-scip.scip"]
 fn generate_ty_scip_conformance_fixture() {
-    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer};
+    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer, ResolvedEnvironment};
 
     let root = support::python_fixture_root();
     let venv = root.join(".venv");
@@ -360,8 +365,13 @@ fn generate_ty_scip_conformance_fixture() {
     }
 
     let indexer = PythonIndexer::TyScip;
-    let adapter = PythonAdapter::new(indexer, indexer.executable(), venv, "python-conformance")
-        .expect("ty-scip is required: uv tool install ty-scip");
+    let adapter = PythonAdapter::new(
+        indexer,
+        indexer.executable(),
+        ResolvedEnvironment::from_option(venv),
+        "python-conformance",
+    )
+    .expect("ty-scip is required: uv tool install ty-scip");
     let output = root.join("ty-scip.scip");
     adapter.write_scip_index(&root, &output).expect("ty-scip index runs");
     assert!(output.exists());
@@ -400,7 +410,7 @@ fn generate_rust_conformance_scip_fixture() {
 #[test]
 #[ignore = "fixture generator; needs uv + scip-python + ty-scip; run explicitly to regenerate the unresolved-calls Python indexes"]
 fn generate_unresolved_calls_python_fixture() {
-    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer};
+    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer, ResolvedEnvironment};
 
     let root = support::unresolved_calls_python_root();
     let venv = root.join(".venv");
@@ -417,7 +427,13 @@ fn generate_unresolved_calls_python_fixture() {
         (PythonIndexer::ScipPython, "index.scip", "SCIP-PYTHON-VERSION"),
         (PythonIndexer::TyScip, "ty-scip.scip", "TY-SCIP-VERSION"),
     ] {
-        let adapter = PythonAdapter::new(indexer, indexer.executable(), venv.clone(), "unresolved-calls").expect(
+        let adapter = PythonAdapter::new(
+            indexer,
+            indexer.executable(),
+            ResolvedEnvironment::from_option(venv.clone()),
+            "unresolved-calls",
+        )
+        .expect(
             "scip-python (npm install -g @sourcegraph/scip-python) and ty-scip (uv tool install ty-scip) are required",
         );
         let output = root.join(index_file);
@@ -456,7 +472,7 @@ fn generate_unresolved_calls_rust_fixture() {
 #[test]
 #[ignore = "fixture generator; needs uv + scip-python + ty-scip; run explicitly to regenerate the declaration-spans Python indexes"]
 fn generate_declaration_spans_python_fixture() {
-    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer};
+    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer, ResolvedEnvironment};
 
     let root = support::declaration_spans_python_root();
     let venv = root.join(".venv");
@@ -473,7 +489,13 @@ fn generate_declaration_spans_python_fixture() {
         (PythonIndexer::ScipPython, "index.scip", "SCIP-PYTHON-VERSION"),
         (PythonIndexer::TyScip, "ty-scip.scip", "TY-SCIP-VERSION"),
     ] {
-        let adapter = PythonAdapter::new(indexer, indexer.executable(), venv.clone(), "declaration-spans").expect(
+        let adapter = PythonAdapter::new(
+            indexer,
+            indexer.executable(),
+            ResolvedEnvironment::from_option(venv.clone()),
+            "declaration-spans",
+        )
+        .expect(
             "scip-python (npm install -g @sourcegraph/scip-python) and ty-scip (uv tool install ty-scip) are required",
         );
         let output = root.join(index_file);
@@ -734,7 +756,7 @@ fn local_occurrence_ranges_are_checked_like_occurrence_ranges() {
 // explicitly, never silently passing.
 #[test]
 fn python_live_tool_matches_committed_fixture_shape() {
-    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer};
+    use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer, ResolvedEnvironment};
 
     if PythonAdapter::discover_version(PythonIndexer::ScipPython, PythonIndexer::ScipPython.executable()).is_err() {
         eprintln!("SKIP: scip-python not installed");
@@ -765,8 +787,13 @@ fn python_live_tool_matches_committed_fixture_shape() {
     assert!(status.success(), "python3 -m venv failed");
 
     let indexer = PythonIndexer::ScipPython;
-    let adapter =
-        PythonAdapter::new(indexer, indexer.executable(), venv, "python-conformance").expect("tool present (checked)");
+    let adapter = PythonAdapter::new(
+        indexer,
+        indexer.executable(),
+        ResolvedEnvironment::from_option(venv),
+        "python-conformance",
+    )
+    .expect("tool present (checked)");
     let live = adapter.analyze(root).expect("live scip-python indexes the fixture");
 
     // Shape comparison: the live run resolves exactly the committed index's in-workspace symbols.

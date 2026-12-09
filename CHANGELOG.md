@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Choose a Python workspace's environment from the indexer's project configuration, then `--environment`, then `.venv`/`venv`, then the environment of the previous build, then `$VIRTUAL_ENV`; an activated environment no longer outranks the workspace's own, and queries judge freshness by the same rule. An `--environment` that conflicts with the project's declaration is refused; see `docs/commands/build.md#python-environment`
+- Choose a Python workspace's environment from the indexer's project configuration, then `--environment`, then `.venv`/`venv`, then the environment of the previous build, then `$VIRTUAL_ENV`; an activated environment no longer outranks the workspace's own, and queries judge freshness by the same rule. A declared path may start with `~` or use `$NAME` with either indexer. A `$VIRTUAL_ENV` that names a missing directory is refused. An `--environment` that conflicts with the project's declaration is refused; see `docs/commands/build.md#python-environment`
 
 ### Fixed
 

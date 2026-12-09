@@ -75,14 +75,17 @@ The build takes the first of these sources that names one:
 
 1. The environment the selected indexer's project configuration declares.
    For scip-python, that is `venvPath` and `venv` together, in the nearest `pyrightconfig.json` at or above the workspace root, or, when no directory has one, in the `[tool.pyright]` table of the nearest `pyproject.toml`.
-   For ty-scip, that is `python` in `[environment]` of the nearest `ty.toml`, or in `[tool.ty.environment]` of the nearest `pyproject.toml` that has a `[tool.ty]` table.
+   For ty-scip, that is `python` in `[environment]` of a `ty.toml`, or in `[tool.ty.environment]` of a `pyproject.toml` that has a `[tool.ty]` table, in the nearest directory at or above the workspace root that has either file.
+   When that directory has both files, only `ty.toml` is read.
+   For either indexer, a leading `~` in the declared path is the home directory, and `$NAME` or `${NAME}` is the value of that environment variable, as ty reads `environment.python`.
+   A declaration that names a variable that is not set is refused, so the variable must also be set where git hooks and the MCP server run c10r.
 2. The `--environment` option.
 3. A `.venv` directory in the workspace root, then a `venv` directory.
 4. The environment the existing index was built against, while that path is still a directory.
 5. The activated environment named by `$VIRTUAL_ENV`.
 
 The indexer itself obeys a declaration, whatever environment c10r passes it, so the declaration comes first.
-An `--environment` that names a different environment than the declaration is refused, as is a declared path or an `--environment` path that is not a directory.
+An `--environment` that names a different environment than the declaration is refused, as is a declared path, an `--environment` path, or a `$VIRTUAL_ENV` path that is not a directory.
 A configuration file that does not parse is also refused.
 When no source names an environment, the build refuses and lists the remedies.
 

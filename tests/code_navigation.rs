@@ -4134,21 +4134,21 @@ fn the_refresh_command_runs_for_a_workspace_identity_starting_with_a_dash() {
     assert_eq!(fresh["freshness"], "fresh", "{fresh}");
 }
 
-// _(Scenario: An activated environment answers fresh however its path is spelled)_ — the same
-// environment named through `$VIRTUAL_ENV` by a symlink at build time and through a `/./` spelling at
-// query time is one environment, so the answer is fresh.
+// An environment named through `$VIRTUAL_ENV` by a symbolic link at build time is the same environment
+// a later build names by its real path, so that build finds the index already current.
 #[test]
-fn a_virtual_env_spelled_differently_at_build_and_query_answers_fresh() {
+fn a_virtual_env_reached_through_a_link_is_the_environment_its_real_path_names() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("pyproject.toml"),
         "[project]\nname = \"pkg\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    let venv = write_fake_venv(dir.path());
-    let link = dir.path().join("active-env");
+    // Outside the workspace, so no `.venv` directory outranks `$VIRTUAL_ENV`.
+    let envs = tempfile::tempdir().unwrap();
+    let venv = write_fake_venv(envs.path());
+    let link = envs.path().join("active-env");
     std::os::unix::fs::symlink(&venv, &link).unwrap();
-    let dotted = dir.path().join(".").join(".venv");
     let db = dir.path().join(".c10r").join("index.db");
     let bin_dir = tempfile::tempdir().unwrap();
     write_indexing_stub(bin_dir.path(), "scip-python", "0.6.0");
@@ -4173,25 +4173,28 @@ fn a_virtual_env_spelled_differently_at_build_and_query_answers_fresh() {
         String::from_utf8_lossy(&build.stderr)
     );
 
-    let query = run_c10r(
+    let again = run_c10r(
         dir.path(),
         &path,
-        Some(&dotted),
+        None,
         &[
+            "--json".as_ref(),
+            "build".as_ref(),
+            root.as_os_str(),
             "--db".as_ref(),
             db.as_os_str(),
-            "--json".as_ref(),
-            "find".as_ref(),
-            "hello".as_ref(),
+            "--workspace=venv-ws".as_ref(),
+            "--environment".as_ref(),
+            venv.as_os_str(),
         ],
     );
     assert!(
-        query.status.success(),
-        "the query succeeds: {}",
-        String::from_utf8_lossy(&query.stderr)
+        again.status.success(),
+        "the second build succeeds: {}",
+        String::from_utf8_lossy(&again.stderr)
     );
-    let value: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
-    assert_eq!(value["freshness"], "fresh", "{value}");
+    let value: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(value["rebuilt"], false, "{value}");
 }
 
 /// An index over two documents defining `dupcrate::Widget` (a duplicated-descriptor group) and one
