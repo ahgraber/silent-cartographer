@@ -97,3 +97,9 @@ A test with a prototype of this change made every MCP scenario resolve the same 
   Decided by the user on 2026-12-05.
 - The recorded environment comes only from an index recorded for the workspace being built or queried; the indexer and the language a build reads from the index at `--db` are unchanged, and sharing one `--db` between projects is not supported.
   Decided by the user on 2026-12-06.
+- A declared environment path may use `~`, `$NAME` or `${NAME}` with either indexer, expanded the way ty-scip expands it, and a variable that is not set is refused.
+  Decided by the user on 2026-12-07.
+- When a declared environment cannot be used, the error names the configuration file that declares it instead of advising `--environment`.
+  Decided by the user on 2026-12-07.
+- A `$VIRTUAL_ENV` that is not a directory is refused before indexing with the setup exit code, the same as a declared or `--environment` path that is not a directory.
+  Decided by the user on 2026-12-08.

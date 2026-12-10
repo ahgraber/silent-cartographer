@@ -70,3 +70,14 @@
 - [x] 11.2 With a declaration, refuse an `--environment` that names another path for the conflict before checking that it is a directory; unit test with a missing path.
 - [x] 11.3 Print the reason on standard error when a query or `status` cannot resolve the environment; integration test with an unparseable `pyrightconfig.json`.
 - [x] 11.4 Describe the current rule in the adapter's module documentation and in the comment on the activated environment.
+
+## 12. Re-review remediation
+
+- [x] 12.1 Expand a leading `~` and `$NAME` or `${NAME}` in declared paths for both readers, and refuse a variable that is not set; unit test of the forms, and an integration test of a `~` declaration with each indexer, with `HOME` set and unset.
+- [x] 12.2 Run both real indexers with `~` and `$VAR` declarations, and record the results in design.md.
+- [x] 12.3 When the resolved environment cannot be used, advise by source: name the declaring configuration file for a declared environment, and `--environment` for any other source; unit test of both, and an integration test of an unusable declared environment with each indexer.
+- [x] 12.4 Remove the AGENTS.md rule to pass `--environment` to dogfood builds; a workspace `.venv` now comes before `$VIRTUAL_ENV`.
+- [x] 12.5 State the ty-scip search in build.md and design.md as the nearest directory with either file, with `ty.toml` read when a directory has both.
+- [x] 12.6 Test an already-current build for every source, and the human status answer for a changed environment.
+- [x] 12.7 Refuse a `$VIRTUAL_ENV` that is not a directory with a typed setup error naming the variable and the path; integration test with each indexer.
+- [x] 12.8 Test that a workspace or `--environment` reached through a symbolic link answers fresh, and that a `$VIRTUAL_ENV` reached through a symbolic link is the environment a later build names by its real path.

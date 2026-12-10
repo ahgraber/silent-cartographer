@@ -15,6 +15,9 @@ A Python build SHALL resolve the interpreter environment its index resolves agai
 When no source names an environment, the build SHALL refuse as the baseline requires for an unresolvable environment.
 When the `--environment` option names a path that is not a directory, or an environment other than one the project configuration declares, the build SHALL refuse with a typed setup error that names the path and the declaration, and SHALL NOT resolve the environment from another source.
 When the project configuration declares an environment that is not a directory, the build SHALL refuse with a typed setup error that names the declaration.
+When the rule reaches `$VIRTUAL_ENV` and it names a path that is not a directory, the build SHALL refuse with a typed setup error that names the variable and the path.
+When a declared environment is a directory that cannot be used as an environment, the build's error SHALL name the declaration as the setting to change, and SHALL NOT direct the user to `--environment`.
+For either indexer, a declared path SHALL be read with a leading `~` as the home directory and each `$NAME` or `${NAME}` as the value of that environment variable; when a variable it names is not set, the build SHALL refuse with a typed setup error that names the variable and the declaration.
 The environment in effect for a query or for the index status report SHALL be the one this rule resolves without the `--environment` option, so the verdict does not depend on the caller's activated environment while any earlier source names one.
 
 Serves: one-environment-per-workspace
@@ -43,6 +46,24 @@ Serves: one-environment-per-workspace
 - **WHEN** a build runs
 - **THEN** the build refuses with a typed setup error naming the declaration, and no index is persisted from the attempt
 
+#### Scenario: A declared environment that cannot be used names the declaration to change
+
+- **GIVEN** a Python workspace whose configuration for the selected indexer declares a directory that holds no interpreter
+- **WHEN** a build runs
+- **THEN** the build fails with an error that names the declaration as the setting to change and does not direct the user to `--environment`, and no index is persisted from the attempt
+
+#### Scenario: A home-relative declaration resolves the same for either indexer
+
+- **GIVEN** a Python workspace whose configuration for the selected indexer declares an environment under `~`
+- **WHEN** a build runs with either indexer
+- **THEN** the index resolves against that environment in the home directory, and the recorded environment is its full path
+
+#### Scenario: A declaration that names an unset variable refuses
+
+- **GIVEN** a Python workspace whose configuration for the selected indexer declares an environment through a variable that is not set, `$HOME` for a leading `~` included
+- **WHEN** a build runs
+- **THEN** the build refuses with a typed setup error naming the variable and the declaration
+
 #### Scenario: The option outranks the workspace directory
 
 - **GIVEN** a Python workspace with a `.venv` directory and no declaration
@@ -54,6 +75,12 @@ Serves: one-environment-per-workspace
 - **GIVEN** a Python workspace with a `.venv` directory
 - **WHEN** a build runs with `--environment` naming a path that does not exist
 - **THEN** the build refuses with a typed setup error naming that path, and no index is persisted from the attempt
+
+#### Scenario: A missing activated environment refuses
+
+- **GIVEN** a Python workspace with no declaration, no `.venv` or `venv` directory, and no existing index
+- **WHEN** a build runs without `--environment`, with `$VIRTUAL_ENV` naming a path that does not exist
+- **THEN** the build refuses with a typed setup error naming `$VIRTUAL_ENV` and that path, and no index is persisted from the attempt
 
 #### Scenario: The workspace directory outranks an activated environment
 
