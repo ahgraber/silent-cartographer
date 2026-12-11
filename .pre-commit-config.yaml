@@ -165,15 +165,15 @@ repos:
           - mdformat-simple-breaks
   # renovate: datasource=github-tags depName=rvben/rumdl-pre-commit
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: v0.3.10
+    rev: v0.4.2
     hooks:
       # - id: rumdl      # Lint only (fails on issues)
       #   stages: [pre-commit]
-      - id: rumdl-fmt  # Auto-format (fixes what it can)
+      - id: rumdl-fmt # Auto-format (fixes what it can)
         stages: [pre-commit]
   # renovate: datasource=github-tags depName=astral-sh/ruff-pre-commit
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: "v0.17.6"
+    rev: "v0.17.7"
     hooks:
       - id: ruff-check
         name: Lint with Ruff
@@ -181,7 +181,7 @@ repos:
         stages: [pre-commit]
       - id: ruff-format
         name: Format with Ruff
-        types_or: [python, pyi, jupyter, markdown]  # also formats python blocks in md
+        types_or: [python, pyi, jupyter, markdown] # also formats python blocks in md
         stages: [pre-commit]
   # renovate: datasource=github-tags depName=kynan/nbstripout
   - repo: https://github.com/kynan/nbstripout
@@ -189,6 +189,13 @@ repos:
     hooks:
       - id: nbstripout
         name: Strip metadata and outputs from ipynb files
+        stages: [pre-commit]
+  # renovate: datasource=github-tags depName=AleksaC/hadolint-py
+  - repo: https://github.com/AleksaC/hadolint-py
+    rev: "v2.16.1"
+    hooks:
+      - id: hadolint
+        name: Lint Dockerfiles
         stages: [pre-commit]
 
   - repo: local
@@ -219,7 +226,7 @@ repos:
         stages: [pre-commit]
   # renovate: datasource=github-tags depName=scop/pre-commit-shfmt versioning=loose
   - repo: https://github.com/scop/pre-commit-shfmt
-    rev: "v3.14.1-1"
+    rev: "v3.15.0-1"
     hooks:
       - id: shfmt
         name: Format shell scripts
@@ -238,7 +245,7 @@ repos:
         stages: [pre-commit]
   # renovate: datasource=github-tags depName=biomejs/pre-commit
   - repo: https://github.com/biomejs/pre-commit
-    rev: v2.6.9
+    rev: v2.6.10
     hooks:
       - id: biome-check
         stages: [pre-commit]

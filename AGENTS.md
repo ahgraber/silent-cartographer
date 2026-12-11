@@ -153,7 +153,7 @@ Slow, or looking unrelated to the change, is not a reason to skip one.
   Pass the paths NUL-delimited so names with spaces survive:
 
   ```sh
-  { git diff -z --name-only --diff-filter=d HEAD; git ls-files -z --others --exclude-standard; } | xargs -0 {{ hook_runner }} run --files
+  { git diff -z --name-only --diff-filter=d HEAD; git ls-files -z --others --exclude-standard; } | xargs -0 prek run --files
   ```
 
   Report failing hook output verbatim and fix the cause — a failure is a defect, not an unavailable check.
@@ -182,6 +182,8 @@ Slow, or looking unrelated to the change, is not a reason to skip one.
 - Run lint/format/test through project tooling when available; do not hand-format code.
 - Do not hand-wrap markdown prose; write each sentence (or a natural paragraph) on a single line and let the formatter hook reflow it (the repo uses a one-sentence-per-line style).
 - Write tests for public behavior and regressions, not implementation details.
+- Give executable Python scripts a `uv` shebang, not a system interpreter: `#!/usr/bin/env -S uv run --script`, paired with a PEP 723 `# /// script` block declaring `requires-python` and `dependencies`.
+  This makes the script self-contained and reproducible; `#!/usr/bin/env python3` picks up whatever interpreter and site-packages happen to be on `PATH`.
 
 ## Terminology and Tone
 
@@ -281,6 +283,8 @@ TBD
 - Separate unrelated changes (docs vs configs vs lockfile updates) into distinct commits.
 - Use `git agent-commit` (not `git commit`) to create signed commits; this alias uses the dedicated agent signing key at `~/.ssh/id_ed25519_agent_signing`.
 - Commit only when the user asks, and draft the message at that point, not in advance.
+- Use conventional commits.
+  Keep the subject under 72 characters and the body to 3–5 bullet lines.
 - Never pass `--no-verify` or work around a hook silently.
 
 ## Sandbox Limitations
