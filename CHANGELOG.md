@@ -6,17 +6,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Rebuild every index once after upgrading. The store format changed several times in this release; queries refuse an index written by 0.1.1, and `c10r build` replaces it.
+- Identities are now built from each language's qualified name, as `workspace::package[+marker]::segments`, so every Python identity and every Rust identity outside the library changes; look up any identity you saved again. Rust items in binaries and other Cargo targets carry the target as a marker, such as `+bin.tool`, so same-named items in two targets are told apart without `#n` numbers.
+- Locations are reported as line and column. Human output names a location as `path:line:column`, JSON locations add `start_line`, `start_column`, `end_line`, and `end_column` beside the byte offsets, and `--at path:N` reads `N` as a line number. Pass the global `--position byte` to keep byte offsets.
+- Warning and error messages now state the cause, the effect, and the remedy. Exit codes and the values in `--json` answers are unchanged, but a script that matched on message text must match the new text.
+- The MCP server (the `silent-cartographer-mcp` package, whose command is `c10r-mcp`) pins the command-surface version, which changed in this release, so upgrade it together with `c10r`.
+
 ### Added
 
-- Name the Python interpreter environment and the source that chose it in `build` answers, and the recorded environment in `status` answers, as `environment_inputs` under `--json`
+- A documentation site with a user guide, published at <https://ahgraber.github.io/silent-cartographer/> for each `c10r` release.
+  It covers installation, indexing a first project, connecting an AI agent, and how to read c10r's answers.
+- `c10r` is published on PyPI as `silent-cartographer`, with wheels for Linux x86-64 (glibc 2.28 and newer) and macOS on Apple silicon, so `uv tool install silent-cartographer` installs it.
+  The package installs `c10r` and a second command, `silent-cartographer`, which runs `c10r`, so `uvx silent-cartographer` also works.
+- `c10r clones` finds copied code. With no symbol it lists the groups of copies across the project, largest first; with a symbol it lists that symbol's exact and variant copies and the runs of tokens it shares with part of another symbol. Python docstrings are ignored when code is compared, and the MCP server has a matching `clones` tool.
+- `similar` labels each result that is connected to your symbol in the code graph (`used_by_subject`, `uses_subject`, `tests_subject`, `type_family`), and `--exclude LABEL` hides a label. `--subjects-from` answers many symbols in one run, and `--mutual` lists pairs of symbols that are each other's closest match. The MCP `similar` tool takes the same options as `subjects`, `mutual`, and `exclude`.
+- `trace` follows method overrides: `dependents` and `impact` reach code through overrides, `implementers` of a method lists the methods that override it, and the new `implements` relation lists what a method overrides or the supertypes a type declares.
+- A `references` answer lists, beside the resolved references, the calls with the same name that the indexer could not link to a definition, and the uses c10r refused, each with its reason, so you can check for uses the graph does not confirm.
+- `c10r hooks install` also installs post-rewrite, post-checkout, and post-merge hooks, so the index follows rebases, branch switches, and merges as well as commits. Hooks a repository already has are kept and run first, and `doctor` reports whether each hook will run.
+- `status` counts the files changed, added, and removed since the build, and `--detail files` names them. It lists every reason an index is stale, and a stale answer carries the `c10r build` command that refreshes the index.
+- `build --python-indexer ty-scip` builds a Python index with ty-scip instead of scip-python. scip-python stays the default.
+- `build --force` asks before it replaces an index, and `--yes` skips the question. The new index replaces the old one only when the build succeeds.
+- `build` lists the source files that changed while it ran, and under `--json` it names the Python environment it used and why it chose it. `status` names the environment the index was built with.
+- A symbol's location now covers its decorators or attributes, and Rust fields and enum variants and Python module-level and class-level variables are symbols of their own.
 
 ### Changed
 
-- Choose a Python workspace's environment from the indexer's project configuration, then `--environment`, then `.venv`/`venv`, then the environment of the previous build, then `$VIRTUAL_ENV`; an activated environment no longer outranks the workspace's own, and queries judge freshness by the same rule. A declared path may start with `~` or use `$NAME` with either indexer. A `$VIRTUAL_ENV` that names a missing directory is refused. An `--environment` that conflicts with the project's declaration is refused; see `docs/commands/build.md#python-environment`
+- A Python build now prefers the workspace's own environment to an activated one. It takes the environment the indexer's project configuration declares, then `--environment`, then a `.venv` or `venv` directory in the project, then the environment of the previous build, and only then `$VIRTUAL_ENV`. Queries judge freshness by the same rule. A declared path may start with `~` or use `$NAME`, and an `--environment` that conflicts with the project's own declaration is refused; see [Python environment](docs/commands/build.md#python-environment).
+- Empty `references`, `dependents`, `importers`, `tests`, `implements`, and `implementers` answers, and an `impact` answer with no dependents, now say that c10r recorded no resolved use and name what it cannot see, such as implementations generated by Rust macros, instead of claiming that none exists.
 
 ### Fixed
 
-- Stop calling an empty `implements` or `implementers` answer of `trace` definite; state that implementations generated by macros, such as Rust `#[derive(...)]`, are not recorded
+- `build --json` printed the indexer's progress lines before the JSON answer, which broke every JSON consumer, including the MCP server's `build` tool. The progress lines now go to standard error.
+- The MCP server ran `c10r` with its own `VIRTUAL_ENV`, so Python projects were indexed against the server's environment instead of their own.
+- Search passages could exceed the chunk size, and closure bodies were cut mid-statement. Run `build --force` once to re-chunk an existing index.
+- `impact` missed some changed lines: a line inserted inside a macro call or a blank line inserted inside a body now seeds the enclosing declaration, and a syntax error on the next line no longer leaves the insertion unmapped.
+- `find` matches a Python module by its module name, `find __init__` no longer lists every module, and free functions are stored with the kind `function`.
+- Duplicate groups that differ only in symbol kind are reported separately, and `status` shows each duplicate definition's kind.
+- `similar --mutual` refuses a cursor whose page cannot advance.
 
 ## [0.1.1] - 2026-09-08
 

@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Publish the server on PyPI as `silent-cartographer-mcp`. The package installs the `c10r-mcp` command and a second name for it, `silent-cartographer-mcp`, so `uvx silent-cartographer-mcp` starts the server.
 - Accept `position` on `get`, `similar`, and `clones` to pass `at` as a byte offset
 
 ### Changed
