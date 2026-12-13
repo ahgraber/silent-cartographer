@@ -34,7 +34,9 @@ examples:
     [[ -d "${projects}/ripgrep" ]] || git clone --depth 50 https://github.com/BurntSushi/ripgrep "${projects}/ripgrep"
     [[ -d "${projects}/flask/.venv" ]] || uv venv --quiet "${projects}/flask/.venv"
     # Every run, so an environment left half-built by an interrupted run is completed.
-    uv pip install --quiet --python "${projects}/flask/.venv" -e "${projects}/flask"
+    # pip too: scip-python lists packages with the first pip on PATH, and without one in the
+    # environment it runs another interpreter's pip.
+    uv pip install --quiet --python "${projects}/flask/.venv" -e "${projects}/flask" pip
 
     cargo build --release --locked
     binary="${PWD}/target/release/c10r"
@@ -42,8 +44,10 @@ examples:
     (cd "${projects}/flask" && env -u VIRTUAL_ENV "${binary}" build --language python --environment .venv --force --yes)
     (cd "${projects}/ripgrep" && env -u VIRTUAL_ENV "${binary}" build --language rust --force --yes)
 
+    # --clean: each page's render first restores the saved _freeze/ over the build's copy, which
+    # deletes the pages rendered before it, so only the last page would be saved.
     C10R_DOCS_BIN="${binary}" C10R_DOCS_PROJECTS="${projects}" PYTHONPATH="${PWD}/scripts" \
-        uv run --locked --only-group docs great-docs freeze {{ example_pages }}
+        uv run --locked --only-group docs great-docs freeze --clean {{ example_pages }}
     {
         echo "# Written by \`just docs examples\`; \`just release c10r\` refuses when it does not match HEAD."
         {{ just_executable() }} docs examples-hash

@@ -36,5 +36,7 @@ def example(project: str, command: str) -> None:
     if result.returncode != 0:
         raise RuntimeError(f"`c10r {command}` in {root} exited {result.returncode}:\n{result.stdout}\n{result.stderr}")
 
+    # Absolute paths in the output name the maintainer's cache directory; the site shows a placeholder.
+    output = result.stdout.rstrip().replace(str(root), f"/path/to/{project}")
     print(f"```sh\nc10r {command}\n```\n")
-    print(f"```text\n{result.stdout.rstrip()}\n```\n")
+    print(f"```text\n{output}\n```\n")
