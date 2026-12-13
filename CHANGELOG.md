@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A documentation site with a user guide, published at <https://ahgraber.github.io/silent-cartographer/> for each `c10r` release.
   It covers installation, indexing a first project, connecting an AI agent, and how to read c10r's answers.
-- `c10r` is published on PyPI as `silent-cartographer`, with wheels for Linux x86-64 (glibc 2.28 and newer) and macOS on Apple silicon, so `uv tool install silent-cartographer` installs it.
+- `c10r` is published on PyPI as `silent-cartographer`, with wheels for Linux on x86-64 and ARM64 (glibc 2.28 and newer) and macOS on Apple silicon, so `uv tool install silent-cartographer` installs it.
   The package installs `c10r` and a second command, `silent-cartographer`, which runs `c10r`, so `uvx silent-cartographer` also works.
 - `c10r clones` finds copied code. With no symbol it lists the groups of copies across the project, largest first; with a symbol it lists that symbol's exact and variant copies and the runs of tokens it shares with part of another symbol. Python docstrings are ignored when code is compared, and the MCP server has a matching `clones` tool.
 - `similar` labels each result that is connected to your symbol in the code graph (`used_by_subject`, `uses_subject`, `tests_subject`, `type_family`), and `--exclude LABEL` hides a label. `--subjects-from` answers many symbols in one run, and `--mutual` lists pairs of symbols that are each other's closest match. The MCP `similar` tool takes the same options as `subjects`, `mutual`, and `exclude`.

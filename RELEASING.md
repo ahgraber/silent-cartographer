@@ -139,7 +139,7 @@ Each package installs its command under two names, so `uvx` works with the packa
 | `silent-cartographer`     | `c10r`, and `silent-cartographer`, which runs `c10r` |
 | `silent-cartographer-mcp` | `c10r-mcp` and `silent-cartographer-mcp`             |
 
-`silent-cartographer` ships one wheel per release target, holding both binaries; the Linux wheel is built inside the `manylinux_2_28` container, so it installs on glibc 2.28 and newer.
+`silent-cartographer` ships one wheel per release target, holding both binaries; the Linux wheels are built inside `manylinux_2_28` containers, so they install on glibc 2.28 and newer.
 There is no sdist, because building from source downloads the embedding model.
 
 The upload uses PyPI trusted publishing, so the repository holds no PyPI token.
