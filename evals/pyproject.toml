@@ -26,6 +26,9 @@ dev = [
 ]
 
 [tool.uv]
+# Skips distributions uploaded in the last 3 days, matching Renovate's minimumReleaseAge. The lockfile
+# records it, so `--locked` agrees on hosts with and without a user-level cooldown.
+exclude-newer = "3 days"
 # litellm (via datacurve-pier) declares filelock<4, which holds filelock on releases with known
 # advisories. litellm uses filelock only in its proxy CLI, via FileLock(path, timeout=, mode=) and
 # Timeout, which filelock 4.x keeps.

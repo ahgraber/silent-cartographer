@@ -16,6 +16,11 @@ license = "Apache-2.0"
 # quarto-cli bundles Quarto and the pandoc it needs.
 docs = ["great-docs", "quarto-cli"]
 
+[tool.uv]
+# Skips distributions uploaded in the last 3 days, matching Renovate's minimumReleaseAge. The lockfile
+# records it, so `--locked` agrees on hosts with and without a user-level cooldown.
+exclude-newer = "3 days"
+
 [build-system]
 requires = ["maturin>=1.15,<2"]
 build-backend = "maturin"
