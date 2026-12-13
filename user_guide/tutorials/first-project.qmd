@@ -41,16 +41,14 @@ c10r build --language rust
 ```
 
 For Python, c10r reads your imports through your project's Python environment, so it can tell your own code apart from installed packages.
-It uses the environment in `$VIRTUAL_ENV`, or else a `.venv` or `venv` directory in your project.
-Before you build, deactivate any other project's environment, and activate your project's:
+It uses the `.venv` or `venv` directory in your project, so you do not need to activate it:
 
 ```sh
-source .venv/bin/activate
 c10r build --language python
 ```
 
-If another project's environment is active, answers can miss uses of your own code.
-To name the environment instead of activating it, add `--environment PATH`, for example `--environment .venv`.
+If your project's environment is somewhere else, name it once with `--environment PATH`; later builds keep it.
+[Python environment](../../docs/commands/build.md#python-environment) gives the full order c10r follows.
 
 A successful build ends with a `built:` line.
 
@@ -70,7 +68,7 @@ example("flask", "status")
 
 The first three lines name your project, name the indexer that built the index, and say whether the index matches your code.
 `freshness: fresh` means the index matches your code.
-If it says `stale`, your code, your indexer, or your active Python environment changed after the build: run the build again.
+If it says `stale`, your code, your indexer, or your project's Python environment changed after the build: run the build again.
 If the build failed, see [Troubleshooting](../how-to/troubleshooting.md).
 
 The other lines are build statistics.

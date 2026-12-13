@@ -29,15 +29,15 @@ You may see one of these:
 - A name from your own package matches two symbols, and one of them is marked `(external)`.
 
 c10r reads your imports through a Python environment.
-It uses the environment named by `$VIRTUAL_ENV`, or else a `.venv` or `venv` directory in your project.
-If another project's environment was active when you built, and that environment has your package installed, c10r links your imports to the installed copy.
+It uses your project's `.venv` or `venv` directory, and uses the activated environment in `$VIRTUAL_ENV` only when your project has neither.
+So if your project has no environment of its own, and another project's environment was active at the first build, c10r uses that environment, and later builds keep it.
+If that environment has your package installed, c10r links your imports to the installed copy.
 Uses of your own code are then recorded against that copy, marked `(external)`, and are missing from answers about your code.
 
-To fix it, build again with your project's environment.
-Deactivate the other environment and activate your project's, or name your environment in the build:
+To fix it, build again and name your project's environment; later builds keep the one you name:
 
 ```sh
-c10r build --language python --environment .venv
+c10r build --language python --environment PATH
 ```
 
 ## A name matches more than one symbol

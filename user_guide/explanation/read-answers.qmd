@@ -27,9 +27,8 @@ scip-python 0.6.6 · fresh
 `stale` means the code, the indexer, or the Python environment changed after the build.
 A stale answer describes the code as it was, so its line numbers can point at the wrong place in the current file.
 
-For Python, c10r compares the index against the environment that is active when you run the query.
-Build and query with your project's environment active.
-If you build with another project's environment, answers can say `fresh` and still miss uses of your own code; see [Troubleshooting](../how-to/troubleshooting.md#your-own-code-has-too-few-uses-python).
+For Python, c10r chooses the environment for a query by the same rule as for a build, so your project's own `.venv` or `venv` comes before an activated environment.
+If the index was built with another project's environment, answers can say `fresh` and still miss uses of your own code; see [Troubleshooting](../how-to/troubleshooting.md#your-own-code-has-too-few-uses-python).
 
 A stale answer also gives the exact command that rebuilds its index:
 

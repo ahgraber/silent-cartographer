@@ -49,7 +49,7 @@ Run these in your project directory:
 
 ```sh
 c10r doctor                                 # your language's indexer must say "present"
-c10r build --language rust                  # or --language python, with your project's environment active
+c10r build --language rust                  # or --language python
 c10r find NAME                              # find symbols whose name contains NAME
 c10r get SYMBOL --detail body               # read a symbol's source
 c10r trace SYMBOL --relation dependents     # list the code that uses it
