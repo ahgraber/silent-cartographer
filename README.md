@@ -14,7 +14,7 @@ Since the agent does not innately know what else depends on the code it changes,
 When navigating the codebase, the agent searches with grep (or ripgrep), which return every line that matches, in arbitrary, unsorted order.
 On a large codebase, one search can fill a substantial portion of the available context window with irrelevant or distracting mentions, leading to high token utilization, premature compaction, and off-target focus.
 
-## What c10r does
+## Mapping the codebase
 
 c10r indexes a Rust or Python project once, creating a persistent codebase knowledge graph.
 It uses the language's own analysis tools, to parse and trace object definitions and utilization.
@@ -39,9 +39,14 @@ The goal: an agent trusts c10r enough to stop grepping.
 
 ## Install
 
-Download the binary for your operating system from the [releases page](https://github.com/ahgraber/silent-cartographer/releases).
-Extract it and put `c10r` on your `PATH`.
-See [Installation](https://ahgraber.github.io/silent-cartographer/user-guide/how-to/install.html) for source installs and language indexers.
+c10r runs on macOS and Linux; it does not support Windows.
+Install it with [uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```sh
+uv tool install silent-cartographer
+```
+
+See [Installation](https://ahgraber.github.io/silent-cartographer/user-guide/how-to/install.html) for other platforms, source installs, and language indexers.
 
 ## Quick start
 
@@ -86,9 +91,11 @@ See [Troubleshooting](https://ahgraber.github.io/silent-cartographer/user-guide/
 The separate `silent-cartographer-mcp` package, whose command is `c10r-mcp`, lets AI agents call c10r as tools.
 [Connect an AI agent](https://ahgraber.github.io/silent-cartographer/user-guide/tutorials/first-agent.html) using Claude Code, pi, or another MCP app.
 
+Install it with `uv tool install silent-cartographer-mcp`, and upgrade it together with `c10r`.
+
 The server runs every `c10r` command without `VIRTUAL_ENV`.
-Under `uv run`, that variable names the server's own environment, and a server shared by several projects cannot tell which project an inherited one belongs to.
-`c10r` then chooses each Python workspace's environment from the project's own configuration, a `.venv` or `venv` directory, or the environment its index was last built against; see [Python environment](docs/commands/build.md#python-environment).
+A server shared by several projects cannot tell which project an inherited environment belongs to.
+`c10r` then chooses each Python workspace's environment from the project's own configuration, a `.venv` or `venv` directory, or the environment its index was last built against; see [Python environment](https://github.com/ahgraber/silent-cartographer/blob/main/docs/commands/build.md#python-environment).
 A workspace with none of these needs one `c10r build --environment <PATH>` from a terminal.
 
 ### Startup refusals
@@ -106,5 +113,5 @@ Inference runs through [`model2vec-rs`](https://github.com/MinishLab/model2vec-r
 
 ## AI disclosure
 
-This project uses spec-driven development so that AI coding assistance works from [written specifications](.specs/).
+This project uses spec-driven development so that AI coding assistance works from [written specifications](https://github.com/ahgraber/silent-cartographer/tree/main/.specs).
 For more information, see the `sdd-*` family of [ahgraber/skills](https://github.com/ahgraber/skills).

@@ -74,7 +74,7 @@ c10r get flask.helpers.url_for
 | Build times out (message depends on the app)               | Build in a terminal, then retry the query.                                                                                       |
 
 The binary and MCP package have independent release numbers.
-See [agent setup](../tutorials/first-agent.md) for the clone-based install.
+Upgrade both to their latest releases; see [agent setup](../tutorials/first-agent.md#install-the-server).
 
 ## Exit codes
 

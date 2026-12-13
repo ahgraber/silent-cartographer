@@ -3,51 +3,46 @@ title: Connect an AI agent
 ---
 
 Objective: connect your AI app to c10r, so your agent can query the project you indexed in [Getting started](first-project.qmd).
-You need [Git](https://git-scm.com/), [rustup](https://rustup.rs), [uv](https://docs.astral.sh/uv/getting-started/installation/), and an MCP app such as Claude Code or pi.
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and an MCP app such as Claude Code or pi.
 MCP (Model Context Protocol) lets the app call c10r as named tools.
 The question below uses Flask (Python); run the steps in your own indexed project.
 
 ## 1. Install the server
 
-The MCP server is not published as a package yet, so install it from a clone.
-In a directory where you keep tools, clone the repository and install the binary and server:
+Install the MCP server from PyPI:
 
 ```sh
-git clone https://github.com/ahgraber/silent-cartographer.git
-cd silent-cartographer || exit 1
-cargo build --release
-cargo install --path . --locked
-uv sync --project mcp
+uv tool install silent-cartographer-mcp
 ```
 
-Check the server with `uv run --project mcp c10r-mcp --help`.
+The server runs the `c10r` you installed in [Installation](../how-to/install.md).
+It refuses to start when the two releases expect different commands or options, so install the latest release of each and upgrade them together:
+
+```sh
+uv tool upgrade silent-cartographer silent-cartographer-mcp
+```
+
+If you installed `c10r` another way, upgrade it the way you installed it.
+
+Check the server with `c10r-mcp --help`.
 If it prints help, the server is installed.
 
 ## 2. Add the server to your app
 
-Replace the paths below.
-`--project` points to the server checkout; `--workspace` points to your Rust or Python project.
-`C10R_BINARY` points to the executable you installed, normally under `~/.cargo/bin`.
-The app commands below use your home directory for the binary and your current directory for the project.
+The server finds `c10r` on your `PATH`, and `--workspace` points it to your Rust or Python project.
+If your app does not start servers with your shell's `PATH`, use the absolute path that `command -v c10r-mcp` prints as the command, and set `C10R_BINARY` to the absolute path that `command -v c10r` prints.
 
-For apps that accept `mcpServers` JSON, add this entry without removing your other servers:
+For apps that accept `mcpServers` JSON, add this entry without removing your other servers, and replace the project path:
 
 ```json
 {
   "mcpServers": {
     "c10r": {
-      "command": "uv",
+      "command": "c10r-mcp",
       "args": [
-        "run",
-        "--project",
-        "/path/to/silent-cartographer/mcp",
-        "c10r-mcp",
         "--workspace",
         "/path/to/your-project"
-      ],
-      "env": {
-        "C10R_BINARY": "/path/to/your-home/.cargo/bin/c10r"
-      }
+      ]
     }
   }
 }
@@ -58,7 +53,7 @@ For apps that accept `mcpServers` JSON, add this entry without removing your oth
 From your project directory, add a project-scoped server:
 
 ```sh
-claude mcp add --env "C10R_BINARY=${HOME}/.cargo/bin/c10r" --transport stdio --scope project c10r -- uv run --project '/path/to/silent-cartographer/mcp' c10r-mcp --workspace "${PWD}"
+claude mcp add --transport stdio --scope project c10r -- c10r-mcp --workspace "${PWD}"
 ```
 
 This writes `.mcp.json`.
@@ -70,7 +65,7 @@ See [Claude Code's MCP docs](https://code.claude.com/docs/en/mcp) for other scop
 From your project directory:
 
 ```sh
-pi mcp add c10r --local --env "C10R_BINARY=${HOME}/.cargo/bin/c10r" -- uv run --project '/path/to/silent-cartographer/mcp' c10r-mcp --workspace "${PWD}"
+pi mcp add c10r --local -- c10r-mcp --workspace "${PWD}"
 ```
 
 pi reads `.pi/mcp.json` after you grant project trust.

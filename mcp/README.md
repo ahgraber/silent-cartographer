@@ -5,7 +5,7 @@ An MCP server exposing the `c10r` code-graph CLI as tools, over stdio.
 It runs the `c10r` binary you installed as a child process and returns its structured answer unmodified.
 It bundles no binary and changes nothing about the CLI.
 
-See the [repository README](../README.md#mcp-server) for installation, client configuration, and the consent model.
+See the [repository README](https://github.com/ahgraber/silent-cartographer#mcp-server) for installation, client configuration, and the consent model.
 
 ## Duplication tools
 
@@ -25,7 +25,7 @@ It takes `reference` or `at` for the copies of one symbol, or neither for the cl
 ## Source positions
 
 `get`, `similar`, and `clones` take a source position as `at`, and `position` sets the unit `at` is read in: `line`, the default, or `byte`.
-The forms each unit accepts are those of `c10r --at`; see [Positions](../docs/commands/common.md#positions).
+The forms each unit accepts are those of `c10r --at`; see [Positions](https://github.com/ahgraber/silent-cartographer/blob/main/docs/commands/common.md#positions).
 
 ## Layout
 
