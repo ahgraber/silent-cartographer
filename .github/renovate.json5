@@ -36,9 +36,20 @@
   ],
   packageRules: [
     {
-      description: ["Group the Rust crates into one PR per update type"],
+      description: ["Use the deps commit scope for the Rust crates"],
       matchManagers: ["cargo"],
       semanticCommitScope: "deps",
+    },
+    {
+      // The separate* overrides undo the presets above, which would otherwise
+      // split the group into one branch per minor or patch version.
+      description: ["Group non-major Rust crate updates into one PR"],
+      matchManagers: ["cargo"],
+      matchUpdateTypes: ["minor", "patch"],
+      matchPackageNames: ["*", "!protobuf", "!sqlite-vec", "!model2vec-rs", "!tokenizers"],
+      groupName: "Rust crates (non-major)",
+      separateMultipleMinor: false,
+      separateMinorPatch: false,
     },
     {
       // These crates are pinned to an exact version on purpose (protobuf tracks `scip`;
@@ -54,6 +65,14 @@
       description: ["Separate the Python subprojects from the Rust crate"],
       matchManagers: ["pep621"],
       semanticCommitScope: "python-deps",
+    },
+    {
+      description: ["Group non-major Python package updates into one PR"],
+      matchManagers: ["pep621"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "Python packages (non-major)",
+      separateMultipleMinor: false,
+      separateMinorPatch: false,
     },
   ],
 }
