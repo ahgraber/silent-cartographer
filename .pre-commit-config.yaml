@@ -13,6 +13,11 @@ default_install_hook_types:
 default_stages:
   - pre-commit
 
+# Matches Renovate's minimumReleaseAge, so `prek autoupdate` offers no hook version
+# newer than Renovate would.
+update:
+  cooldown_days: 3
+
 exclude: |
   (?x)^(
     ^.*(copier-answers\.ya?ml)$ |

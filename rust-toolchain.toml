@@ -2,8 +2,8 @@
 # toolchain for everyone working in the repo. Bump `channel` deliberately; it is
 # a pinned dependency under the repo's reproducibility policy.
 [toolchain]
-# 1.88 is the code floor (let-chains, stabilized in Rust 1.88; edition 2024 alone
-# only needs 1.85). Pinned to a recent stable above the floor; raise to the
+# 1.90 is the build floor (the tree-sitter crate requires it; the code itself needs
+# 1.88 for let-chains). Pinned to a recent stable above the floor; raise to the
 # current stable as the project advances.
 channel = "1.100.1"
 # rust-analyzer is a runtime dependency of c10r itself (`c10r build` shells out to
