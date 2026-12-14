@@ -3,7 +3,9 @@
 # Publishes the `c10r` binaries for a tag cut locally with `just release c10r`.
 # The tag is the only input: tests run against it, every artifact is built before anything
 # is published, PyPI gets the wheels, then the GitHub release is created with every
-# archive attached, and the docs site is published last. See RELEASING.md.
+# archive attached, and the docs site is published last. A release candidate's wheels go
+# to TestPyPI before PyPI, its GitHub release is marked as a pre-release, and it leaves
+# the docs site alone. See RELEASING.md.
 name: "CD (c10r)"
 
 on: # yamllint disable-line rule:truthy
@@ -22,9 +24,41 @@ jobs:
     name: Test
     uses: $/.github/workflows/ci-rust.yaml
 
+  # A tag whose version contains a letter, such as v1.2.0-rc.1, is a release candidate.
+  # A tag that differs from the version in Cargo.toml stops the run before anything is
+  # built, since the wheels take their version from Cargo.toml and the archives from the tag.
+  version:
+    name: Read the tag
+    runs-on: ubuntu-latest
+    outputs:
+      candidate: ${{ steps.read.outputs.candidate }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the tag
+        id: read
+        shell: bash
+        env:
+          TAG: "${{ github.ref_name }}"
+        run: |
+          set -euo pipefail
+          manifest="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ "${TAG#v}" != "${manifest}" ]]; then
+              echo "::error::tag ${TAG} does not match version ${manifest} in Cargo.toml"
+              exit 1
+          fi
+          if [[ "${TAG#v}" =~ [a-z] ]]; then
+              echo "candidate=true" >>"${GITHUB_OUTPUT}"
+          else
+              echo "candidate=false" >>"${GITHUB_OUTPUT}"
+          fi
+
   binaries:
     name: ${{ matrix.target }}
-    needs: test
+    needs: [test, version]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -80,7 +114,7 @@ jobs:
   # One wheel per release target, holding both commands, for `uv tool install silent-cartographer`.
   wheels:
     name: wheel ${{ matrix.target }}
-    needs: test
+    needs: [test, version]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -121,11 +155,37 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
+  # A release candidate goes to TestPyPI first, so a broken publisher setup or rejected
+  # metadata fails there before anything reaches PyPI. The job runs for every tag and
+  # skips only its upload step: a skipped job would skip every job that follows it.
+  testpypi:
+    name: Upload to TestPyPI
+    needs: [version, wheels, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # TestPyPI trusted publishing
+    steps:
+      - name: Collect the wheels
+        if: needs.version.outputs.candidate == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+
+      # skip-existing lets a re-run of a failed workflow get past this step.
+      - name: Upload
+        if: needs.version.outputs.candidate == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
   # PyPI never accepts the same version twice, so the upload waits until every
   # archive and wheel is built.
   pypi:
     name: Upload to PyPI
-    needs: [wheels, binaries]
+    needs: testpypi
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -138,13 +198,18 @@ jobs:
           merge-multiple: true
           path: dist
 
+      # skip-existing lets a re-run get past wheels an earlier attempt already uploaded.
+      # It cannot pass off older wheels as this release: the version job has checked
+      # that the tag matches the version the wheels were built with.
       - name: Upload
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
 
   # Created after the PyPI upload, so a published release never points at a missing package.
   release:
     name: Create the release
-    needs: pypi
+    needs: [version, pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release
@@ -162,23 +227,31 @@ jobs:
           merge-multiple: true
           path: assets
 
-      # The changelog section for this version is the release body. Falling back to
-      # generated notes keeps a release from being blocked on changelog formatting.
+      # The changelog section for this version is the release body; a release candidate
+      # has no section of its own and uses [Unreleased]. Falling back to generated notes
+      # keeps a release from being blocked on changelog formatting.
       - name: Create the release
         shell: bash
         env:
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
           TAG: "${{ github.ref_name }}"
+          CANDIDATE: "${{ needs.version.outputs.candidate }}"
         run: |
           set -euo pipefail
           version="${TAG#v}"
+          section="${version}"
+          kind_args=()
+          if [ "${CANDIDATE}" = true ]; then
+              section=Unreleased
+              kind_args=(--prerelease)
+          fi
           notes="$(mktemp)"
           if [ -f CHANGELOG.md ]; then
               # Match the heading for exactly this version: the version must be bounded
               # by characters that cannot continue it, so searching 1.2.3 does not match
               # a 1.2.30 heading. Headings are matched before the section-end rule, so a
               # second matching heading ends the section rather than restarting it.
-              awk -v version="${version}" '
+              awk -v version="${section}" '
                 BEGIN { gsub(/\./, "\\.", version); heading = "^## .*[^0-9.]" version "([^0-9.]|$)" }
                 /^## / { if (collecting) exit; collecting = ($0 ~ heading); next }
                 collecting { print }
@@ -186,25 +259,29 @@ jobs:
           fi
 
           notes_args=(--notes-file "${notes}")
-          if [ ! -s "${notes}" ]; then
+          # A section of blank lines counts as missing.
+          if ! grep -q '[^[:space:]]' "${notes}"; then
               echo "no changelog section for ${version}; falling back to generated notes" >&2
               notes_args=(--generate-notes)
               # Left to itself, --generate-notes compares against the newest release of
               # either series, so an interleaved c10r-mcp-v* release would bound the
-              # range. Name the previous tag of this series instead.
-              previous="$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)"
+              # range. Name the previous release of this series instead; candidates are
+              # skipped because [Unreleased] spans all of them.
+              previous="$(git describe --tags --abbrev=0 --match 'v*' --exclude 'v*-rc.*' "${TAG}^" 2>/dev/null || true)"
               if [ -n "${previous}" ]; then
                   notes_args+=(--notes-start-tag "${previous}")
               fi
           fi
 
           gh release create "${TAG}" --repo="${GITHUB_REPOSITORY}" \
-              --title="c10r ${version}" "${notes_args[@]}" assets/*
+              --title="c10r ${version}" "${kind_args[@]}" "${notes_args[@]}" assets/*
 
-  # The site describes the release users install, so it is published only once the release exists.
+  # The site describes the release users install, so it is published only once the release
+  # exists, and never for a release candidate.
   docs:
     name: Publish the docs site
-    needs: release
+    needs: [version, release]
+    if: needs.version.outputs.candidate == 'false'
     uses: $/.github/workflows/docs.yaml
     permissions:
       contents: read

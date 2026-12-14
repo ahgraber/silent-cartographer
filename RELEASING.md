@@ -13,7 +13,6 @@ A release then takes up to three commands, in this order:
 
 1. `just changelog` lists the commits since the last release, so you can check that `[Unreleased]` covers them.
 2. `just docs examples` refreshes the user guide's example output.
-   Only a `c10r` release can need it, and only when the release dry run reports that the output is older than the committed sources or pages.
 3. `just release` turns `[Unreleased]` into the new version's section, bumps the version, commits, tags, and pushes.
 
 The tag starts the artifact's release workflow.
@@ -46,6 +45,8 @@ You also need push access to `main`, because `just release` pushes the release c
 The steps use `c10r` and `minor`.
 For the MCP package, use `mcp`, edit `mcp/CHANGELOG.md`, and skip step 5.
 `<bump>` can be `patch`, `minor`, `major`, or a version such as `1.2.0`.
+A version must use the package's own spelling, shown under [Release candidates](#release-candidates); `just release` refuses any other.
+To publish a release candidate first, see [Release candidates](#release-candidates).
 
 1. Update `main`:
 
@@ -91,17 +92,85 @@ For the MCP package, use `mcp`, edit `mcp/CHANGELOG.md`, and skip step 5.
    just release c10r minor
    ```
 
-   If the push fails, try again in case it was a transient failure by repushing the commit and tag it already made: `git push origin main <tag>`.
+   The push moves `main` and the tag together, or neither.
+   If it failed on a network error, push again: `git push --atomic origin main <tag>`.
+   If it was rejected because `main` moved on the remote, drop the local tag and release commit, update `main`, and go back to step 2:
+
+   ```sh
+   git tag -d <tag>
+   git reset --keep HEAD~1
+   git pull --ff-only
+   ```
 
 7. Watch the `cd-c10r.yaml` run in the repository's Actions tab.
-   When it finishes, PyPI lists the new version of `silent-cartographer`, the GitHub release has the two archives attached, and the docs site describes the new version.
+   When it finishes, PyPI lists the new version of `silent-cartographer`, the GitHub release has the three archives attached, and the docs site describes the new version.
 
-8. If `SURFACE_VERSION` in `src/manifest.rs` changed since the previous `v*` tag, release the MCP package in the same session, so that users can upgrade both together.
-   To check, run `git diff "$(git describe --tags --match 'v*' --abbrev=0 HEAD~1)" HEAD -- src/manifest.rs`.
+8. If `SURFACE_VERSION` in `src/manifest.rs` changed since the previous `c10r` release, release the MCP package in the same session, so that users can upgrade both together.
+   To check, run `git diff "$(git describe --tags --match 'v*' --exclude 'v*-rc.*' --abbrev=0 HEAD~1)" HEAD -- src/manifest.rs`.
+   The command skips candidate tags, so after a candidate it still compares against the last release.
 
 `just release` commits only the manifest, its lockfile, and the changelog, so other work in progress stays out of the release commit.
 `just release` renames `[Unreleased]` to `[<version>] - <date>` and opens a new empty `[Unreleased]` above it.
-If the release commit fails, it restores the version and the changelog to what they were before the release, uncommitted edits included.
+If the version bump or the release commit fails, it restores the version and the changelog to what they were before the release, uncommitted edits included.
+
+### When a release fails
+
+If a job in the release workflow fails, use **Re-run failed jobs** on the run.
+The jobs that already succeeded keep their results, and both PyPI uploads skip files an earlier attempt already uploaded.
+
+If `git tag` fails after the release commit is made, nothing has been pushed.
+Drop the commit with `git reset --keep HEAD~1` and run `just release` again.
+Without that step, the retry reads the bumped version and resolves one version too far.
+
+If a tag was pushed but its workflow cannot succeed, for example because a test fails on the tagged commit, nothing was published, but the tag and the release commit are on `main`.
+The tag's version cannot be cut again, because the tag exists and the changelog section was already moved out of `[Unreleased]`.
+Fix the cause and release the next patch version, with a changelog entry for the fix.
+A release candidate makes this less likely, because a failed candidate leaves the changelog alone and the next `rc` replaces it.
+
+## Release candidates
+
+A release candidate is a pre-release version that you can install and check before the release itself.
+It publishes to TestPyPI and then to PyPI, and its GitHub release is marked as a pre-release.
+uv and pip skip pre-release versions unless a user asks for one, so users who upgrade do not get a candidate.
+A candidate does not publish the docs site.
+
+Each artifact spells a candidate version in its own manifest's format, and the tag carries that spelling:
+
+| Artifact                  | Version      | Tag                  | Version on PyPI |
+| ------------------------- | ------------ | -------------------- | --------------- |
+| `silent-cartographer`     | `0.2.0-rc.1` | `v0.2.0-rc.1`        | `0.2.0rc1`      |
+| `silent-cartographer-mcp` | `0.2.0rc1`   | `c10r-mcp-v0.2.0rc1` | `0.2.0rc1`      |
+
+The release workflows treat a tag as a candidate when its version contains a letter.
+They also stop before building when the tag's version differs from the version in the artifact's manifest.
+
+Pass `rc` to `just release` to cut candidates, then `stable` to release the last one:
+
+| Command                      | Version      |
+| ---------------------------- | ------------ |
+| `just release c10r minor rc` | `0.2.0-rc.1` |
+| `just release c10r rc`       | `0.2.0-rc.2` |
+| `just release c10r stable`   | `0.2.0`      |
+
+`just release` accepts `patch rc` and `major rc` in the same way, and `--dry-run` works with each.
+While the version is a candidate, it accepts only `rc` and `stable`.
+
+A candidate leaves the changelog unchanged.
+Its entries stay under `[Unreleased]`, and its GitHub release takes its notes from them.
+`just release <package> stable` turns them into the version's section, as any release does.
+A `c10r` candidate also skips the example output check, because it does not publish the docs site; `stable` runs the check.
+
+To check a candidate, install it from PyPI by its exact version.
+Naming the version is how uv opts in to a pre-release.
+If your uv configuration sets `exclude-newer`, turn it off for the package, because the candidate is newer than the cutoff:
+
+```sh
+uv tool install "silent-cartographer==0.2.0rc1" --exclude-newer-package silent-cartographer=false
+uv tool install "silent-cartographer-mcp==0.2.0rc1" --exclude-newer-package silent-cartographer-mcp=false
+```
+
+Do not install from TestPyPI.
+Anyone can upload to TestPyPI under any free name, including the names of the MCP server's dependencies, and uv pointed at TestPyPI installs a dependency from there when TestPyPI has a copy of it.
 
 ## Documentation examples
 
@@ -149,6 +218,8 @@ Each project has a trusted publisher on pypi.org with these values; change them 
 | ------------------------- | -------------- | ----------- |
 | `silent-cartographer`     | `cd-c10r.yaml` | `pypi`      |
 | `silent-cartographer-mcp` | `cd-mcp.yaml`  | `pypi`      |
+
+Release candidates also upload to TestPyPI, where each project has a trusted publisher on test.pypi.org with the same workflow and any environment.
 
 The crate is not published to crates.io, because the embedded model is 32 MB and crates.io refuses a package over 10 MB.
 
