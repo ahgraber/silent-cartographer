@@ -612,13 +612,25 @@ A kept symbolic link SHALL be preserved as a link to the same target.
 For any order of installing and removing the refresh hooks and a supported hook manager, each hook that existed before either SHALL run on its event while it remains installed, and SHALL be back at the path it was found at once both are removed.
 A forced reinstall of the hook manager that deletes the refresh hook is the exception: until the hook-installation command runs again, neither the refresh nor the kept hook runs on that event, the kept hook stays in the hooks directory, and the readiness command reports the event as not installed.
 While a supported hook manager and the refresh hooks are both installed, each of the hook manager's hooks SHALL run once per event, and no output SHALL report a failure that did not occur.
-A supported hook manager is one whose generated hook file matches a form the system recognizes; prek is a supported hook manager in the hook-file forms that prek 0.5.3 generates.
+A supported hook manager is one whose generated hook file matches a form the system recognizes; prek is a supported hook manager in the hook-file forms that prek 0.5.3 and prek 0.6.1 generate.
 
 #### Scenario: A supported hook manager installed first keeps running
 
 - **GIVEN** a git worktree where prek already owns an event's hook file
 - **WHEN** the hook-installation command runs and the event occurs
 - **THEN** prek's hooks run once, the index is refreshed, and prek's hook file is unchanged
+
+#### Scenario: Each supported prek version's hook file is recognized
+
+- **GIVEN** a git worktree where an event's hook file is the one that prek 0.5.3 generates, or the one that prek 0.6.1 generates
+- **WHEN** the hook-installation command runs, prek is installed again, and the event occurs
+- **THEN** each of prek's hooks runs once, the index is refreshed, and prek's hook file is not kept as a prior hook
+
+#### Scenario: A supported hook manager upgraded in place runs once
+
+- **GIVEN** a git worktree with the refresh hooks installed under the hook file that prek 0.5.3 generates
+- **WHEN** prek 0.6.1 is installed and the event occurs
+- **THEN** each of prek's hooks runs once, the index is refreshed, and no output reports a failure
 
 #### Scenario: A supported hook manager installed later keeps both running
 
