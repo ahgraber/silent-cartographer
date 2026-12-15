@@ -388,38 +388,48 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, Entry> {
         .collect()
 }
 
-const PREK_FIXTURE_POST_COMMIT: &str = include_str!("fixtures/prek-shims/0.5.3/post-commit");
-const PREK_FIXTURE_POST_REWRITE: &str = include_str!("fixtures/prek-shims/0.5.3/post-rewrite");
-const PREK_FIXTURE_POST_CHECKOUT: &str = include_str!("fixtures/prek-shims/0.5.3/post-checkout");
-const PREK_FIXTURE_POST_MERGE: &str = include_str!("fixtures/prek-shims/0.5.3/post-merge");
+/// A prek version whose hook files and `prek install` behavior the stand-in mimics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrekVersion {
+    V0_5_3,
+    V0_6_1,
+}
 
-/// The captured prek 0.5.3 shim text for `event` (verbatim, ending with a trailing blank line as
-/// captured).
-fn prek_fixture(event: &str) -> &'static str {
-    match event {
-        "post-commit" => PREK_FIXTURE_POST_COMMIT,
-        "post-rewrite" => PREK_FIXTURE_POST_REWRITE,
-        "post-checkout" => PREK_FIXTURE_POST_CHECKOUT,
-        "post-merge" => PREK_FIXTURE_POST_MERGE,
-        other => panic!("no captured prek fixture for {other}"),
+/// The captured prek shim text that `version` writes for `event` (verbatim, ending with a trailing
+/// blank line as captured).
+fn prek_fixture(version: PrekVersion, event: &str) -> &'static str {
+    match (version, event) {
+        (PrekVersion::V0_5_3, "post-commit") => include_str!("fixtures/prek-shims/0.5.3/post-commit"),
+        (PrekVersion::V0_5_3, "post-rewrite") => include_str!("fixtures/prek-shims/0.5.3/post-rewrite"),
+        (PrekVersion::V0_5_3, "post-checkout") => include_str!("fixtures/prek-shims/0.5.3/post-checkout"),
+        (PrekVersion::V0_5_3, "post-merge") => include_str!("fixtures/prek-shims/0.5.3/post-merge"),
+        (PrekVersion::V0_6_1, "post-commit") => include_str!("fixtures/prek-shims/0.6.1/post-commit"),
+        (PrekVersion::V0_6_1, "post-rewrite") => include_str!("fixtures/prek-shims/0.6.1/post-rewrite"),
+        (PrekVersion::V0_6_1, "post-checkout") => include_str!("fixtures/prek-shims/0.6.1/post-checkout"),
+        (PrekVersion::V0_6_1, "post-merge") => include_str!("fixtures/prek-shims/0.6.1/post-merge"),
+        (_, other) => panic!("no captured prek fixture for {other}"),
     }
 }
 
-/// `event`'s captured prek shim text with its `PREK="..."` line pointed at `stub` instead of the real
-/// prek binary the fixture was captured against — every other byte, including the fixture's own
-/// trailing blank line, is left exactly as captured, so [`silent_cartographer::hooks::
-/// is_recognized_prek_shim`]'s whole-file match still succeeds.
-fn prek_shim_text(event: &str, stub: &Path) -> String {
-    let fixture = prek_fixture(event);
-    let start = fixture.find("PREK=\"").expect("the fixture carries a PREK= line");
-    let value_start = start + "PREK=\"".len();
-    let end = value_start + fixture[value_start..].find('"').expect("the PREK= value is quoted");
-    format!(
-        "{}PREK=\"{}\"{}",
-        &fixture[..start],
-        stub.display(),
-        &fixture[end + 1..]
-    )
+/// `event`'s captured prek `version` shim text with its `PREK=` line pointed at `stub` instead of the
+/// real prek binary the fixture was captured against, quoted as `version` quotes it. Every other byte,
+/// including the fixture's own trailing blank line, is left exactly as captured, so
+/// [`silent_cartographer::hooks::is_recognized_prek_shim`]'s whole-file match still succeeds.
+fn prek_shim_text(event: &str, stub: &Path, version: PrekVersion) -> String {
+    let prek_line = match version {
+        PrekVersion::V0_5_3 => format!("PREK=\"{}\"\n", stub.display()),
+        PrekVersion::V0_6_1 => format!("PREK={}\n", stub.display()),
+    };
+    prek_fixture(version, event)
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with("PREK=") {
+                prek_line.as_str()
+            } else {
+                line
+            }
+        })
+        .collect()
 }
 
 fn hook_event(event: &str) -> silent_cartographer::hooks::HookEvent {
@@ -429,7 +439,8 @@ fn hook_event(event: &str) -> silent_cartographer::hooks::HookEvent {
 }
 
 /// A stand-in for prek's own binary, invoked as `$PREK hook-impl --hook-dir "$HERE" --script-version 4
-/// --hook-type=<event> -- "$@"` by a shim written from [`prek_shim_text`]. Mirrors prek's observed
+/// --hook-type=<event> -- "$@"` (prek 0.5.3) or with `--hook-dir="$HERE" --script-version=4`
+/// (prek 0.6.1) by a shim written from [`prek_shim_text`]. Mirrors prek's observed
 /// behavior: appends `manager <event>` to `log`; when `PREK_RUNNING_LEGACY` is already set, prints
 /// prek's own migration-mode error to standard error and exits 0 without running anything; otherwise
 /// runs `<hook-dir>/<event>.legacy`, if executable, with `PREK_RUNNING_LEGACY=1` exported, passing the
@@ -445,7 +456,9 @@ fn write_prek_manager_stub(dir: &Path, log: &Path) -> PathBuf {
          while [ $# -gt 0 ]; do\n\
          \x20 case \"$1\" in\n\
          \x20   --hook-dir) hook_dir=\"$2\"; shift 2 ;;\n\
+         \x20   --hook-dir=*) hook_dir=\"${{1#--hook-dir=}}\"; shift ;;\n\
          \x20   --script-version) shift 2 ;;\n\
+         \x20   --script-version=*) shift ;;\n\
          \x20   --hook-type=*) hook_type=\"${{1#--hook-type=}}\"; shift ;;\n\
          \x20   --) shift; break ;;\n\
          \x20   *) shift ;;\n\
@@ -469,34 +482,42 @@ fn write_prek_manager_stub(dir: &Path, log: &Path) -> PathBuf {
     path
 }
 
-/// Mimics `prek install`'s observed behavior for one event: if the file at `E` is not already a
-/// recognized shim, move it to `E.legacy` (replacing any existing `E.legacy`), then write the shim at
-/// `E`. A no-op when the shim is already at `E` — `prek install` run again changes nothing.
-fn prek_install(hooks_dir: &Path, event: &str, stub: &Path) {
+/// Mimics `version`'s `prek install` for one event. When the file at `E` is already a recognized
+/// shim, prek rewrites it in `version`'s form and leaves `E.legacy` alone, so `prek install` run
+/// again changes nothing. Otherwise prek 0.5.3 moves the file at `E` to `E.legacy` (replacing any
+/// existing `E.legacy`) and writes its shim at `E`; prek 0.6.1 writes no file there and registers in
+/// git configuration instead, which this stand-in does not mimic.
+fn prek_install(hooks_dir: &Path, event: &str, stub: &Path, version: PrekVersion) {
     let e = hooks_dir.join(event);
     let legacy = hooks_dir.join(format!("{event}.legacy"));
     let already_shim = std::fs::read_to_string(&e)
         .ok()
         .is_some_and(|text| silent_cartographer::hooks::is_recognized_prek_shim(&text, hook_event(event)));
     if already_shim {
+        std::fs::write(&e, prek_shim_text(event, stub, version)).unwrap();
         return;
     }
+    assert_eq!(
+        version,
+        PrekVersion::V0_5_3,
+        "prek 0.6.1 writes a hook file only over its own earlier one"
+    );
     if e.exists() {
         if legacy.exists() {
             std::fs::remove_file(&legacy).unwrap();
         }
         std::fs::rename(&e, &legacy).unwrap();
     }
-    std::fs::write(&e, prek_shim_text(event, stub)).unwrap();
+    std::fs::write(&e, prek_shim_text(event, stub, version)).unwrap();
     make_executable(&e);
 }
 
-/// Mimics `prek install -f`'s observed behavior for one event: delete `E.legacy` outright, then write
-/// the shim at `E`, whatever was at `E` before.
+/// Mimics prek 0.5.3's `prek install -f` for one event: delete `E.legacy` outright, then write the
+/// shim at `E`, whatever was at `E` before.
 fn prek_install_forced(hooks_dir: &Path, event: &str, stub: &Path) {
     let e = hooks_dir.join(event);
     let _ = std::fs::remove_file(hooks_dir.join(format!("{event}.legacy")));
-    std::fs::write(&e, prek_shim_text(event, stub)).unwrap();
+    std::fs::write(&e, prek_shim_text(event, stub, PrekVersion::V0_5_3)).unwrap();
     make_executable(&e);
 }
 
@@ -2013,20 +2034,20 @@ fn a_pre_existing_hook_survives_the_tools_installed_around_it() {
 
             // Install both, in the configured order.
             if install_prek_first {
-                prek_install(&hooks_dir, event, &stub);
+                prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
                 let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
                 assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             } else {
                 let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
                 assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-                prek_install(&hooks_dir, event, &stub);
+                prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
             }
             let output = fire(&repo);
             assert!(output.status.success(), "{}", combined_output(&output));
             assert_h_ran(&output);
 
             // prek installed again changes nothing about the chain.
-            prek_install(&hooks_dir, event, &stub);
+            prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
             let output = fire(&repo);
             assert!(output.status.success(), "{}", combined_output(&output));
             assert_h_ran(&output);
@@ -2089,11 +2110,11 @@ fn a_forced_hook_manager_reinstall_stops_the_refresh_and_the_kept_hook_until_ins
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         };
         if install_prek_first {
-            prek_install(&hooks_dir, event, &stub);
+            prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
             install(&repo);
         } else {
             install(&repo);
-            prek_install(&hooks_dir, event, &stub);
+            prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
         }
         prek_install_forced(&hooks_dir, event, &stub);
 
@@ -2184,7 +2205,7 @@ fn a_supported_hook_manager_installed_first_keeps_running() {
     let stub_dir = tempfile::tempdir().unwrap();
     let log = repo.path().join("manager-log");
     let stub = write_prek_manager_stub(stub_dir.path(), &log);
-    prek_install(&hooks_dir, event, &stub);
+    prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
     let shim_before = std::fs::read_to_string(&event_path).unwrap();
 
     let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
@@ -2224,7 +2245,7 @@ fn a_supported_hook_manager_installed_later_keeps_both_running() {
     let stub_dir = tempfile::tempdir().unwrap();
     let log = repo.path().join("manager-log");
     let stub = write_prek_manager_stub(stub_dir.path(), &log);
-    prek_install(&hooks_dir, event, &stub);
+    prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
 
     let toolchain = Toolchain::new();
     repo.write_source_change(1);
@@ -2252,17 +2273,17 @@ fn a_supported_hook_manager_reinstalled_runs_once() {
         let stub = write_prek_manager_stub(stub_dir.path(), &log);
 
         if install_prek_first {
-            prek_install(&hooks_dir, event, &stub);
+            prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
             let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
             assert!(out.status.success());
         } else {
             let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
             assert!(out.status.success());
-            prek_install(&hooks_dir, event, &stub);
+            prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
         }
 
         // prek is installed again.
-        prek_install(&hooks_dir, event, &stub);
+        prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
 
         let toolchain = Toolchain::new();
         repo.write_source_change(1);
@@ -2286,6 +2307,154 @@ fn a_supported_hook_manager_reinstalled_runs_once() {
             "install_prek_first={install_prek_first}: no output reports a failure that did not occur"
         );
     }
+}
+
+const REFRESH_EVENTS: [&str; 4] = ["post-commit", "post-rewrite", "post-checkout", "post-merge"];
+
+/// Create a branch `other` whose one commit changes only `README.md`, then return to the starting
+/// branch, whose name is returned. Run before any hook is installed, so the setup fires none.
+fn prepare_branch_to_switch_and_merge(repo: &TestRepo) -> String {
+    let base = repo.current_branch();
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    std::fs::write(repo.path().join("README.md"), "other change\n").unwrap();
+    repo.git(&["add", "-A"]);
+    repo.git(&[
+        "-c",
+        "user.email=hooks-test@example.com",
+        "-c",
+        "user.name=Hooks Test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        "other change",
+    ]);
+    repo.git(&["checkout", "-q", &base]);
+    base
+}
+
+/// Fire every refresh event through git, in a repository set up by
+/// [`prepare_branch_to_switch_and_merge`] with prek's shim and the refresh hooks installed. For each
+/// git operation, assert that prek's stand-in logs each event the operation fires exactly once, that
+/// the index is refreshed once, and that no output reports a failure.
+fn assert_each_event_runs_prek_once_and_refreshes(repo: &TestRepo, base: &str, log: &Path, label: &str) {
+    let toolchain = Toolchain::new();
+    let path = toolchain.path_for_hooks();
+    let operations: [(&str, Vec<&str>, Vec<&str>); 4] = [
+        ("commit", vec!["commit", "-q", "-m", "change"], vec!["post-commit"]),
+        (
+            "amend",
+            vec!["commit", "--amend", "-q", "--no-edit"],
+            vec!["post-commit", "post-rewrite"],
+        ),
+        ("switch", vec!["switch", "-q", "other"], vec!["post-checkout"]),
+        (
+            "merge",
+            vec!["merge", "-q", "--no-ff", "-m", "merge base", base],
+            vec!["post-merge"],
+        ),
+    ];
+    for (marker, (operation, args, events)) in (1..).zip(operations) {
+        if operation == "commit" || operation == "amend" {
+            repo.write_source_change(marker);
+            // Stage only the source change: the refresh writes the index inside the worktree.
+            repo.git(&["add", "src"]);
+        }
+        let _ = std::fs::remove_file(log);
+        let output = repo.git_output_with_path(&args, &path);
+        let text = combined_output(&output);
+        assert!(output.status.success(), "{label}, {operation}: {text}");
+
+        let mut logged: Vec<String> = std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        logged.sort();
+        let expected: Vec<String> = events.iter().map(|event| format!("manager {event}")).collect();
+        assert_eq!(logged, expected, "{label}, {operation}: prek runs once per event");
+        assert_eq!(
+            refresh_count(&output),
+            1,
+            "{label}, {operation}: the index is refreshed: {text}"
+        );
+        assert!(
+            !text.contains("migration mode") && !text.to_lowercase().contains("error"),
+            "{label}, {operation}: no output reports a failure: {text}"
+        );
+    }
+}
+
+// _(Each supported prek version's hook file is recognized)_ — every event, for each prek version:
+// the refresh hooks installed over prek's file, then prek installed again.
+#[test]
+fn each_supported_prek_versions_hook_file_is_recognized() {
+    for version in [PrekVersion::V0_5_3, PrekVersion::V0_6_1] {
+        let repo = TestRepo::new();
+        let base = prepare_branch_to_switch_and_merge(&repo);
+        let hooks_dir = repo
+            .resolved_event_path(repo.path(), "post-commit")
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::create_dir_all(&hooks_dir).unwrap();
+        let stub_dir = tempfile::tempdir().unwrap();
+        let log = repo.path().join("manager-log");
+        let stub = write_prek_manager_stub(stub_dir.path(), &log);
+        for event in REFRESH_EVENTS {
+            let e = hooks_dir.join(event);
+            std::fs::write(&e, prek_shim_text(event, &stub, version)).unwrap();
+            make_executable(&e);
+        }
+
+        let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        for event in REFRESH_EVENTS {
+            prek_install(&hooks_dir, event, &stub, version);
+        }
+
+        assert_each_event_runs_prek_once_and_refreshes(&repo, &base, &log, &format!("{version:?}"));
+        for event in REFRESH_EVENTS {
+            assert!(
+                !hooks_dir.join(format!("{event}.c10r-prior")).exists(),
+                "{version:?}: prek's {event} file is not kept as a prior hook"
+            );
+        }
+    }
+}
+
+// _(A supported hook manager upgraded in place runs once)_ — the refresh hooks installed under prek
+// 0.5.3's files, then prek 0.6.1 installed, which rewrites those files in its own form.
+#[test]
+fn a_supported_hook_manager_upgraded_in_place_runs_once() {
+    let repo = TestRepo::new();
+    let base = prepare_branch_to_switch_and_merge(&repo);
+    let hooks_dir = repo
+        .resolved_event_path(repo.path(), "post-commit")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::create_dir_all(&hooks_dir).unwrap();
+    let stub_dir = tempfile::tempdir().unwrap();
+    let log = repo.path().join("manager-log");
+    let stub = write_prek_manager_stub(stub_dir.path(), &log);
+    for event in REFRESH_EVENTS {
+        prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
+    }
+
+    let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for event in REFRESH_EVENTS {
+        prek_install(&hooks_dir, event, &stub, PrekVersion::V0_6_1);
+        assert_eq!(
+            std::fs::read_to_string(hooks_dir.join(event)).unwrap(),
+            prek_shim_text(event, &stub, PrekVersion::V0_6_1),
+            "prek 0.6.1 rewrote the {event} file in its own form"
+        );
+    }
+
+    assert_each_event_runs_prek_once_and_refreshes(&repo, &base, &log, "upgraded");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2546,7 +2715,7 @@ fn removing_while_a_supported_hook_manager_is_installed() {
     let stub_dir = tempfile::tempdir().unwrap();
     let log = repo.path().join("manager-log");
     let stub = write_prek_manager_stub(stub_dir.path(), &log);
-    prek_install(&hooks_dir, event, &stub);
+    prek_install(&hooks_dir, event, &stub, PrekVersion::V0_5_3);
 
     let out = repo.c10r().args(["hooks", "install"]).output().unwrap();
     assert!(out.status.success());

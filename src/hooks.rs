@@ -164,20 +164,24 @@ const PREK_0_5_3_POST_COMMIT: &str = include_str!("../tests/fixtures/prek-shims/
 const PREK_0_5_3_POST_REWRITE: &str = include_str!("../tests/fixtures/prek-shims/0.5.3/post-rewrite");
 const PREK_0_5_3_POST_CHECKOUT: &str = include_str!("../tests/fixtures/prek-shims/0.5.3/post-checkout");
 const PREK_0_5_3_POST_MERGE: &str = include_str!("../tests/fixtures/prek-shims/0.5.3/post-merge");
+const PREK_0_6_1_POST_COMMIT: &str = include_str!("../tests/fixtures/prek-shims/0.6.1/post-commit");
+const PREK_0_6_1_POST_REWRITE: &str = include_str!("../tests/fixtures/prek-shims/0.6.1/post-rewrite");
+const PREK_0_6_1_POST_CHECKOUT: &str = include_str!("../tests/fixtures/prek-shims/0.6.1/post-checkout");
+const PREK_0_6_1_POST_MERGE: &str = include_str!("../tests/fixtures/prek-shims/0.6.1/post-merge");
 
 /// The captured shim forms for `event`, across every prek version this build recognizes.
 fn prek_shim_forms(event: HookEvent) -> &'static [&'static str] {
     match event {
-        HookEvent::PostCommit => &[PREK_0_5_3_POST_COMMIT],
-        HookEvent::PostRewrite => &[PREK_0_5_3_POST_REWRITE],
-        HookEvent::PostCheckout => &[PREK_0_5_3_POST_CHECKOUT],
-        HookEvent::PostMerge => &[PREK_0_5_3_POST_MERGE],
+        HookEvent::PostCommit => &[PREK_0_5_3_POST_COMMIT, PREK_0_6_1_POST_COMMIT],
+        HookEvent::PostRewrite => &[PREK_0_5_3_POST_REWRITE, PREK_0_6_1_POST_REWRITE],
+        HookEvent::PostCheckout => &[PREK_0_5_3_POST_CHECKOUT, PREK_0_6_1_POST_CHECKOUT],
+        HookEvent::PostMerge => &[PREK_0_5_3_POST_MERGE, PREK_0_6_1_POST_MERGE],
     }
 }
 
 /// Whether `text` is a prek shim recognized for `event`: a whole-file match against a captured form
-/// for that event, where the `# ID:` line and the `PREK="..."` path line are the only lines allowed
-/// to differ in value.
+/// for that event, where the `# ID:` line and the `PREK=` path line are the only lines allowed to
+/// differ in value.
 ///
 /// Installing at `<event>.legacy` is correct only when the file at the event's path runs that file.
 /// A whole-file match establishes that; file presence or header lines alone do not.
@@ -186,7 +190,7 @@ pub fn is_recognized_prek_shim(text: &str, event: HookEvent) -> bool {
 }
 
 /// Whether `text` matches captured shim `form` line-for-line, allowing only the `# ID:` line and the
-/// `PREK="..."` line to differ in value. A different line count, an inserted or removed line, or any
+/// `PREK=` line to differ in value. A different line count, an inserted or removed line, or any
 /// other line's text differing all fail the match.
 fn matches_shim_form(text: &str, form: &str) -> bool {
     let mut text_lines = text.lines();
@@ -196,8 +200,8 @@ fn matches_shim_form(text: &str, form: &str) -> bool {
             (Some(t), Some(f)) => {
                 let matches = if f.starts_with("# ID: ") {
                     t.starts_with("# ID: ") && t.len() > "# ID: ".len()
-                } else if f.starts_with("PREK=\"") && f.ends_with('"') {
-                    t.starts_with("PREK=\"") && t.ends_with('"')
+                } else if f.starts_with("PREK=") {
+                    is_prek_path_line(t)
                 } else {
                     t == f
                 };
@@ -209,6 +213,26 @@ fn matches_shim_form(text: &str, form: &str) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether `line` sets the prek path, in a form prek writes: a double-quoted value (prek 0.5.3), a
+/// bare value (prek 0.6.1), or a single-quoted value (prek 0.6.1, for a path a bare value cannot
+/// hold, such as one with a space). A bare value with a quote or whitespace in it, or a single-quoted
+/// value with another single quote inside, is a different shell command, not a path, so it fails
+/// the match.
+fn is_prek_path_line(line: &str) -> bool {
+    let Some(value) = line.strip_prefix("PREK=") else {
+        return false;
+    };
+    if value.starts_with('"') {
+        return value.ends_with('"');
+    }
+    if let Some(quoted) = value.strip_prefix('\'') {
+        return quoted
+            .strip_suffix('\'')
+            .is_some_and(|inner| !inner.is_empty() && !inner.contains('\''));
+    }
+    !value.is_empty() && !value.contains(|c: char| c == '"' || c == '\'' || c.is_whitespace())
 }
 
 /// Whether a rebase is in progress in a worktree, and how many entries remain in its to-do list.
@@ -1113,14 +1137,89 @@ mod tests {
         );
     }
 
-    /// The four captured fixtures, paired with the event each was captured for.
-    fn fixtures() -> [(HookEvent, &'static str); 4] {
+    /// The captured fixtures of every recognized prek version, paired with the event each was
+    /// captured for.
+    fn fixtures() -> [(HookEvent, &'static str); 8] {
         [
             (HookEvent::PostCommit, PREK_0_5_3_POST_COMMIT),
             (HookEvent::PostRewrite, PREK_0_5_3_POST_REWRITE),
             (HookEvent::PostCheckout, PREK_0_5_3_POST_CHECKOUT),
             (HookEvent::PostMerge, PREK_0_5_3_POST_MERGE),
+            (HookEvent::PostCommit, PREK_0_6_1_POST_COMMIT),
+            (HookEvent::PostRewrite, PREK_0_6_1_POST_REWRITE),
+            (HookEvent::PostCheckout, PREK_0_6_1_POST_CHECKOUT),
+            (HookEvent::PostMerge, PREK_0_6_1_POST_MERGE),
         ]
+    }
+
+    /// `text` with its `PREK=` line set to another path, in the same quoting style.
+    fn with_other_prek_path(text: &str) -> String {
+        text.lines()
+            .map(|line| match line.strip_prefix("PREK=") {
+                Some(value) if value.starts_with('"') => "PREK=\"/opt/homebrew/bin/prek\"".to_string(),
+                Some(_) => "PREK=/opt/homebrew/bin/prek".to_string(),
+                None => line.to_string(),
+            })
+            .map(|line| line + "\n")
+            .collect()
+    }
+
+    // Each version's fixture for each event is recognized with its prek path changed, in the
+    // quoting style that version writes.
+    #[test]
+    fn each_fixture_with_another_prek_path_is_recognized() {
+        for (event, text) in fixtures() {
+            let changed = with_other_prek_path(text);
+            assert_ne!(changed.trim_end(), text.trim_end(), "{event:?}: the PREK line changed");
+            assert!(
+                is_recognized_prek_shim(&changed, event),
+                "{event:?} recognizes its fixture with another prek path:\n{changed}"
+            );
+        }
+    }
+
+    // prek 0.6.1 single-quotes a prek path that holds a space; that file is recognized, and a
+    // single-quoted value that is not closed, or that holds another single quote, is not.
+    #[test]
+    fn a_0_6_1_fixture_with_a_single_quoted_prek_path_is_recognized() {
+        let text = include_str!("../tests/fixtures/prek-shims/0.6.1-path-with-space/post-commit");
+        assert!(is_recognized_prek_shim(text, HookEvent::PostCommit));
+
+        let prek_line = "PREK='/tmp/claude-501/prek space/prek'";
+        assert!(text.contains(prek_line));
+        for near_miss in ["PREK='/opt/prek dir/prek", "PREK='/opt/prek'dir/prek'"] {
+            let changed = text.replace(prek_line, near_miss);
+            assert!(
+                !is_recognized_prek_shim(&changed, HookEvent::PostCommit),
+                "{near_miss} is not recognized"
+            );
+        }
+    }
+
+    // In the prek 0.6.1 form, changing any line other than the `# ID:` and `PREK=` lines makes a
+    // different file.
+    #[test]
+    fn a_0_6_1_fixture_with_any_other_line_changed_is_not_recognized() {
+        let rebuild = |lines: &[&str]| -> String { lines.iter().map(|l| format!("{l}\n")).collect() };
+        let lines: Vec<&str> = PREK_0_6_1_POST_COMMIT.lines().collect();
+        assert!(
+            is_recognized_prek_shim(&rebuild(&lines), HookEvent::PostCommit),
+            "the unchanged lines rebuild a recognized file"
+        );
+        for (index, line) in lines.iter().enumerate() {
+            if line.starts_with("# ID: ") || line.starts_with("PREK=") {
+                continue;
+            }
+            let mut changed = lines.clone();
+            let edited = format!("{line}x");
+            changed[index] = &edited;
+            let text = rebuild(&changed);
+            assert!(
+                !is_recognized_prek_shim(&text, HookEvent::PostCommit),
+                "line {} changed to {edited:?} is not recognized",
+                index + 1
+            );
+        }
     }
 
     // Each captured fixture is recognized for the event it was captured for, and for no other event —

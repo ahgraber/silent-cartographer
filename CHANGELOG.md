@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `find` matches a Python module by its module name, `find __init__` no longer lists every module, and free functions are stored with the kind `function`.
 - Duplicate groups that differ only in symbol kind are reported separately, and `status` shows each duplicate definition's kind.
 - `similar --mutual` refuses a cursor whose page cannot advance.
+- `hooks install` and `doctor` recognize the hook files that prek 0.6.1 writes. Before, `hooks install` kept prek 0.6.1's file as a hook of its own, so prek's hooks ran twice on every event, and `doctor` reported the refresh hooks as unverified.
 
 ## [0.1.1] - 2026-09-08
 

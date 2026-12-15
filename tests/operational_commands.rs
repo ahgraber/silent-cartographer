@@ -706,13 +706,23 @@ fn write_installed_hooks(hooks_dir: &Path, line: &WorkspaceLine) {
     }
 }
 
-/// The captured prek shim fixture for `event`, the same fixtures `src/hooks.rs` recognizes.
-fn prek_fixture(event: HookEvent) -> &'static str {
+/// The captured prek 0.5.3 shim fixture for `event`, one of the fixtures `src/hooks.rs` recognizes.
+fn prek_0_5_3_fixture(event: HookEvent) -> &'static str {
     match event {
         HookEvent::PostCommit => include_str!("fixtures/prek-shims/0.5.3/post-commit"),
         HookEvent::PostRewrite => include_str!("fixtures/prek-shims/0.5.3/post-rewrite"),
         HookEvent::PostCheckout => include_str!("fixtures/prek-shims/0.5.3/post-checkout"),
         HookEvent::PostMerge => include_str!("fixtures/prek-shims/0.5.3/post-merge"),
+    }
+}
+
+/// The captured prek 0.6.1 shim fixture for `event`, one of the fixtures `src/hooks.rs` recognizes.
+fn prek_0_6_1_fixture(event: HookEvent) -> &'static str {
+    match event {
+        HookEvent::PostCommit => include_str!("fixtures/prek-shims/0.6.1/post-commit"),
+        HookEvent::PostRewrite => include_str!("fixtures/prek-shims/0.6.1/post-rewrite"),
+        HookEvent::PostCheckout => include_str!("fixtures/prek-shims/0.6.1/post-checkout"),
+        HookEvent::PostMerge => include_str!("fixtures/prek-shims/0.6.1/post-merge"),
     }
 }
 
@@ -873,7 +883,7 @@ fn hooks_under_a_supported_hook_manager_are_reported_installed() {
     std::fs::create_dir_all(&hooks_dir).unwrap();
     for event in HookEvent::ALL {
         let path = hooks_dir.join(event.as_str());
-        std::fs::write(&path, prek_fixture(event)).unwrap();
+        std::fs::write(&path, prek_0_5_3_fixture(event)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -1216,22 +1226,42 @@ fn the_human_report_states_disagreeing_hooks() {
     );
 }
 
-/// Write the captured prek shim for every event as an executable file in `hooks_dir`, and beside it a
-/// refresh hook for `line` at each event's `.legacy` path, executable exactly as `hooks install`
-/// leaves it.
+/// Write the captured prek shim `shim_for` gives for every event as an executable file in
+/// `hooks_dir`, and beside it a refresh hook for `line` at each event's `.legacy` path, executable
+/// exactly as `hooks install` leaves it.
 #[cfg(unix)]
-fn write_shims_over_legacy_hooks(hooks_dir: &Path, line: &WorkspaceLine) {
+fn write_shims_over_legacy_hooks(hooks_dir: &Path, line: &WorkspaceLine, shim_for: fn(HookEvent) -> &'static str) {
     use std::os::unix::fs::PermissionsExt;
 
     std::fs::create_dir_all(hooks_dir).unwrap();
     for event in HookEvent::ALL {
         let shim = hooks_dir.join(event.as_str());
-        std::fs::write(&shim, prek_fixture(event)).unwrap();
+        std::fs::write(&shim, shim_for(event)).unwrap();
         let legacy = hooks_dir.join(format!("{}.legacy", event.as_str()));
         std::fs::write(&legacy, render(event, std::slice::from_ref(line))).unwrap();
         for path in [&shim, &legacy] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+    }
+}
+
+// _(Each supported prek version's hook file is recognized)_ — refresh hooks at the legacy path under
+// the files prek 0.6.1 writes are reported installed with their workspace, for every event.
+#[cfg(unix)]
+#[test]
+fn legacy_hooks_under_prek_0_6_1_shims_are_reported_installed() {
+    let repo = HookStatusRepo::new();
+    let line = workspace_line(&repo, "alpha");
+    write_shims_over_legacy_hooks(&repo.hooks_dir(), &line, prek_0_6_1_fixture);
+
+    let bin_dir = tempfile::tempdir().unwrap();
+    let out = repo.c10r(bin_dir.path()).args(["--json", "doctor"]).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("the --json report parses");
+    let events = report["hooks"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    for event in events {
+        assert_eq!(event["state"], "installed", "{event}");
+        assert_eq!(event["workspaces"], serde_json::json!(["alpha"]), "{event}");
     }
 }
 
@@ -1245,7 +1275,7 @@ fn a_legacy_hook_is_not_reported_installed_when_the_shim_or_the_hook_is_not_exec
     let repo = HookStatusRepo::new();
     let line = workspace_line(&repo, "alpha");
     let hooks_dir = repo.hooks_dir();
-    write_shims_over_legacy_hooks(&hooks_dir, &line);
+    write_shims_over_legacy_hooks(&hooks_dir, &line, prek_0_5_3_fixture);
     std::fs::set_permissions(hooks_dir.join("post-commit"), std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::set_permissions(
         hooks_dir.join("post-rewrite.legacy"),
@@ -1279,7 +1309,7 @@ fn a_hand_edited_legacy_hook_is_reported_modified() {
     let repo = HookStatusRepo::new();
     let line = workspace_line(&repo, "alpha");
     let hooks_dir = repo.hooks_dir();
-    write_shims_over_legacy_hooks(&hooks_dir, &line);
+    write_shims_over_legacy_hooks(&hooks_dir, &line, prek_0_5_3_fixture);
 
     let legacy = hooks_dir.join("post-commit.legacy");
     let text = std::fs::read_to_string(&legacy).unwrap();

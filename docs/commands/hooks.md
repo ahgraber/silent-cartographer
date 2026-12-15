@@ -106,10 +106,12 @@ A kept symbolic link is kept as a link, never dereferenced and copied.
 
 ## prek support
 
-[prek](https://github.com/j178/prek) manages hooks by moving whatever it finds at an event's path to `<event>.legacy` and installing its own shim at the event's path, which runs `<event>.legacy` in turn.
+[prek](https://github.com/j178/prek) 0.5.3 manages hooks by moving whatever it finds at an event's path to `<event>.legacy` and installing its own shim at the event's path, which runs `<event>.legacy` in turn.
+prek 0.6.1 writes a shim only when it finds its own earlier shim at the event's path, and then rewrites that shim in its own form.
+When it finds no shim of its own, prek 0.6.1 registers in git configuration and writes no file, and the refresh hooks then run beside it unchanged.
 When `install` finds a recognized prek shim at an event's path, it installs its own file at `<event>.legacy` instead of the event's path, so prek's shim and c10r's hook both run, once each, on every event.
 
-Only the shim form written by prek 0.5.3 is recognized.
+The shim forms written by prek 0.5.3 and prek 0.6.1 are recognized.
 A shim from any other prek version, or any other hook manager (including pre-commit), is kept as an ordinary hook rather than placed under: prek's own later reinstall may then print its migration-mode notice, but no hook is lost.
 
 `prek install -f` deletes `<event>.legacy` outright, taking c10r's hook with it when c10r's file was there. c10r cannot prevent that; [`doctor`](doctor.md#hooks) reports the missing hook and `c10r hooks install` restores it.
