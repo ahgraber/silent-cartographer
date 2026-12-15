@@ -3,24 +3,32 @@
 This file records the recommended order in which the active changes are fleshed out and implemented, and why.
 Remove an entry when its change is archived.
 
-`retained-utility` is fully proposed.
+`skill-and-mcp-install` and `retained-utility` are fully proposed.
 The other eight active changes are placeholders: each has a proposal and no delta specs, `design.md`, or `tasks.md`.
 The order puts dependencies first, then severity.
 Severity ranks a wrong answer above a loud failure, and a loud failure above a missing feature.
 
 ## Sequence
 
-1. `retained-utility`
-2. `multi-language-builds`
-3. `unresolved-call-hints`
-4. `unresolved-call-filter` (conditional; see its section)
-5. `unreadable-sources`
-6. `c10r-settings`
-7. `ty-scip-default` (blocked; see Blocked)
-8. `search-accuracy`
-9. `blink-embedding-model`
+01. `skill-and-mcp-install`
+02. `retained-utility`
+03. `multi-language-builds`
+04. `unresolved-call-hints`
+05. `unresolved-call-filter` (conditional; see its section)
+06. `unreadable-sources`
+07. `c10r-settings`
+08. `ty-scip-default` (blocked; see Blocked)
+09. `search-accuracy`
+10. `blink-embedding-model`
 
-### 1. `retained-utility`
+### 1. `skill-and-mcp-install`
+
+The stable release after v0.2.0-rc.1 waits for it, and no other change does.
+It depends on no active change, and no active change depends on it.
+It modifies no requirement that another active change modifies.
+It raises the command-surface version and adds error categories to `mcp/src/c10r_mcp/errors.py`; `retained-utility` rebases on both.
+
+### 2. `retained-utility`
 
 It offers a structural index after the refusal in the `semantic-engine` requirement "An index with no readable position is a typed refusal", synced on 2026-12-01, so its delta modifies that requirement as the baseline states it.
 Its structural declarations need header ends, because its structural `impact` answers use the same seed selection as on a semantic index.
@@ -34,25 +42,25 @@ Its structural-build prompt reuses the `confirm` parameter of `run_build`.
 Its delta of "Non-interactive operation" is rebased on the baseline text synced on 2026-10-21.
 Its delta of "Relationship trace" is also rebased on the baseline text synced on 2026-10-22, which adds the `implements` relation and extends `implementers` to method subjects.
 
-### 2. `multi-language-builds`
+### 3. `multi-language-builds`
 
 It indexes every supported language of a workspace into one store, such as Bash scripts inside a Rust workspace.
 It depends on `retained-utility`, which adds the Bash profile and records a language and tier for each file.
 It follows that change directly, because most shell scripts live inside workspaces of another language.
 
-### 3. `unresolved-call-hints`
+### 4. `unresolved-call-hints`
 
 It is small and depends on no active change; the unresolved calls it reads are recorded by every build.
 It could move up to first, because it is cheap.
-It stays third because it has the lowest severity: without it no answer is wrong, the index only resolves fewer calls.
+It stays fourth because it has the lowest severity: without it no answer is wrong, the index only resolves fewer calls.
 
-### 4. `unresolved-call-filter`
+### 5. `unresolved-call-filter`
 
 It narrows the unresolved-call group of a `references` answer by receiver.
 It is built only if dogfood use shows that the group is too noisy, or too large for an MCP tool result, for common names.
 A query that lists calls by name, which `multi-language-builds` asks about, may make it unnecessary.
 
-### 5. `unreadable-sources`
+### 6. `unreadable-sources`
 
 It depends on no other change, and no other change depends on it.
 Its unreadable-entry story fixes a loud failure, not a wrong answer.
@@ -67,7 +75,7 @@ Its size depends on its first open question.
 
 A persistent list of excluded paths, which this change leaves out of scope, belongs to `c10r-settings`.
 
-### 6. `c10r-settings`
+### 7. `c10r-settings`
 
 It depends on no active change, so its place depends on how urgent it is.
 The chunk parameters are the case that motivates it: a build that omits the chunk flags rebuilds the whole index at the defaults without a report.
@@ -77,19 +85,19 @@ Since `ty-scip-backend`, a build without `--python-indexer` uses the indexer rec
 The indexer reverts to the default only for a new store.
 That gap matters when `ty-scip-default` changes the default, so `c10r-settings` comes before `ty-scip-default`.
 
-### 7. `ty-scip-default`
+### 8. `ty-scip-default`
 
 It decides whether ty-scip becomes the indexer for a new Python store.
 It cannot be decided until the conditions in Blocked are met.
 It follows `c10r-settings`, so that a project can fix its indexer before any store exists.
 
-### 8. `search-accuracy`
+### 9. `search-accuracy`
 
 It measures `search` ranking directly, with issue text as the query and the fixed code as the expected answer, and no agent.
 No wrong answer depends on it, so it follows the changes that fix wrong answers.
 It goes before `blink-embedding-model`, which uses its measurement to compare embedding models.
 
-### 9. `blink-embedding-model`
+### 10. `blink-embedding-model`
 
 It replaces the embedding model if a candidate ranks better on the `search-accuracy` measurement.
 It depends on `search-accuracy`, and it fixes no wrong answer.
