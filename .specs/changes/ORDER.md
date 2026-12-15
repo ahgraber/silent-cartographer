@@ -107,6 +107,7 @@ These pairs are expected to modify the same requirement:
 ## Independent
 
 - `unreadable-sources`
+- `prek-0-6-shims`: it modifies the `command-surface` requirement "Existing hooks keep running", which no other active change modifies.
 
 ## Blocked
 
