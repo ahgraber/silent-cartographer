@@ -100,15 +100,22 @@ impl Workspace {
 
     /// Build the workspace with `indexer` into index `db_name`, with `path` as the build's `PATH`.
     fn build(&self, indexer: &str, db_name: &str, path: &OsString) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_c10r"))
+        self.build_with(indexer, db_name, path, &[])
+    }
+
+    /// As `build`, with each of `vars` set. `VIRTUAL_ENV` and `PIP_CONFIG_FILE` are otherwise unset.
+    fn build_with(&self, indexer: &str, db_name: &str, path: &OsString, vars: &[(&str, &Path)]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_c10r"));
+        command
             .arg("--db")
             .arg(self.db(db_name))
             .args(["build", "--language", "python", "--python-indexer", indexer, "."])
             .current_dir(self.root())
             .env("PATH", path)
             .env_remove("VIRTUAL_ENV")
-            .output()
-            .unwrap()
+            .env_remove("PIP_CONFIG_FILE")
+            .envs(vars.iter().copied());
+        command.output().unwrap()
     }
 }
 
@@ -167,7 +174,17 @@ fn rows(db: &Path, table: &str) -> Vec<String> {
 
 /// Create a virtual environment at `path`.
 fn uv_venv(path: &Path) {
-    let created = Command::new("uv").args(["venv", "--quiet"]).arg(path).output().unwrap();
+    uv_venv_with(path, &[]);
+}
+
+/// Create a virtual environment at `path`, passing `options` to `uv venv`.
+fn uv_venv_with(path: &Path, options: &[&str]) {
+    let created = Command::new("uv")
+        .args(["venv", "--quiet", "--clear"])
+        .args(options)
+        .arg(path)
+        .output()
+        .unwrap();
     assert!(created.status.success(), "{}", String::from_utf8_lossy(&created.stderr));
 }
 
@@ -260,6 +277,40 @@ fn build_ignores_path_pip() {
 }
 
 #[test]
+fn build_ignores_pip_configuration() {
+    for indexer in INDEXERS {
+        if !tools_present(indexer) {
+            continue;
+        }
+        let workspace = Workspace::new(APP);
+        // The environment has its own pip, which an unreadable configuration file makes fail.
+        uv_venv_with(&workspace.root().join(".venv"), &["--seed"]);
+        install_package(&workspace.site_packages(), "thirdparty", "greet");
+        let scratch = tempfile::tempdir().unwrap();
+        let without_pip = path_without_pip(&scratch.path().join("links"));
+        let broken = scratch.path().join("pip.conf");
+        std::fs::write(&broken, "[global\nbroken").unwrap();
+
+        let clean = workspace.build(indexer, "clean", &without_pip);
+        let configured = workspace.build_with(indexer, "configured", &without_pip, &[("PIP_CONFIG_FILE", &broken)]);
+
+        assert!(clean.status.success(), "{indexer} build failed: {}", stderr(&clean));
+        assert!(
+            configured.status.success(),
+            "{indexer} build with a broken pip configuration failed: {}",
+            stderr(&configured)
+        );
+        for table in ["symbols", "edges", "occurrences", "unresolved_calls"] {
+            assert_eq!(
+                rows(&workspace.db("configured"), table),
+                rows(&workspace.db("clean"), table),
+                "{indexer}: the {table} of both indexes are equal"
+            );
+        }
+    }
+}
+
+#[test]
 fn build_uses_the_environment_interpreter() {
     let indexer = "scip-python";
     if !tools_present(indexer) {
@@ -288,5 +339,39 @@ fn build_uses_the_environment_interpreter() {
     assert!(
         !index_reaches(&db, "onlyb::fetch_b"),
         "a package of another interpreter on PATH does not resolve"
+    );
+}
+
+#[test]
+fn build_ignores_an_activated_environment_it_did_not_choose() {
+    // Only scip-python records which package a call resolves to; ty-scip records the call the
+    // same way whether or not the package is installed, so its index cannot show the difference.
+    let indexer = "scip-python";
+    if !tools_present(indexer) {
+        return;
+    }
+    let workspace = Workspace::new(
+        "import onlya\nimport onlyb\n\n\ndef run():\n    onlyb.fetch_b()\n    return onlya.fetch_a()\n",
+    );
+    install_package(&workspace.site_packages(), "onlya", "fetch_a");
+    // Another environment, activated the way a shell activates it: `VIRTUAL_ENV` and its `bin` first
+    // on `PATH`. The workspace `.venv` comes first in the resolution order, so the build uses it.
+    let other = tempfile::tempdir().unwrap();
+    let activated = other.path().join("env");
+    uv_venv(&activated);
+    install_package(&site_packages_of(&activated), "onlyb", "fetch_b");
+    let path = path_with_first(&activated.join("bin"), &std::env::var_os("PATH").unwrap());
+
+    let out = workspace.build_with(indexer, "index", &path, &[("VIRTUAL_ENV", &activated)]);
+
+    assert!(out.status.success(), "{indexer} build failed: {}", stderr(&out));
+    let db = workspace.db("index");
+    assert!(
+        index_reaches(&db, "onlya::fetch_a"),
+        "the call into the workspace environment's package resolves"
+    );
+    assert!(
+        !index_reaches(&db, "onlyb::fetch_b"),
+        "a package of the activated environment does not resolve"
     );
 }

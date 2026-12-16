@@ -189,6 +189,54 @@ async def test_a_uv_that_runs_and_fails_is_refused_with_its_command_and_error(
     assert handler.prompts == []
 
 
+async def test_a_failed_install_is_reported_with_uvs_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When `uv tool install` exits with an error, the tool reports it and keeps the binary state."""
+    uv = StubUv(tmp_path / "uv-host", monkeypatch, installed_surface_version=surface.SURFACE_VERSION, install="fails")
+    server = await server_for(tmp_path)
+
+    result = await call(server, "install_c10r", {"acknowledge": True}, elicitation_handler=accept_elicitation)
+    after = await call(server, "find", {"fragment": "x"})
+
+    assert result.is_error
+    assert uv.installs == [INSTALL]
+    assert result.structured_content["reason"] == "install_failed", result.structured_content
+    assert result.structured_content["exit_code"] == 2, result.structured_content
+    message = message_of(result)
+    assert "no matching distribution" in message, message
+    assert after.structured_content["category"] == "binary_missing", after.structured_content
+
+
+async def test_an_install_that_places_no_binary_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When `uv tool install` succeeds but no `c10r` appears in uv's bin folder, the tool says so."""
+    uv = StubUv(
+        tmp_path / "uv-host", monkeypatch, installed_surface_version=surface.SURFACE_VERSION, install="places_nothing"
+    )
+    server = await server_for(tmp_path)
+
+    result = await call(server, "install_c10r", {"acknowledge": True}, elicitation_handler=accept_elicitation)
+
+    assert result.is_error
+    assert uv.installs == [INSTALL]
+    assert result.structured_content["reason"] == "binary_not_installed", result.structured_content
+    assert str(uv.bin_dir) in message_of(result), message_of(result)
+
+
+async def test_an_installed_binary_that_fails_its_check_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binary that uv installs at another surface version is a typed error, now and on later calls."""
+    uv = StubUv(tmp_path / "uv-host", monkeypatch, installed_surface_version=OTHER_VERSION)
+    server = await server_for(tmp_path)
+
+    result = await call(server, "install_c10r", {"acknowledge": True}, elicitation_handler=accept_elicitation)
+    after = await call(server, "find", {"fragment": "x"})
+
+    assert result.is_error
+    assert uv.installs == [INSTALL]
+    assert result.structured_content["category"] == "surface_mismatch", result.structured_content
+    assert after.structured_content["category"] == "surface_mismatch", after.structured_content
+
+
 async def test_the_installed_binary_runs_from_another_workspace(tmp_path: Path, uv: StubUv) -> None:
     """After an install, a call naming another workspace runs the installed binary."""
     server = await server_for(tmp_path)

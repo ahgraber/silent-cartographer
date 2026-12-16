@@ -86,3 +86,13 @@
 - [x] 7.1 Add a shared test helper that reports whether an indexer or tool the test needs is present; when it is absent, the helper skips with a printed message, or fails the test when `C10R_REQUIRE_INDEXERS` is set; route every skip site for a missing indexer, `uv`, or environment through it.
 - [x] 7.2 Test the helper: with the setting, a missing tool fails; without it, the test is skipped.
 - [x] 7.3 In the Rust CI job, install Node, scip-python 0.6.6, uv, and ty-scip 0.1.0 with pinned actions, and set `C10R_REQUIRE_INDEXERS` for the test step.
+
+## 8. Verify coverage
+
+- [x] 8.1 Check that both skill-install conflict errors state that the path would hide the installed skill.
+- [x] 8.2 Test that a failure while creating the Claude Code link names the link path and lists the skill files already written.
+- [x] 8.3 Test that the skill maps each of the five questions to its command, states when to prefer c10r, and explains `--environment` and the changed-environment staleness reason.
+- [x] 8.4 Test the `install_c10r` reports for a failed `uv tool install` and for an install that places no binary.
+- [x] 8.5 Test that a broken pip configuration for an environment that has its own pip leaves the build and its index unchanged, for each Python indexer; the test fails when the package list is not passed.
+- [x] 8.6 Test that the workspace environment, not an activated environment it did not choose, supplies the packages a scip-python build resolves.
+- [x] 8.7 Test that `install_c10r` reports a typed error, now and on later calls, when the binary it installed fails its version check.

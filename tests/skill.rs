@@ -210,6 +210,43 @@ fn skill_environment_order_matches_rule() {
     }
     assert!(python.contains("c10r build"), "names the build answer");
     assert!(python.contains("c10r status"), "names the status report");
+    assert!(
+        python.contains("is the last source"),
+        "states that the activated environment is last"
+    );
+    assert!(
+        python.contains("Pass `--environment <path>` only when"),
+        "states when `--environment` is needed"
+    );
+    assert!(
+        python.contains("`stale_environment`"),
+        "explains the changed-environment staleness reason"
+    );
+}
+
+#[test]
+fn skill_maps_each_question_to_its_command() {
+    let skill = embedded("SKILL.md");
+    assert!(
+        skill.contains("## When to use c10r instead of text search"),
+        "states when to prefer c10r"
+    );
+    let rows: Vec<&str> = skill.lines().filter(|l| l.starts_with("| ")).collect();
+    let questions = [
+        ("defined", "`c10r get"),
+        ("used", "--relation references"),
+        ("depends on this symbol", "--relation dependents"),
+        ("Git diff", "`c10r impact"),
+        ("structured", "--relation contains"),
+        ("described thing", "`c10r search"),
+    ];
+    for (question, command) in questions {
+        let row = rows
+            .iter()
+            .find(|r| r.split('|').nth(1).is_some_and(|q| q.contains(question)))
+            .unwrap_or_else(|| panic!("no row asks about `{question}`"));
+        assert!(row.contains(command), "`{question}` should map to {command}: {row}");
+    }
 }
 
 #[test]
@@ -416,6 +453,7 @@ fn skill_install_refuses_claude_folder() {
     let error = stderr(&output);
     assert!(error.contains(&claude.display().to_string()), "{error}");
     assert!(error.contains("a folder"), "{error}");
+    assert!(error.contains("would be hidden"), "{error}");
     assert!(error.contains("Remove") && error.contains("again"), "{error}");
 }
 
@@ -436,6 +474,7 @@ fn skill_install_refuses_agents_link() {
     let error = stderr(&output);
     assert!(error.contains(&agents.display().to_string()), "{error}");
     assert!(error.contains("a link to"), "{error}");
+    assert!(error.contains("would be hidden"), "{error}");
     assert!(error.contains("Remove") && error.contains("again"), "{error}");
 }
 
@@ -452,6 +491,29 @@ fn skill_install_unwritable_path() {
     );
     assert!(error.contains("No path was written"), "{error}");
     assert_eq!(snapshot(&scratch.root.join(".agents")), "file:a file");
+}
+
+#[test]
+fn skill_install_unwritable_link_names_the_written_skill() {
+    let scratch = Scratch::git_repo();
+    fs::write(scratch.root.join(".claude"), "a file").unwrap();
+    let output = scratch.run(&["skill", "install", "--claude"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_skill_installed(&scratch.root);
+    assert_eq!(snapshot(&scratch.root.join(".claude")), "file:a file");
+    let error = stderr(&output);
+    assert!(
+        error.contains(&scratch.root.join(LINK_PATH).display().to_string()),
+        "{error}"
+    );
+    let written = error
+        .split_once("Written before the failure:")
+        .map(|(_, w)| w)
+        .unwrap_or_default();
+    for (relative, _) in SKILL_FILES {
+        let path = scratch.root.join(SKILL_FOLDER).join(relative);
+        assert!(written.contains(&path.display().to_string()), "{error}");
+    }
 }
 
 /// The six starting states of a path the install may meet.

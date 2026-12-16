@@ -138,9 +138,16 @@ echo "$@" >> "{log}"
 if [ "$1 $2 $3" = "tool dir --bin" ]; then echo "{bin_dir}"; exit 0; fi
 if [ "$1 $2" = "tool dir" ]; then echo "{tools_dir}"; exit 0; fi
 if [ "$1 $2" = "tool list" ]; then /bin/cat "{tool_list}" 2>/dev/null; exit 0; fi
-if [ "$1 $2" = "tool install" ]; then /bin/cp "{payload}" "{bin_dir}/c10r"; exit 0; fi
+if [ "$1 $2" = "tool install" ]; then {install}; fi
 exit 1
 """
+
+# What the stub's `tool install` does, by outcome.
+UV_INSTALLS = {
+    "places": '/bin/cp "{payload}" "{bin_dir}/c10r"; exit 0',
+    "fails": "echo 'no matching distribution' >&2; exit 2",
+    "places_nothing": "exit 0",
+}
 
 
 def write_executable(path: Path, text: str) -> Path:
@@ -169,8 +176,12 @@ class StubUv:
         *,
         installed_surface_version: int,
         manages_c10r: bool = True,
+        install: str = "places",
     ) -> None:
-        """`manages_c10r` is whether `uv tool list` shows `silent-cartographer` with a `c10r` executable."""
+        """`manages_c10r` is whether `uv tool list` shows `silent-cartographer` with a `c10r` executable.
+
+        `install` is what `uv tool install` does: a key of `UV_INSTALLS`.
+        """
         self.bin_dir = root / "uv-bin"
         self.tools_dir = root / "uv-tools"
         self.log = root / "uv.log"
@@ -184,7 +195,11 @@ class StubUv:
         write_executable(
             folder / "uv",
             UV_STUB.format(
-                log=self.log, bin_dir=self.bin_dir, tools_dir=self.tools_dir, payload=payload, tool_list=tool_list
+                log=self.log,
+                bin_dir=self.bin_dir,
+                tools_dir=self.tools_dir,
+                tool_list=tool_list,
+                install=UV_INSTALLS[install].format(payload=payload, bin_dir=self.bin_dir),
             ),
         )
         monkeypatch.setenv("PATH", str(folder))
