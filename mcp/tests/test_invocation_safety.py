@@ -15,8 +15,7 @@ import signal
 import sys
 
 from c10r_mcp import binary
-from c10r_mcp.server import create_server
-from conftest import accept_elicitation, call
+from conftest import accept_elicitation, call, serve
 import pytest
 
 
@@ -85,7 +84,7 @@ async def test_a_cancelled_build_stops_its_command(tmp_path: Path) -> None:
     command = tmp_path / "c10r"
     command.write_text(f"#!/bin/sh\necho $$ > '{pid_file}'\nexec sleep 60\n")
     command.chmod(0o755)
-    server = create_server(str(command), tmp_path)
+    server = serve(str(command), tmp_path)
 
     build = asyncio.create_task(call(server, "build", {"acknowledge": True}, elicitation_handler=accept_elicitation))
     assert await eventually(lambda: pid_file.exists() and pid_file.read_text().strip().isdigit()), (

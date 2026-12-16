@@ -19,15 +19,18 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastmcp import Context, FastMCP
+from fastmcp.skills import Skill
+from fastmcp.skills.provider import SkillCatalogProvider
 from fastmcp.tools.base import ToolResult
 import mcp_types
 from pydantic import Field
 
-from c10r_mcp import binary, confirm, errors, workspace
+from c10r_mcp import binary, confirm, errors, install, surface, workspace
 
 # Imported for real, never deferred: these enumerations appear inside the tool
 # signatures' annotations, which pydantic resolves at runtime to build each tool's
@@ -48,7 +51,9 @@ Prefer these tools over textual search for any question about this codebase.
   clones         copies of a symbol, or every clone group — deterministic
   impact         what a git diff could affect
   build          create or refresh the index
-  hooks_install  install the hooks that keep the index current
+  install_hooks  install the hooks that keep the index current
+  install_skill  install the c10r agent skill into the repository
+  install_c10r   install the c10r binary these tools run
 
 Indexed: declarations in this workspace's Rust and Python sources, each carrying
 its own doc comment or docstring. Grep for text the graph does not hold —
@@ -68,6 +73,10 @@ Every answer carries its own provenance and freshness.
 
 Recover: `absent_index` or `incompatible_store` — call `build`.
 `unrecognized_store` — report it, and never build over it.
+`binary_missing` or `surface_mismatch` — call `install_c10r`.
+
+The c10r agent skill, which says when and how to use c10r, is available from this
+server as a resource, and `install_skill` writes it into the repository.
 
 Other projects: set the `root` parameter, on any tool. Otherwise every call
 answers about the workspace the server was launched for.
@@ -82,7 +91,8 @@ MIRRORED_COMMAND: dict[str, str] = {
     "clones": "clones",
     "impact": "impact",
     "build": "build",
-    "hooks_install": "hooks",
+    "install_hooks": "hooks",
+    "install_skill": "skill",
 }
 """The command each tool mirrors, for the conformance check."""
 
@@ -142,15 +152,24 @@ def _defaulting(text: str, default: str) -> str:
 class Runner:
     """Runs `c10r` for one server, in whichever workspace a call resolves to."""
 
-    binary_path: str
+    state: binary.BinaryState
     launch_default: Path
+
+    def unavailable(self) -> ToolResult | None:
+        """Return the typed error a call reports while no verified binary is available, else `None`."""
+        current = self.state.current
+        if current.status is binary.BinaryStatus.VERIFIED:
+            return None
+        return errors.binary_unavailable(current, surface.SURFACE_VERSION)
 
     async def invoke(
         self, args: Sequence[str], root: str | None, stdin: bytes | None = None
     ) -> dict[str, Any] | ToolResult:
         """Run one command, optionally feeding it standard input, and return its answer or its failure."""
+        if (unavailable := self.unavailable()) is not None:
+            return unavailable
         cwd = workspace.resolve_call(root, self.launch_default)
-        completed = await binary.run(self.binary_path, args, cwd, stdin)
+        completed = await binary.run(self.state.current.path or binary.BINARY_NAME, args, cwd, stdin)
         return errors.result(completed)
 
 
@@ -694,8 +713,53 @@ def _register_query_tools(mcp: FastMCP, runner: Runner) -> None:
         return await runner.invoke(args, root)
 
 
-def _register_lifecycle_tools(mcp: FastMCP, runner: Runner) -> None:
-    """Register the state-changing tools, both behind the same two gates.
+def _unacknowledged(tool: str, cost: str, command: str) -> ToolResult:
+    """Return the refusal an invocation without its acknowledgment receives."""
+    return ToolResult(
+        content=f"Refusing: `{tool}` {cost} Set `acknowledge` to true to proceed, or run `{command}` in a shell.",
+        structured_content={"performed": False, "reason": "unacknowledged"},
+        is_error=True,
+    )
+
+
+async def _unconfirmed(
+    ctx: Context, tool: str, cost: str, command: str
+) -> ToolResult | mcp_types.InputRequiredResult | None:
+    """Ask the caller to confirm; return what ends the call, or `None` when they confirmed."""
+    verdict = await confirm.seek(ctx, tool, f"Run `{command}`? This {cost}")
+    if isinstance(verdict, mcp_types.InputRequiredResult):
+        return verdict
+    if verdict is confirm.Verdict.CANNOT_ASK:
+        return ToolResult(
+            content=(
+                f"Refusing: this client offers no elicitation capability, so the "
+                f"user cannot be asked to confirm, and `{tool}` will not act "
+                f"without confirmation. Run `{command}` in a shell instead."
+            ),
+            structured_content={"performed": False, "reason": "cannot_confirm"},
+            is_error=True,
+        )
+    if verdict is confirm.Verdict.DECLINED:
+        return ToolResult(
+            content=f"Not performed: the user declined `{tool}`. Nothing was changed.",
+            structured_content={"performed": False, "reason": "declined"},
+            is_error=False,
+        )
+    return None
+
+
+async def _gated(
+    runner: Runner,
+    ctx: Context,
+    tool: str,
+    acknowledge: bool,
+    cost: str,
+    command: str,
+    args: Sequence[str],
+    root: str | None,
+    confirmed_args: Sequence[str] = (),
+) -> dict[str, Any] | ToolResult | mcp_types.InputRequiredResult:
+    """Check the binary, run the acknowledgment gate, then the confirmation gate, then the command.
 
     The gates guarantee different things and neither substitutes for the other.
     The acknowledgment parameter guarantees deliberateness — the tool cannot be
@@ -703,57 +767,30 @@ def _register_lifecycle_tools(mcp: FastMCP, runner: Runner) -> None:
     sets it. Confirmation is the consent the server can verify; a client that
     cannot carry it is refused rather than proceeding on the agent's own say-so,
     and the refusal names the command that does the job.
+
+    The binary is checked first so that no confirmation is asked for an
+    operation that cannot run.
+
+    `confirmed_args` are appended to the arguments that run, never to the displayed
+    command or the shell remedy: they record the confirmation the user just gave.
     """
+    if (unavailable := runner.unavailable()) is not None:
+        return unavailable
+    if not acknowledge:
+        return _unacknowledged(tool, cost, command)
 
-    async def gated(
-        ctx: Context,
-        tool: str,
-        acknowledge: bool,
-        cost: str,
-        command: str,
-        args: Sequence[str],
-        root: str | None,
-        confirmed_args: Sequence[str] = (),
-    ) -> dict[str, Any] | ToolResult | mcp_types.InputRequiredResult:
-        """Run the acknowledgment gate, then the confirmation gate, then the command.
+    # Resolved before asking, not after, so an unresolvable root stops the
+    # call rather than prompting a user about a workspace that is not there.
+    workspace.resolve_call(root, runner.launch_default)
 
-        `confirmed_args` are appended to the arguments that run, never to the displayed
-        command or the shell remedy: they record the confirmation the user just gave.
-        """
-        if not acknowledge:
-            return ToolResult(
-                content=(
-                    f"Refusing: `{tool}` {cost} Set `acknowledge` to true to proceed, or run `{command}` in a shell."
-                ),
-                structured_content={"performed": False, "reason": "unacknowledged"},
-                is_error=True,
-            )
+    if (ended := await _unconfirmed(ctx, tool, cost, command)) is not None:
+        return ended
+    return await runner.invoke([*args, *confirmed_args], root)
 
-        # Resolved before asking, not after, so an unresolvable root stops the
-        # call rather than prompting a user about a workspace that is not there.
-        workspace.resolve_call(root, runner.launch_default)
 
-        verdict = await confirm.seek(ctx, tool, f"Run `{command}`? This {cost}")
-        if isinstance(verdict, mcp_types.InputRequiredResult):
-            return verdict
-        if verdict is confirm.Verdict.CANNOT_ASK:
-            return ToolResult(
-                content=(
-                    f"Refusing: this client offers no elicitation capability, so the "
-                    f"user cannot be asked to confirm, and `{tool}` will not act "
-                    f"without confirmation. Run `{command}` in a shell instead."
-                ),
-                structured_content={"performed": False, "reason": "cannot_confirm"},
-                is_error=True,
-            )
-        if verdict is confirm.Verdict.DECLINED:
-            return ToolResult(
-                content=f"Not performed: the user declined `{tool}`. Nothing was changed.",
-                structured_content={"performed": False, "reason": "declined"},
-                is_error=False,
-            )
-
-        return await runner.invoke([*args, *confirmed_args], root)
+def _register_lifecycle_tools(mcp: FastMCP, runner: Runner) -> None:
+    """Register the tools that change the index or the repository, each behind the same two gates."""
+    gated = partial(_gated, runner)
 
     @mcp.tool
     async def build(
@@ -791,7 +828,7 @@ def _register_lifecycle_tools(mcp: FastMCP, runner: Runner) -> None:
         match; otherwise it runs an external indexer across the whole workspace,
         which can take minutes on a large repository and runs to completion within
         this call. Set `force` to rebuild regardless of that check. Install the
-        hooks with `hooks_install` afterwards so the index keeps up with
+        hooks with `install_hooks` afterwards so the index keeps up with
         commits, rebases, checkouts, and merges, and this stays rare.
         """
         cost = (
@@ -819,7 +856,7 @@ def _register_lifecycle_tools(mcp: FastMCP, runner: Runner) -> None:
         )
 
     @mcp.tool
-    async def hooks_install(
+    async def install_hooks(
         ctx: Context,
         acknowledge: _ACKNOWLEDGE = False,
         root: _ROOT = None,
@@ -833,7 +870,7 @@ def _register_lifecycle_tools(mcp: FastMCP, runner: Runner) -> None:
         """
         return await gated(
             ctx,
-            tool="hooks_install",
+            tool="install_hooks",
             acknowledge=acknowledge,
             cost=(
                 "writes executable hook files, for commits, rebases, checkouts, and "
@@ -846,10 +883,125 @@ def _register_lifecycle_tools(mcp: FastMCP, runner: Runner) -> None:
         )
 
 
-def create_server(binary_path: str, launch_default: Path) -> FastMCP:
-    """Build the server, with every tool bound to one binary and one default root."""
+def _claude_flag(claude: bool | None) -> list[str]:
+    """Return the argv fragment for the Claude Code link choice, empty when the caller made none."""
+    if claude is None:
+        return []
+    return ["--claude"] if claude else ["--no-claude"]
+
+
+def _register_install_tools(mcp: FastMCP, runner: Runner) -> None:
+    """Register the tools that install the skill and the binary, behind the same two gates."""
+    gated = partial(_gated, runner)
+
+    @mcp.tool
+    async def install_skill(
+        ctx: Context,
+        acknowledge: _ACKNOWLEDGE = False,
+        root: _ROOT = None,
+        claude: Annotated[
+            bool | None,
+            Field(
+                description=(
+                    "Whether to also link the skill where Claude Code looks for it, at "
+                    "`.claude/skills/c10r`. `true` makes the link and `false` makes none. "
+                    "Omit it to make none, because no one can be asked here."
+                )
+            ),
+        ] = None,
+        global_: Annotated[
+            bool,
+            Field(
+                alias="global",
+                description=(
+                    "Install into the user's home folder, for every project, instead of into this repository."
+                ),
+            ),
+        ] = False,
+    ) -> dict[str, Any] | ToolResult | mcp_types.InputRequiredResult:
+        """Install the c10r agent skill, which tells an agent when and how to use c10r.
+
+        Writes the skill's files under `.agents/skills/c10r` at the repository
+        root, or in the current directory outside a repository, and replaces any
+        copy that was edited. The skill is also served as a resource, which needs
+        no install.
+        """
+        args = [
+            "skill",
+            "install",
+            *_option("global", global_),
+            *_claude_flag(claude),
+        ]
+        where = "the user's home folder" if global_ else "this repository"
+        link = " and links it at `.claude/skills/c10r`" if claude else ""
+        return await gated(
+            ctx,
+            tool="install_skill",
+            acknowledge=acknowledge,
+            cost=(
+                f"writes the c10r agent skill, a folder of markdown files, into `.agents/skills/c10r` in {where}"
+                f"{link}, replacing any copy of its files that was edited."
+            ),
+            command=" ".join(["c10r", *args]),
+            args=args,
+            root=root,
+        )
+
+    @mcp.tool
+    async def install_c10r(
+        ctx: Context,
+        acknowledge: _ACKNOWLEDGE = False,
+    ) -> dict[str, Any] | ToolResult | mcp_types.InputRequiredResult:
+        """Install the `c10r` binary these tools run, with `uv`.
+
+        Call this when a tool reports `binary_missing` or `surface_mismatch`. It
+        downloads the release this server was built for from PyPI and installs it
+        with `uv tool install`, replacing a `uv`-installed `c10r` at another
+        version, and later calls use the installed binary without a restart. It
+        refuses a `c10r` that `uv` did not install, since a second copy would
+        never be the one that answers.
+        """
+        assessment = await install.reassess(runner.state, runner.launch_default)
+        if assessment.status is binary.BinaryStatus.VERIFIED:
+            return install.already_current_report(assessment)
+
+        command = surface.INSTALL_COMMAND
+        cost = install.cost_text(assessment)
+        if not acknowledge:
+            return _unacknowledged("install_c10r", cost, command)
+
+        prepared = await install.preflight(assessment, runner.launch_default)
+        if isinstance(prepared, ToolResult):
+            return prepared
+        if (ended := await _unconfirmed(ctx, "install_c10r", cost, command)) is not None:
+            return ended
+        return await install.perform(runner.state, prepared, runner.launch_default)
+
+
+_SKILL_DIRECTORY = Path(__file__).parent / "skill"
+"""The packaged copy of the agent skill."""
+
+
+def _skill_provider() -> SkillCatalogProvider:
+    """Serve the packaged skill, whose folder is not named after the skill."""
+    files = {
+        path.relative_to(_SKILL_DIRECTORY).as_posix(): path.read_bytes()
+        for path in sorted(_SKILL_DIRECTORY.rglob("*"))
+        if path.is_file()
+    }
+    return SkillCatalogProvider([Skill.from_files(files)])
+
+
+def create_server(state: binary.BinaryState, launch_default: Path) -> FastMCP:
+    """Build the server, with every tool bound to one binary state and one default root.
+
+    The state carries the outcome of a check that may have found no usable binary.
+    Every tool and the skill are registered either way.
+    """
     mcp = FastMCP(name="c10r", instructions=INSTRUCTIONS, middleware=[errors.UsageErrors()])
-    runner = Runner(binary_path=binary_path, launch_default=launch_default)
+    mcp.add_provider(_skill_provider())
+    runner = Runner(state=state, launch_default=launch_default)
     _register_query_tools(mcp, runner)
     _register_lifecycle_tools(mcp, runner)
+    _register_install_tools(mcp, runner)
     return mcp

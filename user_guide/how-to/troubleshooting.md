@@ -65,16 +65,17 @@ c10r get flask.helpers.url_for
 
 ## MCP startup failures
 
-| Message or problem                                         | What to do                                                                                                                       |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `` no `c10r` binary on PATH `` or `not an executable file` | Set `C10R_BINARY` to the installed executable's absolute path.                                                                   |
-| `reports command-surface version`                          | The binary and server expect different commands or options; install compatible versions. Rebuilding the index will not fix this. |
-| `is not an existing directory`                             | Point the server's `--workspace` to your project directory.                                                                      |
-| `Refusing:` on a build or hook call                        | Approve the operation when your app asks, or run the command in a terminal.                                                      |
-| Build times out (message depends on the app)               | Build in a terminal, then retry the query.                                                                                       |
+| Message or problem                           | What to do                                                                                                                        |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `binary_missing` on every tool call          | Call `install_c10r`, or set `C10R_BINARY` to the installed executable's absolute path.                                            |
+| `surface_mismatch` on every tool call        | The binary and server expect different commands or options. Call `install_c10r`. Rebuilding the index will not fix this.          |
+| `install_c10r` refuses and names a binary    | That `c10r` was not installed by `uv tool install`, or `C10R_BINARY` names it. Upgrade it the way you installed it, or remove it. |
+| `is not an existing directory`               | Point the server's `--workspace` to your project directory.                                                                       |
+| `Refusing:` on a build or hook call          | Approve the operation when your app asks, or run the command in a terminal.                                                       |
+| Build times out (message depends on the app) | Build in a terminal, then retry the query.                                                                                        |
 
-The binary and MCP package have independent release numbers.
-Upgrade both to their latest releases; see [agent setup](../tutorials/first-agent.md#install-the-server).
+Each server release works with one `c10r` release, and `install_c10r` installs that release.
+See [agent setup](../tutorials/first-agent.md#install-the-server).
 
 ## Exit codes
 

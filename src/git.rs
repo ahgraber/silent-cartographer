@@ -122,6 +122,17 @@ fn spawn_metadata(dir: &Path, args: &[&str], label: &str) -> Result<ProbeCapture
     }
 }
 
+/// The top level of the git worktree that holds `dir`, or `None` when `dir` is in no worktree.
+pub fn show_toplevel(dir: &Path) -> Result<Option<PathBuf>, GitError> {
+    let capture = spawn_metadata(dir, &["rev-parse", "--show-toplevel"], "rev-parse --show-toplevel")?;
+    if !capture.status.success() {
+        return Ok(None);
+    }
+    let stdout = String::from_utf8_lossy(&capture.stdout);
+    let top = stdout.trim_end_matches(['\n', '\r']);
+    Ok((!top.is_empty()).then(|| PathBuf::from(top)))
+}
+
 /// As [`spawn_metadata`], but retains the full stdout/stderr via `run_bounded_full` rather than
 /// capping them — a diff payload, a `git show` blob, and a repository's tracked-file listing are all
 /// unbounded in size, and a capped capture would silently answer from a prefix of them.

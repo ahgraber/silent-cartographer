@@ -1,7 +1,7 @@
 # Secret-scanning configuration.
 #
-# Every default gitleaks rule stays active; this file only records the one path
-# whose high-entropy strings are content digests rather than credentials.
+# Every default gitleaks rule stays active; this file only records the strings
+# that are public content digests or commit hashes rather than credentials.
 
 [extend]
 useDefault = true
@@ -14,3 +14,12 @@ verifies against, so they exist to be committed and read; they grant no access.
 """
 targetRules = ["generic-api-key"]
 paths = ['''models/.*\.manifest\.json$''']
+
+[[allowlists]]
+description = """
+GitHub Action pins are public commit hashes. The Sourcegraph token rule
+matches any 40-hex string in a file that mentions sourcegraph.
+"""
+targetRules = ["sourcegraph-access-token"]
+regexTarget = "line"
+regexes = ['''^\s*(-\s+)?uses:\s+[^\s@]+@[0-9a-f]{40}\s+#''']

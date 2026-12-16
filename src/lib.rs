@@ -16,3 +16,4 @@ pub mod manifest;
 pub mod query;
 pub mod render;
 pub mod semantic;
+pub mod skill;

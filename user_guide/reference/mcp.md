@@ -59,9 +59,9 @@ For example, an agent that calls `find` with `{"fragment": "url_for"}` receives 
 
 ## Tools that change files
 
-Two tools write to your project.
-`build` writes the index, and `hooks_install` adds Git hooks to the repository.
-An agent can call any tool on its own, so these two tools run only after two separate approvals:
+Four tools write files.
+`build` writes the index, `install_hooks` adds Git hooks to the repository, `install_skill` writes the c10r skill into the repository, and `install_c10r` installs `c10r` itself.
+An agent can call any tool on its own, so these tools run only after two separate approvals:
 
 1. The agent must send `acknowledge: true`.
    This keeps an agent from running the tool by accident, for example while it tries out the available tools.
@@ -70,16 +70,24 @@ An agent can call any tool on its own, so these two tools run only after two sep
 
 If your app cannot ask you, the server refuses the call and names the terminal command that does the same job.
 
-| Tool            | Parameters                                  | Effect                                                                    |
-| --------------- | ------------------------------------------- | ------------------------------------------------------------------------- |
-| `build`         | `root`, `acknowledge`, `language`, `force`. | Build or update the index, like `c10r build`.                             |
-| `hooks_install` | `root`, `acknowledge`.                      | Install the hooks that keep the index current, like `c10r hooks install`. |
+| Tool            | Parameters                                  | Effect                                                                     |
+| --------------- | ------------------------------------------- | -------------------------------------------------------------------------- |
+| `build`         | `root`, `acknowledge`, `language`, `force`. | Build or update the index, like `c10r build`.                              |
+| `install_hooks` | `root`, `acknowledge`.                      | Install the hooks that keep the index current, like `c10r hooks install`.  |
+| `install_skill` | `root`, `acknowledge`, `claude`, `global`.  | Install the c10r skill, like `c10r skill install`.                         |
+| `install_c10r`  | `acknowledge`.                              | Install the `c10r` release this server works with, with `uv tool install`. |
 
 | Parameter              | Values or default                                                                                                                           |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `acknowledge: boolean` | Default false; the tool refuses until it is true.                                                                                           |
+| `claude: boolean`      | True links the skill into `.claude/skills/` for Claude Code, like `--claude`; false does not. Unset adds no link.                           |
+| `global: boolean`      | Default false. True installs the skill under your home directory, like `--global`.                                                          |
 | `language`             | `rust` or `python`. Without it, the project's `Cargo.toml` or `pyproject.toml` selects the language; a project with both files requires it. |
 | `force: boolean`       | Default false. True builds a new index from scratch, like `c10r build --force`.                                                             |
+
+`install_c10r` installs nothing when `c10r` already matches the server.
+It refuses, before it asks you, when `C10R_BINARY` names a binary, or when the `c10r` it found was not installed by `uv tool install`, because a second install would leave the server running the first one.
+The refusal names the binary and says how to update or remove it.
 
 ::: {.callout-note}
 The server always uses the project's default index file, `.c10r/index.db`.
@@ -104,4 +112,11 @@ An empty answer is not an error.
 
 Errors include the category, exit code, and original diagnostic.
 Invalid tool arguments return `usage` with no exit code, because the command never runs.
+Two more categories have no exit code, because no command runs: `binary_missing` when the server cannot find or run `c10r`, and `surface_mismatch` when `c10r` is a release with different commands.
+For both, call `install_c10r`.
+
+## Skill
+
+The server provides the c10r skill as MCP resources, `skill://c10r/SKILL.md` and `skill://c10r/references/environments.md`, whether or not `c10r` is installed.
+The files are the same as those `c10r skill install` writes.
 See [Troubleshooting](../how-to/troubleshooting.md) for recovery.

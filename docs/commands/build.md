@@ -74,7 +74,9 @@ A Python index resolves the workspace's imports against one interpreter environm
 The build takes the first of these sources that names one:
 
 1. The environment the selected indexer's project configuration declares.
-   For scip-python, that is `venvPath` and `venv` together, in the nearest `pyrightconfig.json` at or above the workspace root, or, when no directory has one, in the `[tool.pyright]` table of the nearest `pyproject.toml`.
+   For scip-python, that is `venvPath` and `venv` together, as scip-python reads its own configuration.
+   Walking up from the workspace root, the first directory that has a `scip-pyrightconfig.json` or a `pyrightconfig.json` supplies the file, and `scip-pyrightconfig.json` comes first in a directory.
+   Only when no directory has either file is the nearest `pyproject.toml` read, through its `[tool.scip]` table when it has one, and otherwise through its `[tool.pyright]` table.
    For ty-scip, that is `python` in `[environment]` of a `ty.toml`, or in `[tool.ty.environment]` of a `pyproject.toml` that has a `[tool.ty]` table, in the nearest directory at or above the workspace root that has either file.
    When that directory has both files, only `ty.toml` is read.
    For either indexer, a leading `~` in the declared path is the home directory, and `$NAME` or `${NAME}` is the value of that environment variable, as ty reads `environment.python`.

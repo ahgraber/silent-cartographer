@@ -122,6 +122,35 @@ jobs:
           path: models/potion-code-16M-v2
           key: model-${{ hashFiles('models/potion-code-16M-v2.manifest.json') }}
 
+      # The Python build tests run the real scip-python, which is a Node program. The
+      # versions are pinned so a new release cannot change the suite's result unseen.
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install scip-python
+        run: | # zizmor: ignore[adhoc-packages]
+          npm install -g @sourcegraph/scip-python@0.6.6
+          scip-python --version
+
+      # The same tests create their environments with `uv` and run ty-scip. Tools that
+      # `uv tool install` places in its bin directory are not on PATH until that
+      # directory is appended to GITHUB_PATH (`uv tool update-shell` has no effect in
+      # Actions).
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          enable-cache: false
+
+      - name: Install ty-scip
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv tool install ty-scip==0.1.0
+          echo "$(uv tool dir --bin)" >>"${GITHUB_PATH}"
+          "$(uv tool dir --bin)/ty-scip" --version
+
       - name: Check formatting
         run: cargo fmt --all --check
 
@@ -133,7 +162,12 @@ jobs:
       - name: Lint
         run: cargo clippy --release --locked --all-targets --all-features -- -D warnings
 
+      # A test that needs an indexer, `uv`, or rust-analyzer skips when it is absent. With
+      # C10R_REQUIRE_INDEXERS set, a missing tool fails the test instead, so this job
+      # cannot pass by skipping the tests that run the real tools.
       - name: Test
+        env:
+          C10R_REQUIRE_INDEXERS: "1"
         run: cargo test --release --locked
 
   # The required status check. It runs on every event, so it always reports: green

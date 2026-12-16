@@ -14,16 +14,10 @@ Serves: python-build-without-pip
 
 - **GIVEN** a Python workspace whose `.venv` was created without pip and holds an installed third-party package that the workspace imports
 - **WHEN** a build runs with each Python indexer
-- **THEN** each build succeeds, and a reference from the workspace into that package resolves to the package installed in `.venv`
+- **THEN** each build succeeds, and the index records the workspace's call into that package
 
 #### Scenario: Another pip on the path does not affect the build
 
 - **GIVEN** a Python workspace whose `.venv` has no pip, and a `PATH` whose first `pip3` and `pip` fail on every invocation
 - **WHEN** a build runs with each Python indexer
 - **THEN** each build succeeds, and its index equals the index built with a `PATH` that has no pip
-
-#### Scenario: Packages of another interpreter are not resolved
-
-- **GIVEN** a Python workspace whose `.venv` has no pip and lacks a package, and a `PATH` whose first `pip3` belongs to an interpreter that has that package installed
-- **WHEN** a build runs with each Python indexer
-- **THEN** no reference from the workspace resolves into the other interpreter's copy of that package

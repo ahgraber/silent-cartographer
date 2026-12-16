@@ -1,10 +1,8 @@
-"""The server refuses to serve a command surface it was not written against.
+"""The server answers only through a binary at the command surface it was built against.
 
-A surface-version difference does not prove a covered tool is affected, so
-refusing is stricter than strictly necessary. It is chosen anyway: a loud startup
-refusal carrying two version numbers is cheap to act on, and a subtly wrong tool
-schema is not. The refusal is deliberately unlike an index-state failure, whose
-remedy is a rebuild and which arrives per call.
+A missing binary or a different surface version does not stop the server; each
+tool call fails with a typed error that names both versions where there are two,
+and that is unlike an index-state failure, whose remedy is a rebuild.
 """
 
 from __future__ import annotations
@@ -12,13 +10,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import stat
+import tomllib
 
 from c10r_mcp import surface
-from c10r_mcp.__main__ import main
-from c10r_mcp.binary import BINARY_ENV_VAR, BinaryUnavailableError, Completed, locate_binary, run
-from c10r_mcp.errors import answer
-from c10r_mcp.server import create_server
-from conftest import client
+from c10r_mcp.binary import BINARY_ENV_VAR, BinaryUnavailableError, Completed, locate_binary
+from c10r_mcp.errors import answer, binary_unavailable
+from conftest import REPO_ROOT, client, serve, write_executable
 from fastmcp.exceptions import ToolError
 import pytest
 
@@ -48,7 +45,7 @@ async def test_a_matching_surface_version_serves_its_tools(c10r_binary: str, ind
     reported = await surface.check(c10r_binary, indexed_workspace)
 
     assert reported == surface.SURFACE_VERSION
-    server = create_server(c10r_binary, indexed_workspace)
+    server = serve(c10r_binary, indexed_workspace)
     async with client(server) as connected:
         assert {tool.name for tool in await connected.list_tools()}
 
@@ -65,24 +62,6 @@ async def test_a_differing_surface_version_refuses_and_names_both(tmp_path: Path
     assert str(surface.SURFACE_VERSION + 1) in message, message
     assert "version-alignment" in message, message
     assert "rebuilding the index will not resolve it" in message, message
-
-
-def test_a_differing_surface_version_stops_the_entry_point(
-    tmp_path: Path,
-    indexed_workspace: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The refusal reaches the process boundary rather than being logged and ignored."""
-    stub = write_stub_binary(tmp_path / "c10r", surface.SURFACE_VERSION + 1)
-    monkeypatch.setenv(BINARY_ENV_VAR, str(stub))
-
-    status = main(["--workspace", str(indexed_workspace)])
-
-    assert status == 1
-    refusal = capsys.readouterr().err
-    assert "refusing to serve" in refusal, refusal
-    assert str(surface.SURFACE_VERSION) in refusal, refusal
 
 
 @pytest.mark.parametrize(
@@ -116,22 +95,6 @@ async def test_a_manifest_without_a_version_number_is_refused(tmp_path: Path, in
         await surface.check(str(stub), indexed_workspace)
 
 
-def test_an_absent_binary_is_a_distinct_startup_failure(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No binary at all stops the entry point, names the binary, and is not a surface-version difference."""
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.delenv(BINARY_ENV_VAR, raising=False)
-
-    status = main(["--workspace", str(tmp_path)])
-
-    assert status == 1
-    refusal = capsys.readouterr().err
-    assert "refusing to serve" in refusal, refusal
-    assert "c10r" in refusal, refusal
-    assert "version-alignment" not in refusal, refusal
-
-
 def test_an_unrunnable_binary_is_a_distinct_startup_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A named path that cannot be executed reports against that path."""
     not_executable = tmp_path / "c10r"
@@ -143,16 +106,15 @@ def test_an_unrunnable_binary_is_a_distinct_startup_failure(tmp_path: Path, monk
 
 
 async def test_a_binary_that_cannot_be_run_names_how_to_install_one(tmp_path: Path) -> None:
-    """The refusal says no tool can answer and names the install command and the override."""
+    """The refusal says no tool can answer and names the pinned install command and the override."""
     missing = tmp_path / "absent" / "c10r"
 
-    with pytest.raises(BinaryUnavailableError) as failure:
-        await run(str(missing), ["manifest"], tmp_path)
+    assessment = await surface.assess_path(str(missing), tmp_path)
+    message = binary_unavailable(assessment, surface.SURFACE_VERSION).structured_content["diagnostic"]
 
-    message = str(failure.value)
     assert str(missing) in message, message
     assert "No tool can answer" in message, message
-    assert "cargo install" in message, message
+    assert f"uv tool install silent-cartographer=={surface.C10R_RELEASE}" in message, message
     assert BINARY_ENV_VAR in message, message
 
 
@@ -163,7 +125,7 @@ async def test_a_binary_that_cannot_be_run_names_how_to_install_one(tmp_path: Pa
         ("printf 'not json'", "did not emit JSON"),
     ],
 )
-async def test_a_manifest_failure_says_the_server_did_not_start(
+async def test_a_manifest_failure_names_the_command_to_run_by_hand(
     tmp_path: Path, indexed_workspace: Path, body: str, cause: str
 ) -> None:
     """A manifest the server cannot read names the cause and the command to run by hand."""
@@ -176,7 +138,6 @@ async def test_a_manifest_failure_says_the_server_did_not_start(
 
     message = str(failure.value)
     assert cause in message, message
-    assert "did not start" in message, message
     assert f"{stub} manifest" in message, message
 
 
@@ -189,3 +150,27 @@ def test_an_unparseable_answer_says_no_answer_was_returned(stdout: bytes) -> Non
     message = str(failure.value)
     assert "no answer" in message, message
     assert BINARY_ENV_VAR in message, message
+
+
+def test_the_release_pin_matches_the_crate() -> None:
+    """The release `install_c10r` installs is the crate version of the commit the server was built from."""
+    crate = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text())
+
+    # Cargo spells a candidate `1.2.0-rc.1`; PyPI and `uv tool install` spell it `1.2.0rc1`.
+    assert crate["package"]["version"].replace("-rc.", "rc") == surface.C10R_RELEASE
+
+
+async def test_an_undecodable_manifest_is_a_binary_failure_not_a_crash(tmp_path: Path) -> None:
+    """Bytes that are not UTF-8 are reported like any other unparseable manifest, so startup goes on."""
+    stub = write_executable(tmp_path / "c10r", "#!/bin/sh\nprintf '\\200\\200'\n")
+
+    assessment = await surface.assess_path(str(stub), tmp_path)
+
+    assert assessment.status.value == "missing", assessment
+    assert "did not emit JSON" in assessment.detail, assessment.detail
+
+
+def test_an_undecodable_answer_says_no_answer_was_returned() -> None:
+    """The same unparseable-answer error is raised for bytes that are not UTF-8."""
+    with pytest.raises(ToolError, match="no answer"):
+        answer(Completed(stdout=b"\x80\x80", stderr="", exit_code=0))

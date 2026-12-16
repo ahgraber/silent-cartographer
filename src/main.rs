@@ -11,7 +11,9 @@ use anyhow::Result;
 use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 
-use silent_cartographer::cli::{CacheAction, Cli, Command, CompletionsArgs, HookAction, HooksArgs};
+use silent_cartographer::cli::{
+    CacheAction, Cli, Command, CompletionsArgs, HookAction, HooksArgs, SkillAction, SkillArgs,
+};
 use silent_cartographer::commands;
 use silent_cartographer::exit::{ExitCode, Failure, classify};
 use silent_cartographer::hooks::HookEvent;
@@ -41,6 +43,12 @@ fn main() {
     // `Err`-diagnoses pattern below.
     if let Command::Completions(args) = &cli.command {
         run_completions(&matches, args);
+    }
+
+    // `skill` prints a file verbatim, so it is dispatched ahead of the shared `run` path, which
+    // appends a newline to every answer.
+    if let Command::Skill(args) = &cli.command {
+        run_skill(&cli, &matches, args);
     }
 
     // `hooks`' cross-action argument validation happens here, ahead of every side effect: an event,
@@ -112,6 +120,72 @@ fn run_doctor(cli: &Cli) -> ! {
         eprintln!("{}", render::sanitize(line));
     }
     std::process::exit(ExitCode::IndexerSetup.code());
+}
+
+/// Run `skill` and exit: print the embedded `SKILL.md` byte for byte, or install the skill.
+///
+/// The skill is a document, not a machine answer, so an explicit `--json` is a usage error when
+/// printing; the link flags and `--global` belong to `install` alone.
+fn run_skill(cli: &Cli, matches: &ArgMatches, args: &SkillArgs) -> ! {
+    let result = match args.action {
+        None => print_skill(matches, args),
+        Some(SkillAction::Install) => install_skill(cli, args),
+    };
+    match result {
+        Ok(()) => std::process::exit(ExitCode::Success.code()),
+        Err(error) => {
+            eprintln!("{}", render::sanitize(&format!("{error:#}")));
+            std::process::exit(classify(&error).code());
+        }
+    }
+}
+
+fn print_skill(matches: &ArgMatches, args: &SkillArgs) -> Result<()> {
+    use std::io::Write;
+    if matches.value_source("json") == Some(ValueSource::CommandLine) {
+        return Err(Failure::Usage(
+            "`--json` is not meaningful for `skill`: it prints a document, not a machine answer".to_string(),
+        )
+        .into());
+    }
+    if args.global || args.claude || args.no_claude {
+        return Err(
+            Failure::Usage("--global, --claude, and --no-claude apply only to `skill install`".to_string()).into(),
+        );
+    }
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(silent_cartographer::skill::skill_markdown().as_bytes())?;
+    stdout.flush()?;
+    Ok(())
+}
+
+fn install_skill(cli: &Cli, args: &SkillArgs) -> Result<()> {
+    use silent_cartographer::skill::{LinkRequest, install, install_root, render_install_report};
+    let root = install_root(&std::env::current_dir()?, args.global)?;
+    let link = if args.claude {
+        LinkRequest::Link
+    } else if args.no_claude {
+        LinkRequest::NoLink
+    } else {
+        let stdin_is_terminal = std::io::stdin().is_terminal();
+        let stderr_is_terminal = std::io::stderr().is_terminal();
+        if !(stdin_is_terminal && stderr_is_terminal) {
+            LinkRequest::CouldNotAsk
+        } else if commands::ask_confirmation(
+            "Link the skill into .claude/skills/ for Claude Code? [y/N]",
+            stdin_is_terminal,
+            stderr_is_terminal,
+            &mut std::io::stdin().lock(),
+            &mut std::io::stderr(),
+        ) {
+            LinkRequest::Link
+        } else {
+            LinkRequest::NoLink
+        }
+    };
+    let outcome = install(&root, link, args.global)?;
+    println!("{}", render_install_report(&outcome, cli.json));
+    Ok(())
 }
 
 /// Run `completions` and exit: emit a shell completion script for `args.shell` on standard output,
@@ -394,6 +468,7 @@ fn run(cli: &Cli, matches: &ArgMatches) -> Result<String> {
         ),
         Command::Doctor => unreachable!("doctor is dispatched before run() in main"),
         Command::Completions(_) => unreachable!("completions is dispatched before run() in main"),
+        Command::Skill(_) => unreachable!("skill is dispatched before run() in main"),
         Command::Cache(args) => match args.action {
             CacheAction::Clear => {
                 let outcome = commands::run_cache(&cli.db)?;

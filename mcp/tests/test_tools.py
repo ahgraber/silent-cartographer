@@ -14,15 +14,14 @@ import re
 from typing import TYPE_CHECKING
 
 from c10r_mcp.errors import Category
-from c10r_mcp.server import create_server
-from conftest import HANDSHAKE_ERA, MODERN_ERA, call, client
+from conftest import HANDSHAKE_ERA, MODERN_ERA, call, client, serve
 import pytest
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
 
 QUERY_TOOLS = {"get", "trace", "find", "search", "similar", "clones", "impact"}
-LIFECYCLE_TOOLS = {"build", "hooks_install"}
+LIFECYCLE_TOOLS = {"build", "install_hooks", "install_skill", "install_c10r"}
 
 INDEX_STATE_CATEGORIES = (
     Category.ABSENT_INDEX,
@@ -70,7 +69,7 @@ async def test_an_out_of_set_enum_value_is_rejected_before_any_command_runs(
     The server is pointed at a binary that does not exist, so reaching the command
     at all would fail differently — the rejection proves nothing ran.
     """
-    server = create_server("/nonexistent/c10r", indexed_workspace)
+    server = serve("/nonexistent/c10r", indexed_workspace)
 
     result = await call(server, "trace", {"reference": "double_value", "relation": "callers"})
 
@@ -176,3 +175,16 @@ async def test_impact_description_scopes_an_empty_answer_to_resolved_instances(s
     assert "no resolved dependent was recorded" in description, description
     assert "definite" not in description, description
     assert "complete" not in description, description
+
+
+async def test_instructions_name_binary_recovery_and_skill(server: FastMCP) -> None:
+    """The instructions send a missing or mismatched binary to `install_c10r` and say the skill is served."""
+    async with client(server, HANDSHAKE_ERA) as connected:
+        instructions = connected.instructions
+
+    recovery = next(line for line in instructions.splitlines() if Category.BINARY_MISSING in line)
+    assert Category.SURFACE_MISMATCH in recovery, recovery
+    assert "install_c10r" in recovery, recovery
+    flattened = " ".join(instructions.split())
+    assert "agent skill" in flattened, instructions
+    assert "available from this server" in flattened, instructions

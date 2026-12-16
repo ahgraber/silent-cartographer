@@ -1,5 +1,5 @@
 {
-  "surface_version": 16,
+  "surface_version": 17,
   "help": "c10r <command> --help",
   "commands": [
     {
@@ -904,6 +904,73 @@
         {
           "name": "root",
           "takes_value": true,
+          "global": false
+        },
+        {
+          "name": "db",
+          "takes_value": true,
+          "default": ".c10r/index.db",
+          "global": true
+        },
+        {
+          "name": "workspace",
+          "takes_value": true,
+          "global": true
+        },
+        {
+          "name": "json",
+          "takes_value": false,
+          "global": true
+        },
+        {
+          "name": "color",
+          "takes_value": true,
+          "values": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "default": "auto",
+          "global": true
+        },
+        {
+          "name": "position",
+          "takes_value": true,
+          "values": [
+            "line",
+            "byte"
+          ],
+          "default": "line",
+          "global": true
+        }
+      ]
+    },
+    {
+      "name": "skill",
+      "about": "Print the agent skill that teaches an agent when and how to use c10r, or install it for agents to find",
+      "args": [
+        {
+          "name": "action",
+          "required": false,
+          "values": [
+            "install"
+          ]
+        }
+      ],
+      "flags": [
+        {
+          "name": "global",
+          "takes_value": false,
+          "global": false
+        },
+        {
+          "name": "claude",
+          "takes_value": false,
+          "global": false
+        },
+        {
+          "name": "no-claude",
+          "takes_value": false,
           "global": false
         },
         {

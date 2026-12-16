@@ -10093,7 +10093,7 @@ fn adding_a_binary_changes_no_other_identity() {
     use silent_cartographer::semantic::rust_adapter::RustAdapter;
 
     let Ok(adapter) = RustAdapter::new("rust-analyzer") else {
-        eprintln!("SKIP: rust-analyzer not installed");
+        support::tool_present_or_skip(false, "rust-analyzer not installed");
         return;
     };
     let dir = tempfile::tempdir().unwrap();

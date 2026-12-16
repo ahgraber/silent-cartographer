@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from c10r_mcp.server import create_server
 from conftest import (
     HOOK_PATH,
     MODERN_ERA,
@@ -25,6 +24,7 @@ from conftest import (
     client,
     decline_elicitation,
     init_git_repo,
+    serve,
     untouched,
     write_fixture_crate,
 )
@@ -32,7 +32,7 @@ from mcp.shared.exceptions import MCPError
 import mcp_types
 import pytest
 
-TOOL = "hooks_install"
+TOOL = "install_hooks"
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ async def attempt(server, **kwargs):
 
 async def test_an_unsolicited_response_does_not_authorize(c10r_binary: str, worktree: Path) -> None:
     """A fabricated acceptance on the first call is not an answer to anything."""
-    server = create_server(c10r_binary, worktree)
+    server = serve(c10r_binary, worktree)
 
     result = await replay(server, input_responses=acceptance(), request_state=None)
 
@@ -102,7 +102,7 @@ async def test_an_unsolicited_response_does_not_authorize(c10r_binary: str, work
 
 async def test_a_state_minted_for_another_tool_does_not_authorize(c10r_binary: str, worktree: Path) -> None:
     """Consent obtained for `build` cannot be spent on the hook installation."""
-    server = create_server(c10r_binary, worktree)
+    server = serve(c10r_binary, worktree)
     for_build = await ask_once(server, tool="build")
     assert for_build.request_state, "the first round minted no state to replay"
 
@@ -119,7 +119,7 @@ async def test_a_state_minted_for_another_workspace_does_not_authorize(
     elsewhere = tmp_path_factory.mktemp("elsewhere")
     write_fixture_crate(elsewhere)
     init_git_repo(elsewhere)
-    server = create_server(c10r_binary, worktree)
+    server = serve(c10r_binary, worktree)
     for_elsewhere = await ask_once(server, arguments={"acknowledge": True, "root": str(elsewhere)})
     assert for_elsewhere.request_state
 
@@ -137,7 +137,7 @@ async def test_a_state_minted_for_another_workspace_does_not_authorize(
 @pytest.mark.parametrize("value", ["false", "true", 1, 0, None, "yes"])
 async def test_only_a_boolean_true_reads_as_consent(c10r_binary: str, worktree: Path, value: object) -> None:
     """A truthy stand-in for the boolean the schema asked for is not consent."""
-    server = create_server(c10r_binary, worktree)
+    server = serve(c10r_binary, worktree)
     asked = await ask_once(server)
 
     result = await replay(
@@ -153,7 +153,7 @@ async def test_only_a_boolean_true_reads_as_consent(c10r_binary: str, worktree: 
 @pytest.mark.parametrize("action", ["decline", "cancel"])
 async def test_a_refusing_response_performs_nothing(c10r_binary: str, worktree: Path, action: str) -> None:
     """A well-formed refusal carrying valid state still changes nothing."""
-    server = create_server(c10r_binary, worktree)
+    server = serve(c10r_binary, worktree)
     asked = await ask_once(server)
 
     result = await replay(
@@ -168,7 +168,7 @@ async def test_a_refusing_response_performs_nothing(c10r_binary: str, worktree: 
 
 async def test_a_genuine_round_still_authorizes(c10r_binary: str, worktree: Path) -> None:
     """The tightened check does not break the confirmation it exists to protect."""
-    server = create_server(c10r_binary, worktree)
+    server = serve(c10r_binary, worktree)
     asked = await ask_once(server)
 
     result = await replay(server, input_responses=acceptance(), request_state=asked.request_state)

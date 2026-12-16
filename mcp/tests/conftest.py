@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
-from c10r_mcp.binary import BINARY_ENV_VAR, BINARY_NAME
+from c10r_mcp.binary import BINARY_ENV_VAR, BINARY_NAME, BinaryState
 from c10r_mcp.server import create_server
 from fastmcp import Client, FastMCP
 from fastmcp.client.elicitation import ElicitResult
@@ -122,6 +122,85 @@ def c10r_binary() -> str:
     )
 
 
+ANSWERING_STUB = """\
+#!/bin/sh
+if [ "$1" = "--json" ]; then shift; fi
+if [ "$1" = "manifest" ]; then
+  printf '%s' '{{"surface_version": {surface_version}, "help": "stub", "commands": [], "index": {{}}}}'
+  exit 0
+fi
+printf '%s' '{{"ran": "{label}", "args": "'"$*"'"}}'
+"""
+
+UV_STUB = """\
+#!/bin/sh
+echo "$@" >> "{log}"
+if [ "$1 $2 $3" = "tool dir --bin" ]; then echo "{bin_dir}"; exit 0; fi
+if [ "$1 $2" = "tool dir" ]; then echo "{tools_dir}"; exit 0; fi
+if [ "$1 $2" = "tool list" ]; then /bin/cat "{tool_list}" 2>/dev/null; exit 0; fi
+if [ "$1 $2" = "tool install" ]; then /bin/cp "{payload}" "{bin_dir}/c10r"; exit 0; fi
+exit 1
+"""
+
+
+def write_executable(path: Path, text: str) -> Path:
+    """Write a script and make it executable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def write_answering_binary(path: Path, surface_version: int, label: str) -> Path:
+    """A stand-in `c10r` reporting one surface version and answering every other command with its label."""
+    return write_executable(path, ANSWERING_STUB.format(surface_version=surface_version, label=label))
+
+
+class StubUv:
+    """A stand-in `uv` on a private `PATH`, whose `tool install` places a prepared stub `c10r`.
+
+    Never touches the real `uv`: the `PATH` the server sees holds only this stub's folder.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        installed_surface_version: int,
+        manages_c10r: bool = True,
+    ) -> None:
+        """`manages_c10r` is whether `uv tool list` shows `silent-cartographer` with a `c10r` executable."""
+        self.bin_dir = root / "uv-bin"
+        self.tools_dir = root / "uv-tools"
+        self.log = root / "uv.log"
+        self.bin_dir.mkdir(parents=True)
+        self.tools_dir.mkdir()
+        payload = write_answering_binary(root / "payload" / "c10r", installed_surface_version, "installed")
+        tool_list = root / "tool-list"
+        if manages_c10r:
+            tool_list.write_text("silent-cartographer v0.1.0\n- c10r\nruff v0.17.7\n- ruff\n")
+        folder = root / "stub-path"
+        write_executable(
+            folder / "uv",
+            UV_STUB.format(
+                log=self.log, bin_dir=self.bin_dir, tools_dir=self.tools_dir, payload=payload, tool_list=tool_list
+            ),
+        )
+        monkeypatch.setenv("PATH", str(folder))
+        monkeypatch.delenv(BINARY_ENV_VAR, raising=False)
+
+    @property
+    def calls(self) -> list[str]:
+        """Every argument list `uv` was run with, one per line."""
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    @property
+    def installs(self) -> list[str]:
+        """The `uv tool install` invocations."""
+        return [call for call in self.calls if call.startswith("tool install")]
+
+
 def run_c10r(binary: str, args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
     """Run `c10r` directly, the way a shell would, for comparison against a tool."""
     return subprocess.run(  # noqa: S603
@@ -225,10 +304,20 @@ def relocated_workspace(indexed_workspace: Path, tmp_path_factory: pytest.TempPa
     return destination
 
 
+def serve(binary_path: str, launch_default: Path) -> FastMCP:
+    """A server running a binary already known to match the surface."""
+    return create_server(BinaryState.verified(binary_path), launch_default)
+
+
+def message_of(result: CallToolResult) -> str:
+    """The text a tool result carries, joined across its content blocks."""
+    return " ".join(block.text for block in result.content)
+
+
 @pytest.fixture
 def server(c10r_binary: str, indexed_workspace: Path) -> FastMCP:
     """A server whose launch-time default is the indexed workspace."""
-    return create_server(c10r_binary, indexed_workspace)
+    return serve(c10r_binary, indexed_workspace)
 
 
 async def accept_elicitation(message, response_type, params, context) -> ElicitResult:

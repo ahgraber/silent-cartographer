@@ -91,14 +91,18 @@ See [Troubleshooting](https://ahgraber.github.io/silent-cartographer/user-guide/
 The separate `silent-cartographer-mcp` package, whose command is `c10r-mcp`, lets AI agents call c10r as tools.
 [Connect an AI agent](https://ahgraber.github.io/silent-cartographer/user-guide/tutorials/first-agent.html) using Claude Code, pi, or another MCP app.
 
-Install it with `uv tool install silent-cartographer-mcp`, and upgrade it together with `c10r`.
+Install it with `uv tool install silent-cartographer-mcp`.
+When `c10r` is missing or is a release with different commands, the agent can install the matching release with the `install_c10r` tool.
+The `install_hooks` and `install_skill` tools install the refresh hooks and the c10r agent skill.
+
+`c10r skill install` writes the agent skill, which tells an agent when to use c10r, to `.agents/skills/c10r/` in your repository.
 
 The server runs every `c10r` command without `VIRTUAL_ENV`.
 A server shared by several projects cannot tell which project an inherited environment belongs to.
 `c10r` then chooses each Python workspace's environment from the project's own configuration, a `.venv` or `venv` directory, or the environment its index was last built against; see [Python environment](https://github.com/ahgraber/silent-cartographer/blob/main/docs/commands/build.md#python-environment).
 A workspace with none of these needs one `c10r build --environment <PATH>` from a terminal.
 
-### Startup refusals
+### Server failures
 
 See [MCP startup failures](https://ahgraber.github.io/silent-cartographer/user-guide/how-to/troubleshooting.html#mcp-startup-failures).
 

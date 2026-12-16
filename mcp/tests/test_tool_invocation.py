@@ -18,8 +18,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 from c10r_mcp.errors import Category
-from c10r_mcp.server import create_server
-from conftest import FIXTURE_LIB_RS, build_index, call, init_git_repo, run_c10r, write_fixture_crate
+from conftest import FIXTURE_LIB_RS, build_index, call, init_git_repo, run_c10r, serve, write_fixture_crate
 import pytest
 
 if TYPE_CHECKING:
@@ -200,7 +199,7 @@ async def test_impact_answers_as_its_command_does(
     c10r_binary: str, stale_workspace: Path, arguments: dict, command: list[str]
 ) -> None:
     """Each of `impact`'s shapes reaches the command, separator and bare flag alike."""
-    server = create_server(c10r_binary, stale_workspace)
+    server = serve(c10r_binary, stale_workspace)
 
     result = await call(server, "impact", arguments)
 
@@ -229,7 +228,7 @@ async def test_a_query_tool_pages_as_its_command_does(
     c10r_binary: str, paged_workspace: Path, tool: str, arguments: dict, command: list[str]
 ) -> None:
     """`limit` cuts the answer short, and `cursor` resumes it exactly as the command does."""
-    server = create_server(c10r_binary, paged_workspace)
+    server = serve(c10r_binary, paged_workspace)
 
     first = await call(server, tool, {**arguments, "limit": 1})
 
@@ -254,7 +253,7 @@ async def test_the_staged_flag_changes_what_impact_seeds_from(c10r_binary: str, 
     Comparing against the shell would pass even if the flag were dropped on both
     sides, so the answer's own account of what it seeded from is checked too.
     """
-    server = create_server(c10r_binary, stale_workspace)
+    server = serve(c10r_binary, stale_workspace)
 
     working_tree = await call(server, "impact", {})
     staged = await call(server, "impact", {"staged": True})
@@ -314,7 +313,7 @@ async def test_a_dash_led_positional_value_is_not_read_as_an_option(
 
 
 async def test_impact_refuses_a_revspec_that_starts_with_a_dash(c10r_binary: str, stale_workspace: Path) -> None:
-    server = create_server(c10r_binary, stale_workspace)
+    server = serve(c10r_binary, stale_workspace)
 
     result = await call(server, "impact", {"revspec": "--staged"})
 

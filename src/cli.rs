@@ -127,6 +127,12 @@ pub enum Command {
     /// Install or remove the repository hooks that keep the index current, or run one refresh
     /// event's rules (the installed hooks call this).
     Hooks(HooksArgs),
+    /// Print the agent skill that teaches an agent when and how to use c10r, or install it for
+    /// agents to find.
+    ///
+    /// With no action, writes the skill's `SKILL.md` to standard output. `install` writes the skill
+    /// folder to `.agents/skills/c10r/` and can link it into `.claude/skills/` for Claude Code.
+    Skill(SkillArgs),
     /// Emit the command/flag structure and the current index state as JSON, for machine
     /// orientation; always JSON, regardless of `--json`.
     Manifest,
@@ -514,6 +520,35 @@ pub struct HooksArgs {
     /// The git arguments the event fired with, after `--`. Accepted only with `run`.
     #[arg(last = true, allow_hyphen_values = true)]
     pub git_args: Vec<String>,
+}
+
+/// The action `skill` performs when it is not printing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SkillAction {
+    /// Write the skill folder under the repository root, or under the home directory with
+    /// `--global`.
+    Install,
+}
+
+/// Arguments for `skill`.
+#[derive(Debug, Args)]
+pub struct SkillArgs {
+    /// Install the skill instead of printing it.
+    pub action: Option<SkillAction>,
+
+    /// Install under the home directory instead of the repository root. Accepted only with
+    /// `install`.
+    #[arg(long)]
+    pub global: bool,
+
+    /// Link the installed skill into `.claude/skills/` for Claude Code. Accepted only with
+    /// `install`.
+    #[arg(long, conflicts_with = "no_claude")]
+    pub claude: bool,
+
+    /// Do not link the installed skill into `.claude/skills/`. Accepted only with `install`.
+    #[arg(long)]
+    pub no_claude: bool,
 }
 
 /// The action `cache` performs.

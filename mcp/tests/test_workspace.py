@@ -12,9 +12,8 @@ import asyncio
 from pathlib import Path
 
 from c10r_mcp.__main__ import main
-from c10r_mcp.server import create_server
 from c10r_mcp.workspace import WORKSPACE_ENV_VAR, WorkspaceRefusedError, resolve_launch_default
-from conftest import call, client
+from conftest import call, client, serve
 import pytest
 
 FIXTURE_SYMBOLS = {
@@ -48,7 +47,7 @@ async def test_a_named_root_overrides_the_default(
     c10r_binary: str, indexed_workspace: Path, other_indexed_workspace: Path
 ) -> None:
     """Naming a root on the invocation answers from that root's store."""
-    server = create_server(c10r_binary, indexed_workspace)
+    server = serve(c10r_binary, indexed_workspace)
 
     result = await call(
         server,
@@ -63,7 +62,7 @@ async def test_an_unnamed_invocation_uses_the_configured_default(
     c10r_binary: str, other_indexed_workspace: Path
 ) -> None:
     """An explicitly configured server answers from the root it was configured for."""
-    server = create_server(c10r_binary, other_indexed_workspace)
+    server = serve(c10r_binary, other_indexed_workspace)
 
     result = await call(server, "find", {"fragment": "only_in_other"})
 
@@ -78,7 +77,7 @@ async def test_an_unconfigured_server_falls_back_to_its_own_directory(
     """With nothing configured, the server answers about where it is running."""
     monkeypatch.delenv(WORKSPACE_ENV_VAR, raising=False)
     monkeypatch.chdir(indexed_workspace)
-    server = create_server(c10r_binary, resolve_launch_default(None))
+    server = serve(c10r_binary, resolve_launch_default(None))
 
     result = await call(server, "find", {"fragment": "double_value"})
 
@@ -95,7 +94,7 @@ async def test_the_environment_variable_supplies_the_launch_default(
     assumes it is honored without ever showing that it is.
     """
     monkeypatch.setenv(WORKSPACE_ENV_VAR, str(other_indexed_workspace))
-    server = create_server(c10r_binary, resolve_launch_default(None))
+    server = serve(c10r_binary, resolve_launch_default(None))
 
     result = await call(server, "find", {"fragment": "only_in_other"})
 
@@ -139,7 +138,7 @@ async def test_concurrent_invocations_across_projects_do_not_cross(
     c10r_binary: str, indexed_workspace: Path, other_indexed_workspace: Path
 ) -> None:
     """One fragment present in both roots, asked of both at once, answers each root from its own symbols."""
-    server = create_server(c10r_binary, indexed_workspace)
+    server = serve(c10r_binary, indexed_workspace)
 
     async with client(server) as connected:
         here, there = await asyncio.gather(
@@ -156,7 +155,7 @@ async def test_concurrent_invocations_across_projects_do_not_cross(
 
 async def test_a_store_describing_another_workspace_is_disclosed(c10r_binary: str, relocated_workspace: Path) -> None:
     """An answer off a store built elsewhere says so rather than reading as matched."""
-    server = create_server(c10r_binary, relocated_workspace)
+    server = serve(c10r_binary, relocated_workspace)
 
     result = await call(server, "find", {"fragment": "double_value"})
 

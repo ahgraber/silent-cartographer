@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from c10r_mcp.server import create_server
 from conftest import (
     ERAS,
     HOOK_PATH,
@@ -24,6 +23,8 @@ from conftest import (
     call,
     decline_elicitation,
     init_git_repo,
+    message_of,
+    serve,
     untouched,
     write_fixture_crate,
 )
@@ -41,7 +42,7 @@ def fresh_workspace(tmp_path: Path) -> Path:
 @pytest.fixture
 def fresh_server(c10r_binary: str, fresh_workspace: Path):
     """A server whose default root is that untouched worktree."""
-    return create_server(c10r_binary, fresh_workspace)
+    return serve(c10r_binary, fresh_workspace)
 
 
 async def test_an_unacknowledged_build_changes_nothing(fresh_server, fresh_workspace: Path) -> None:
@@ -50,7 +51,7 @@ async def test_an_unacknowledged_build_changes_nothing(fresh_server, fresh_works
 
     assert result.is_error
     assert untouched(fresh_workspace)
-    message = " ".join(block.text for block in result.content)
+    message = message_of(result)
     assert "acknowledge" in message, message
     assert "minutes" in message, message
     assert "c10r build" in message, message
@@ -58,11 +59,11 @@ async def test_an_unacknowledged_build_changes_nothing(fresh_server, fresh_works
 
 async def test_an_unacknowledged_hook_installation_writes_nothing(fresh_server, fresh_workspace: Path) -> None:
     """The refusal states what would be written, and nothing is."""
-    result = await call(fresh_server, "hooks_install", {}, elicitation_handler=accept_elicitation)
+    result = await call(fresh_server, "install_hooks", {}, elicitation_handler=accept_elicitation)
 
     assert result.is_error
     assert untouched(fresh_workspace)
-    message = " ".join(block.text for block in result.content)
+    message = message_of(result)
     assert "hook files" in message, message
     assert "hook directory" in message, message
     assert "acknowledge" in message, message
@@ -103,7 +104,7 @@ async def test_a_confirmed_hook_installation_is_performed(fresh_server, fresh_wo
 
     result = await call(
         fresh_server,
-        "hooks_install",
+        "install_hooks",
         {"acknowledge": True},
         era=era,
         elicitation_handler=handler,
@@ -135,7 +136,7 @@ async def test_a_declined_confirmation_performs_nothing(fresh_server, fresh_work
 
 
 @pytest.mark.parametrize("era", ERAS)
-@pytest.mark.parametrize("tool", ["build", "hooks_install"])
+@pytest.mark.parametrize("tool", ["build", "install_hooks"])
 async def test_a_client_that_cannot_be_asked_is_refused_with_its_remedy(
     fresh_server, fresh_workspace: Path, era: str, tool: str
 ) -> None:
@@ -145,7 +146,7 @@ async def test_a_client_that_cannot_be_asked_is_refused_with_its_remedy(
     assert result.is_error
     assert result.structured_content == {"performed": False, "reason": "cannot_confirm"}
     assert untouched(fresh_workspace)
-    message = " ".join(block.text for block in result.content)
+    message = message_of(result)
     assert "cannot be asked to confirm" in message, message
     assert ("c10r build" if tool == "build" else "c10r hooks install") in message, message
 
@@ -155,7 +156,7 @@ async def test_a_build_names_the_language_backend_it_is_told_to_use(c10r_binary:
     write_fixture_crate(tmp_path)
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "both"\nversion = "0"\n')
     init_git_repo(tmp_path)
-    server = create_server(c10r_binary, tmp_path)
+    server = serve(c10r_binary, tmp_path)
 
     unselected = await call(server, "build", {"acknowledge": True}, elicitation_handler=accept_elicitation)
     selected = await call(
@@ -175,7 +176,7 @@ async def test_a_forced_build_is_displayed_as_the_forced_command(fresh_server, f
 
     assert result.is_error
     assert untouched(fresh_workspace)
-    message = " ".join(block.text for block in result.content)
+    message = message_of(result)
     assert "c10r build --force" in message, message
 
 
@@ -248,7 +249,7 @@ async def test_a_client_that_cannot_confirm_a_forced_build_is_told_to_run_it_wit
 
     assert result.is_error
     assert untouched(fresh_workspace)
-    message = " ".join(block.text for block in result.content)
+    message = message_of(result)
     assert "c10r build --force" in message, message
     assert "--yes" not in message, message
 

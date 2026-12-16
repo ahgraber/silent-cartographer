@@ -575,6 +575,10 @@ fn clap_tree_matches_the_recorded_flag_vocabulary() {
         // workspace-root argument (the installed hooks pass it explicitly).
         "overwrite",
         "root",
+        // `skill install`'s home-directory target and its Claude Code link choice.
+        "global",
+        "claude",
+        "no-claude",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -1213,8 +1217,8 @@ fn help_scopes_an_empty_answer_to_resolved_instances() {
 /// size, built through the built binary with the real `rust-analyzer` and `build_args`. `None` (after
 /// a `SKIP` line) when `rust-analyzer` is not installed.
 fn build_long_body_workspace(dir: &Path, db: &Path, build_args: &[&str]) -> Option<std::process::Output> {
-    if silent_cartographer::semantic::rust_adapter::RustAdapter::new("rust-analyzer").is_err() {
-        eprintln!("SKIP: rust-analyzer not installed");
+    let present = silent_cartographer::semantic::rust_adapter::RustAdapter::new("rust-analyzer").is_ok();
+    if !support::tool_present_or_skip(present, "rust-analyzer not installed") {
         return None;
     }
     std::fs::write(

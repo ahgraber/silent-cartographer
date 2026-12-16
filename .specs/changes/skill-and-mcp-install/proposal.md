@@ -46,6 +46,7 @@ As a developer whose Python project's environment has no pip, such as one create
 - The README's MCP configuration launches the server as an installed tool (`uv tool install`), not with `uv run --project …/mcp`.
   `uv run` sets `$VIRTUAL_ENV` to the MCP package's own environment; `python-environment-choice` makes the server withhold it from `c10r`, and the installed launch does not set it at all.
 - A scip-python build passes the resolved environment's package list to scip-python with its `--environment <json-file>` option, so scip-python does not run pip.
+- The Rust CI job installs scip-python and ty-scip, and a test that would skip because an indexer is missing fails there instead, so the Python build tests run in CI.
 
 **Out of scope:**
 
@@ -112,4 +113,10 @@ ty-scip does not use the file.
 - 2026-12-15 Skill location: `.agents/skills/c10r/` at the Git repository root, with a `.claude/skills/c10r` link for Claude Code users; the command asks at a terminal, and link flags answer ahead of time.
   Decided with the user.
 - 2026-12-15 A path the skill install would replace holds something else (`.agents/skills/c10r` that is not a folder, or `.claude/skills/c10r` that is not a link to the skill folder): the command leaves it unchanged, fails, explains the conflict, and tells the user to remove it and rerun.
+  Decided with the user.
+- 2026-12-15 The no-pip build scenario checks that the index records the workspace's call into the package, not that the call resolves to it, so the scenario does not state what each indexer can record.
+  Decided with the user.
+- 2026-12-15 The scenario about another interpreter's packages is removed, because its test could not fail; the scenario with a failing pip on `PATH` shows that the build consults no pip.
+  Decided with the user.
+- 2026-12-15 CI coverage for the Python indexers belongs to this change: the Rust CI job installs scip-python and ty-scip, and a missing indexer fails a test in CI instead of skipping it.
   Decided with the user.

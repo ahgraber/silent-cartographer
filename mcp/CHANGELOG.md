@@ -5,8 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Rename the `hooks_install` tool to `install_hooks`, so every install tool starts with `install_`. Update any client setting that allows or denies the tool by name.
+
 ### Added
 
+- Start without a `c10r` binary, or with one whose command surface differs, instead of refusing to start. Each tool then fails with a `binary_missing` or `surface_mismatch` error that names `install_c10r`.
+- Add `install_c10r`, which installs the `c10r` release the server was built against with `uv tool install`, after acknowledgment and your approval. It refuses when an existing `c10r` was installed another way or is named by `C10R_BINARY`.
+- Add `install_skill`, which runs `c10r skill install` after acknowledgment and your approval, with `claude` and `global` options.
+- Serve the c10r agent skill as MCP resources, whether or not `c10r` is installed.
 - Publish the server on PyPI as `silent-cartographer-mcp`. The package installs the `c10r-mcp` command and a second name for it, `silent-cartographer-mcp`, so `uvx silent-cartographer-mcp` starts the server.
 - Accept `position` on `get`, `similar`, and `clones` to pass `at` as a byte offset
 

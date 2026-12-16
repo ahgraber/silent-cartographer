@@ -15,11 +15,7 @@ use silent_cartographer::semantic::rust_adapter::RustAdapter;
 
 /// Whether `rust-analyzer` is installed; prints a `SKIP` line when it is not.
 fn rust_analyzer_present() -> bool {
-    let present = RustAdapter::new("rust-analyzer").is_ok();
-    if !present {
-        eprintln!("SKIP: rust-analyzer not installed");
-    }
-    present
+    support::tool_present_or_skip(RustAdapter::new("rust-analyzer").is_ok(), "rust-analyzer not installed")
 }
 
 /// A copy of the Rust conformance project in a fresh directory.
@@ -295,21 +291,20 @@ fn path_attribute_module_keeps_declared_name() {
 /// (`src` for the source-root layout, empty for the flat one), with a virtual environment.
 /// `None` when `uv` or `scip-python` is absent.
 fn python_project(source_root: &str) -> Option<(tempfile::TempDir, std::path::PathBuf)> {
-    if silent_cartographer::semantic::python_adapter::PythonAdapter::discover_version(
+    let scip_python = silent_cartographer::semantic::python_adapter::PythonAdapter::discover_version(
         PythonIndexer::ScipPython,
         PythonIndexer::ScipPython.executable(),
     )
-    .is_err()
-    {
-        eprintln!("SKIP: scip-python not installed");
+    .is_ok();
+    if !support::tool_present_or_skip(scip_python, "scip-python not installed") {
         return None;
     }
     let dir = tempfile::tempdir().unwrap();
     let venv = dir.path().join(".venv");
     // `python3 -m venv` needs ensurepip, which not every host has; `uv venv` does not.
     let made = std::process::Command::new("uv").arg("venv").arg(&venv).output();
-    if !matches!(made, Ok(ref out) if out.status.success()) {
-        eprintln!("SKIP: `uv venv` could not create the environment");
+    let made = matches!(made, Ok(ref out) if out.status.success());
+    if !support::tool_present_or_skip(made, "`uv venv` could not create the environment") {
         return None;
     }
     let package = Path::new(source_root).join("acme");

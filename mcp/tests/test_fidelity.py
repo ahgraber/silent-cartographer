@@ -12,8 +12,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from c10r_mcp.server import create_server
-from conftest import call, run_c10r
+from conftest import call, run_c10r, serve
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -112,7 +111,7 @@ async def test_an_ambiguous_reference_returns_its_candidate_set(
 
 async def test_calibration_labels_reach_the_caller(c10r_binary: str, stale_workspace: Path) -> None:
     """A heuristic-grade answer off a changed index keeps every label it carries."""
-    server = create_server(c10r_binary, stale_workspace)
+    server = serve(c10r_binary, stale_workspace)
     arguments = {"reference": "double_value", "relation": "tests"}
 
     result = await call(server, "trace", arguments)

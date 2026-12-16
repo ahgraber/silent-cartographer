@@ -22,8 +22,11 @@ from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools.base import ToolResult
 
+from c10r_mcp import surface
+from c10r_mcp.binary import BinaryStatus
+
 if TYPE_CHECKING:
-    from c10r_mcp.binary import Completed
+    from c10r_mcp.binary import Assessment, Completed
 
 SUCCESS = 0
 """`c10r`'s success code. Covers a typed-empty answer, which is not a failure."""
@@ -43,6 +46,12 @@ class Category(StrEnum):
     INCOMPATIBLE_STORE = "incompatible_store"
     INDEXER_OR_SETUP = "indexer_or_setup"
     UNRECOGNIZED_STORE = "unrecognized_store"
+    BINARY_MISSING = "binary_missing"
+    """No usable `c10r` binary. Raised by this server; no `c10r` exit code maps to it."""
+
+    SURFACE_MISMATCH = "surface_mismatch"
+    """A `c10r` binary at another command-surface version. Raised by this server; no `c10r` exit code maps to it."""
+
     UNKNOWN = "unknown"
     """An exit code outside the taxonomy this server was written against."""
 
@@ -79,6 +88,32 @@ def usage(diagnostic: str) -> ToolResult:
     )
 
 
+def binary_unavailable(assessment: Assessment, server_surface_version: int) -> ToolResult:
+    """Build a tool result reporting that no verified binary is available to answer.
+
+    Carries no exit code, because no command ran. Names `install_c10r` as the
+    recovery, and for a differing binary names both surface versions.
+    """
+    if assessment.status is BinaryStatus.MISSING:
+        category = Category.BINARY_MISSING
+        diagnostic = (
+            f"{assessment.detail} Call `install_c10r` to install the release this server was built for, "
+            f"or run `{surface.INSTALL_COMMAND}` in a shell."
+        )
+    else:
+        category = Category.SURFACE_MISMATCH
+        diagnostic = (
+            f"`{assessment.path}` reports command-surface version {assessment.reported_version}; this server "
+            f"was built against version {server_surface_version}. No tool can answer until the two match. "
+            "Call `install_c10r` to install the release this server was built for."
+        )
+    return ToolResult(
+        content=diagnostic,
+        structured_content={"category": str(category), "exit_code": None, "diagnostic": diagnostic},
+        is_error=True,
+    )
+
+
 def failure(completed: Completed) -> ToolResult:
     """Build a tool result reporting a non-success outcome.
 
@@ -110,7 +145,7 @@ def answer(completed: Completed) -> dict[str, Any]:
     """
     try:
         parsed = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ToolError(
             f"`c10r` exited successfully but its answer did not parse as JSON. {_UNPARSED_REMEDY} The parser reported: {exc}"
         ) from exc

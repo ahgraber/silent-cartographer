@@ -10,8 +10,9 @@ together.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 import os
 from pathlib import Path
 import shutil
@@ -21,8 +22,6 @@ BINARY_NAME = "c10r"
 
 BINARY_ENV_VAR = "C10R_BINARY"
 """An explicit path to the binary, overriding the `PATH` lookup."""
-
-_INSTALL_COMMAND = "cargo install --git https://github.com/ahgraber/silent-cartographer --tag <tag> --locked"
 
 TERMINATE_GRACE_SECONDS = 5.0
 """How long a cancelled command may take to exit before it is killed outright."""
@@ -34,6 +33,51 @@ class BinaryUnavailableError(RuntimeError):
     Distinct from every index-state failure and from a surface-version
     difference: nothing about the workspace or the server can fix it.
     """
+
+
+class BinaryStatus(StrEnum):
+    """What a check found about the binary the server would run."""
+
+    VERIFIED = "verified"
+    """A binary was found and reports the command-surface version the server was built against."""
+
+    MISSING = "missing"
+    """No binary was found, or the one found could not be run or did not answer `manifest`."""
+
+    MISMATCH = "mismatch"
+    """A binary was found and reports another command-surface version."""
+
+
+@dataclass(frozen=True, slots=True)
+class Assessment:
+    """The outcome of one check of the binary."""
+
+    status: BinaryStatus
+    path: str | None = None
+    """The binary checked. Absent when none was found."""
+
+    reported_version: int | None = None
+    """The surface version a `MISMATCH` binary reported."""
+
+    detail: str = ""
+    """Why a `MISSING` binary is unusable, as the check reported it."""
+
+
+class BinaryState:
+    """The one place every tool reads the binary from.
+
+    A check produces an `Assessment`; `install_c10r` replaces it after a successful
+    install, so the binary a call runs is always the one the most recent successful
+    check verified.
+    """
+
+    def __init__(self, assessment: Assessment) -> None:
+        self.current = assessment
+
+    @classmethod
+    def verified(cls, path: str) -> BinaryState:
+        """Return a state holding a binary already known to match the server's surface."""
+        return cls(Assessment(BinaryStatus.VERIFIED, path=path))
 
 
 def locate_binary() -> str:
@@ -62,8 +106,7 @@ def locate_binary() -> str:
     found = shutil.which(BINARY_NAME)
     if found is None:
         raise BinaryUnavailableError(
-            f"no `{BINARY_NAME}` binary on PATH, so no tool can answer. Install it with `{_INSTALL_COMMAND}`, "
-            f"or set {BINARY_ENV_VAR} to the path of one."
+            f"no `{BINARY_NAME}` binary on PATH, so no tool can answer. Set {BINARY_ENV_VAR} to the path of one."
         )
     return str(Path(found).resolve())
 
@@ -96,22 +139,38 @@ async def run(binary: str, args: Sequence[str], cwd: Path, stdin: bytes | None =
     """
     env = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
     try:
-        process = await asyncio.create_subprocess_exec(
-            binary,
-            "--json",
-            *args,
-            cwd=str(cwd),
-            env=env,
-            stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        stdout, stderr, exit_code = await capture(binary, ["--json", *args], cwd, env=env, stdin=stdin)
     except OSError as exc:
         raise BinaryUnavailableError(
             f"could not run `{binary}`. No tool can answer until a working `{BINARY_NAME}` is installed "
-            f"(`{_INSTALL_COMMAND}`) or {BINARY_ENV_VAR} points at one. The system reported: {exc}"
+            f"or {BINARY_ENV_VAR} points at one. The system reported: {exc}"
         ) from exc
+    return Completed(stdout=stdout, stderr=stderr.decode("utf-8", errors="replace"), exit_code=exit_code)
 
+
+async def capture(
+    executable: str,
+    argv: Sequence[str],
+    cwd: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    stdin: bytes | None = None,
+) -> tuple[bytes, bytes, int]:
+    """Run `executable` with `argv` in `cwd`, and return its stdout, stderr, and exit code.
+
+    `stdin`, when given, is written to the child's standard input, which is then
+    closed; otherwise the child reads end-of-file at once. Raises `OSError` when
+    the child cannot be started.
+    """
+    process = await asyncio.create_subprocess_exec(
+        executable,
+        *argv,
+        cwd=str(cwd),
+        env=env,
+        stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
     try:
         stdout, stderr = await process.communicate(stdin)
     except asyncio.CancelledError:
@@ -121,12 +180,7 @@ async def run(binary: str, args: Sequence[str], cwd: Path, stdin: bytes | None =
         # propagates, escalating only if it declines to leave.
         await _stop(process)
         raise
-
-    return Completed(
-        stdout=stdout,
-        stderr=stderr.decode("utf-8", errors="replace"),
-        exit_code=process.returncode if process.returncode is not None else 1,
-    )
+    return stdout, stderr, process.returncode if process.returncode is not None else 1
 
 
 async def _stop(process: asyncio.subprocess.Process) -> None:

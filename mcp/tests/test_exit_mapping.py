@@ -12,8 +12,7 @@ from pathlib import Path
 import sqlite3
 
 from c10r_mcp.errors import Category, categorize
-from c10r_mcp.server import create_server
-from conftest import accept_elicitation, call, init_git_repo, run_c10r, write_fixture_crate
+from conftest import accept_elicitation, call, init_git_repo, run_c10r, serve, write_fixture_crate
 import pytest
 
 APPLICATION_ID = 0x63313072
@@ -51,7 +50,7 @@ def unindexed_workspace(tmp_path: Path) -> Path:
 
 async def test_an_absent_index_names_its_recovery(c10r_binary: str, unindexed_workspace: Path) -> None:
     """No store at all is the absent-index category, and it names the rebuild."""
-    server = create_server(c10r_binary, unindexed_workspace)
+    server = serve(c10r_binary, unindexed_workspace)
 
     result = await call(server, "find", {"fragment": "add"})
     error = error_of(result)
@@ -72,7 +71,7 @@ async def test_an_incompatible_store_is_distinct_from_an_absent_index(c10r_binar
         f"CREATE TABLE placeholder (x); PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = 1;"
     )
     connection.close()
-    server = create_server(c10r_binary, tmp_path)
+    server = serve(c10r_binary, tmp_path)
 
     result = await call(server, "find", {"fragment": "add"})
     error = error_of(result)
@@ -89,7 +88,7 @@ async def test_an_unrecognized_store_is_distinct_from_both(c10r_binary: str, tmp
     store = tmp_path / STORE_PATH
     store.parent.mkdir(parents=True)
     store.write_bytes(b"this file is not a c10r store")
-    server = create_server(c10r_binary, tmp_path)
+    server = serve(c10r_binary, tmp_path)
 
     result = await call(server, "find", {"fragment": "add"})
     error = error_of(result)
@@ -110,7 +109,7 @@ async def test_a_missing_language_indexer_is_distinct_from_every_index_state(
     empty_path = tmp_path / "empty-bin"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    server = create_server(c10r_binary, tmp_path)
+    server = serve(c10r_binary, tmp_path)
 
     result = await call(
         server,
@@ -137,7 +136,7 @@ async def test_a_build_with_no_backend_to_choose_fails_as_the_general_category(
     write_fixture_crate(tmp_path)
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "both"\nversion = "0"\n')
     init_git_repo(tmp_path)
-    server = create_server(c10r_binary, tmp_path)
+    server = serve(c10r_binary, tmp_path)
 
     result = await call(server, "build", {"acknowledge": True}, elicitation_handler=accept_elicitation)
     error = error_of(result)

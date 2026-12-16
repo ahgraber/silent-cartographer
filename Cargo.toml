@@ -66,6 +66,10 @@ libc = "0.2"
 # which pyright accepts with comments and trailing commas.
 toml = "1.2.3"
 jsonc-parser = { version = "0.34.2", features = ["serde"] }
+# Scratch folder that holds the package list handed to scip-python while it runs.
+tempfile = "=3.27.0"
+# Reads the first field of each `RECORD` line of an installed distribution (quoted CSV).
+csv = "=1.4.0"
 
 [build-dependencies]
 # The model-payload fetch/verify script: manifest parsing and checksum verification.
@@ -74,4 +78,4 @@ serde_json = "1"
 sha2 = "0.11"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
+proptest = "=1.12.0"

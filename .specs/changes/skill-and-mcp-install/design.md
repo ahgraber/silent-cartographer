@@ -8,7 +8,8 @@
   Its install hint names `cargo install --git`.
 - `c10r-mcp` pins the command-surface version in `mcp/src/c10r_mcp/surface.py` (`SURFACE_VERSION = 16`), and refuses to start on a difference.
 - `c10r-mcp` is built with `uv_build`, which packages only the files under `mcp/src/c10r_mcp/`.
-- FastMCP 4.1.4 serves a skill with `SkillProvider`, which reads a skill folder from disk.
+- FastMCP 4.2.6 serves skills with `SkillCatalogProvider` over `Skill` objects.
+  Its older `SkillProvider`, which reads a skill folder from disk, is deprecated and names the skill after its folder.
 - The MCP lifecycle tools (`build`, `hooks_install`) share one gate, `gated()` in `server.py`: the acknowledgment check, then the elicitation question, then the run.
 - The CLI asks confirmation questions through `ask_confirmation` in `src/commands.rs`, under the requirement "Non-interactive operation".
 - `src/git.rs` runs Git metadata commands for the hooks command.
@@ -23,7 +24,7 @@
 
 **Chosen:** The skill lives at `skills/c10r/`, with `SKILL.md` and `references/environments.md`.
 The `c10r` binary embeds each file with `include_str!`, listed in one table of relative paths and contents.
-`c10r-mcp` carries a committed copy at `mcp/src/c10r_mcp/skill/`, which `SkillProvider` serves.
+`c10r-mcp` carries a committed copy at `mcp/src/c10r_mcp/skill/`, which `SkillCatalogProvider` serves as the skill `c10r`.
 A test in each package compares its copy with `skills/c10r/` byte for byte, and a `just` recipe refreshes the MCP copy.
 
 **Rationale:** `uv_build` cannot package files outside `mcp/src/c10r_mcp/`, so the MCP package needs its own copy.
@@ -98,7 +99,8 @@ One shared state object makes "the most recent successful check" one value.
 **Chosen:** `surface.py` records `C10R_RELEASE`, the `silent-cartographer` version whose surface the server pins.
 A test reads `Cargo.toml` and checks that `C10R_RELEASE` equals the crate version, so a release from one commit pins a matching pair.
 The tool runs `uv tool install silent-cartographer==<C10R_RELEASE>`, then locates the binary in `uv tool dir --bin` rather than on the server's `PATH`, because a new uv bin folder can be missing from the `PATH` the server started with.
-A found binary is uv-managed when its resolved path is inside `uv tool dir --bin`; any other found binary, or one named by `C10R_BINARY`, is refused.
+A found binary, whether it reports another surface version or could not run, is uv-managed when its resolved path is inside `uv tool dir --bin` or `uv tool dir` and `uv tool list` shows `silent-cartographer` with a `c10r` executable; any other found binary, or one named by `C10R_BINARY`, is refused before the confirmation, because `uv tool install` does not overwrite an executable it does not manage.
+The tools folder is included because uv's bin entry is a link into it, and the server resolves links before the check.
 For a uv-managed binary at another version, the same `uv tool install` command replaces it.
 The tool goes through `gated()` with a cost text that names the download and both versions.
 
@@ -132,13 +134,32 @@ A `.dist-info` folder without a readable `METADATA` is skipped.
 ty-scip receives no file.
 
 **Rationale:** c10r already resolves the environment and reads its site-packages, so the list comes from the environment c10r chose.
-scip-python then runs no `pip` or `python3` from `PATH`, so neither pip's presence nor pip's configuration can change the build.
+scip-python then runs no `pip`, and the `python3` it runs is the environment's own, so neither pip's presence, pip's configuration, nor another interpreter on `PATH` can change the build.
+The environment that scip-python's own configuration declares still comes first, so c10r reads scip-python's configuration files in scip-python's own order.
+The recorded environment is then the one scip-python uses.
+
+scip-python's bundled pyright resolves imports with the first `python3` on `PATH`.
+An environment may lack `bin/python3`, so c10r writes a `python3` launcher script that runs the environment's `bin/python` into the temporary folder and puts that folder first on the child's `PATH`.
 
 **Alternatives considered:**
 
 - Install pip into the environment: it changes the user's environment.
 - Refuse a build when the environment has no pip: environments that uv creates have no pip by default, so most uv users would be refused.
 - Run the environment's own `python` with scip-python's script: it reproduces the file c10r writes, through one more process.
+
+### Decision: The no-pip build scenario checks the recorded call
+
+**Chosen:** The code-graph scenario "An environment without pip builds" requires that the index records the workspace's call into the installed package.
+It does not require that the call resolves to the package installed in `.venv`.
+
+**Rationale:** Decided with the user on 2026-12-15.
+ty-scip records a call into a third-party package as an unresolved call, so the earlier outcome held for scip-python only.
+The scenario gives up this behavior: it no longer shows, for either indexer, that the recorded call resolves to the `.venv` copy of the package.
+The requirement text still states that packages resolve only from the resolved environment.
+
+**Alternatives considered:**
+
+- Keep the resolution outcome for scip-python only: the scenario then states what each indexer can record, which the requirement does not.
 
 ## Architecture
 
@@ -149,7 +170,7 @@ skills/c10r/ ──include_str!──► c10r binary
         │                                                    <root>/.claude/skills/c10r → ../../.agents/skills/c10r
         │ committed copy + equality test
         ▼
-mcp/src/c10r_mcp/skill/ ──SkillProvider──► MCP resources
+mcp/src/c10r_mcp/skill/ ──SkillCatalogProvider──► MCP resources
 
 c10r-mcp startup
   locate binary (C10R_BINARY, PATH) ─► surface check ─► BinaryState {verified | missing | mismatch}
@@ -172,5 +193,26 @@ scip-python build
   They are rare in environments that uv or current pip create; the design adds them if a user reports one.
 - **The uv tool bin folder is not on the user's `PATH`**: the server finds the installed binary through `uv tool dir --bin`, so the server works.
   The user's own shell may not find `c10r`; the install report names the bin folder and `uv tool update-shell`.
+- **`uv tool upgrade` keeps the pinned release**: `install_c10r` installs `silent-cartographer==<C10R_RELEASE>`, and `uv tool upgrade` respects the version constraint of the original install, so it does not move `c10r` past that release.
+  The agent tutorial tells the user to upgrade the server and then call `install_c10r`, which replaces the uv-managed binary.
 - **A client does not show MCP resources to the agent**: the skill then reaches the agent only through `c10r skill install` or `install_skill`.
   The server instructions name the skill, so the agent can ask for it.
+
+## Spec Changes
+
+- code-graph, scenario "An environment without pip builds": the outcome changed from "a reference from the workspace into that package resolves to the package installed in `.venv`" to "the index records the workspace's call into that package".
+  The earlier outcome holds only for an indexer that records a reference into a third-party package, and ty-scip records such a call as an unresolved call instead.
+  The new outcome states no indexer's abilities.
+  This change narrows the scenario; the Decision "The no-pip build scenario checks the recorded call" records it.
+  Source: user decision, 2026-12-15.
+  Approved by user: 2026-12-15.
+- code-graph, scenario "Packages of another interpreter are not resolved": removed.
+  When `.venv` lacks a package, scip-python cannot resolve the import and never asks pip about it, so the scenario's test passed with the package list removed and could not detect a regression.
+  The scenario "Another pip on the path does not affect the build" fails when the package list is removed, and a build that consults no pip cannot take packages from another interpreter's pip.
+  Source: user decision, 2026-12-15.
+  Approved by user: 2026-12-15.
+
+## Test Runs Outside the Sandbox
+
+- `skill_install_asks_at_terminal` needs a pseudo-terminal, which the agent sandbox does not allow (`openpty: Operation not permitted`).
+  The user ran `cargo test --test skill skill_install_asks_at_terminal` on 2026-12-15: 1 passed.

@@ -228,7 +228,7 @@ release package bump *flags:
 
     case "{{ package }}" in
         c10r)
-            manifests=(Cargo.toml Cargo.lock)
+            manifests=(Cargo.toml Cargo.lock mcp/src/c10r_mcp/surface.py)
             # Only the first `version =` line is the package's own; dependency tables
             # further down can have their own.
             awk -v version="${version}" '
@@ -237,6 +237,18 @@ release package bump *flags:
             ' Cargo.toml >Cargo.toml.new && mv Cargo.toml.new Cargo.toml
             if [[ "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" != "${version}" ]]; then
                 roll_back "Cargo.toml did not change to ${version}"
+            fi
+            # The MCP package installs the release it pins, so the pin moves with the crate.
+            # Cargo spells a candidate 1.2.0-rc.1; the pin uses PEP 440's 1.2.0rc1, which
+            # `uv tool install silent-cartographer==<pin>` accepts.
+            pin="${version/-rc./rc}"
+            pin_file=mcp/src/c10r_mcp/surface.py
+            awk -v pin="${pin}" '
+                /^C10R_RELEASE = "/ { print "C10R_RELEASE = \"" pin "\""; next }
+                { print }
+            ' "${pin_file}" >"${pin_file}.new" && mv "${pin_file}.new" "${pin_file}"
+            if [[ "$(sed -n 's/^C10R_RELEASE = "\(.*\)"/\1/p' "${pin_file}")" != "${pin}" ]]; then
+                roll_back "${pin_file} did not change to ${pin}"
             fi
             # Propagates the new version into Cargo.lock's own entry.
             cargo metadata --offline --format-version 1 >/dev/null || roll_back "cargo metadata failed"
@@ -282,6 +294,12 @@ check-python:
 [group('check')]
 check-hooks:
     prek run --all-files
+
+# Refresh the MCP package's copy of the agent skill from `skills/c10r/`.
+[group('check')]
+sync-skill:
+    rm -rf mcp/src/c10r_mcp/skill
+    cp -R skills/c10r mcp/src/c10r_mcp/skill
 
 # --- docs --------------------------------------------------------------------
 

@@ -17,8 +17,8 @@ import json
 import re
 from typing import Any
 
-from c10r_mcp.server import MIRRORED_COMMAND, MIRRORED_OPTION, WRAPPER_PARAMETERS, create_server
-from conftest import run_c10r
+from c10r_mcp.server import MIRRORED_COMMAND, MIRRORED_OPTION, WRAPPER_PARAMETERS
+from conftest import run_c10r, serve
 from fastmcp import Client, FastMCP
 import pytest
 
@@ -37,7 +37,7 @@ def installed_surface(c10r_binary: str, tmp_path_factory: pytest.TempPathFactory
 @pytest.fixture(scope="module")
 def advertised_tools(c10r_binary: str, tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """Every tool's input schema, keyed by tool name, as a client would see it."""
-    server: FastMCP = create_server(c10r_binary, tmp_path_factory.mktemp("schemas"))
+    server: FastMCP = serve(c10r_binary, tmp_path_factory.mktemp("schemas"))
 
     async def listed() -> dict[str, Any]:
         async with Client(server) as connected:
@@ -158,7 +158,7 @@ def test_every_stated_default_matches_the_reported_default(
         )
 
 
-QUERY_TOOLS = sorted(tool for tool in MIRRORED_COMMAND if tool not in {"build", "hooks_install"})
+QUERY_TOOLS = sorted(tool for tool in MIRRORED_COMMAND if tool not in {"build", "install_hooks", "install_skill"})
 
 NEVER_REQUIRED = frozenset({"db", "json", "color", "workspace"})
 """Options every command carries that no tool exposes.

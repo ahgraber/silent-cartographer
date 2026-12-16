@@ -190,8 +190,12 @@ impl PythonAdapter {
     pub fn write_scip_index(&self, project_root: &Path, output: &Path) -> Result<(), SemanticError> {
         // Run with the resolved environment's interpreter active: its bin/ first on PATH and
         // VIRTUAL_ENV set for the child, exactly what an activated venv provides.
-        let child_path =
-            prepend_to_path(&self.environment.path.join("bin")).map_err(|e| self.environment.with_remedy(e))?;
+        let child_path = prepend_to_path(
+            &self.environment.path.join("bin"),
+            std::env::var_os("PATH").as_deref(),
+            "Move the environment to a path without that character.",
+        )
+        .map_err(|e| self.environment.with_remedy(e))?;
         let name = self.indexer.analyzer_name();
         let unavailable = |e: std::io::Error| {
             SemanticError::Unavailable(format!(
@@ -213,10 +217,15 @@ impl PythonAdapter {
             .arg(output)
             .current_dir(project_root)
             .env("VIRTUAL_ENV", &self.environment.path)
-            .env("PATH", child_path)
+            .env("PATH", &child_path)
             // c10r's standard output carries only its answer; the indexer's progress is a diagnostic.
             .stdout(std::io::stderr());
+        // The folder holding scip-python's inputs outlives the child.
+        let _inputs_folder;
         if self.indexer == PythonIndexer::ScipPython {
+            let (folder, file, linked_path) = self.prepare_scip_python(&child_path)?;
+            command.arg("--environment").arg(&file).env("PATH", linked_path);
+            _inputs_folder = folder;
             let status = command.status().map_err(unavailable)?;
             if !status.success() {
                 return Err(SemanticError::Analysis(format!(
@@ -243,6 +252,148 @@ impl PythonAdapter {
         }
         Ok(())
     }
+
+    /// What scip-python needs besides the project. It lists packages by running `pip` and `python3`
+    /// from PATH unless it is handed the list, and its bundled pyright resolves imports with the first
+    /// `python3` on PATH. Returns a temporary folder (which must outlive the child) holding the
+    /// package list and a `python3` launcher for the environment's interpreter, the package list's
+    /// path, and `child_path` with that folder first.
+    fn prepare_scip_python(
+        &self,
+        child_path: &std::ffi::OsStr,
+    ) -> Result<(tempfile::TempDir, PathBuf, std::ffi::OsString), SemanticError> {
+        let folder = tempfile::tempdir().map_err(|e| {
+            SemanticError::Analysis(format!(
+                "could not create a temporary folder for the package list of {} ({e}), so no index was built.",
+                self.environment.path.display()
+            ))
+        })?;
+        let file = folder.path().join("environment.json");
+        write_environment_file(&self.environment.path, &file).map_err(|e| self.environment.with_remedy(e))?;
+        let interpreter = self.environment.path.join("bin/python");
+        // A symlink would run the interpreter outside its environment, because the interpreter finds
+        // the environment from the path it is started by; a script starts it by its own path.
+        let launcher = folder.path().join("python3");
+        let script = format!(
+            "#!/bin/sh\nexec '{}' \"$@\"\n",
+            interpreter.display().to_string().replace('\'', "'\\''")
+        );
+        std::fs::write(&launcher, script)
+            .and_then(|()| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))
+            })
+            .map_err(|e| {
+                SemanticError::Analysis(format!(
+                    "could not write a python3 launcher for {} ({e}), so no index was built. Check that the temporary folder is writable.",
+                    interpreter.display()
+                ))
+            })?;
+        let linked_path = prepend_to_path(
+            folder.path(),
+            Some(child_path),
+            "Set TMPDIR to a path without that character.",
+        )?;
+        Ok((folder, file, linked_path))
+    }
+}
+
+/// One installed distribution in the package list scip-python reads through `--environment`.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct EnvironmentEntry {
+    name: String,
+    version: String,
+    files: Vec<String>,
+}
+
+/// Write the package list of `environment`'s site-packages to `file` as scip-python's JSON array.
+fn write_environment_file(environment: &Path, file: &Path) -> Result<(), SemanticError> {
+    let entries = environment_file_entries(&site_packages_dir(environment)?)?;
+    let json = serde_json::to_vec(&entries).expect("a list of strings serializes");
+    std::fs::write(file, json).map_err(|e| {
+        SemanticError::Analysis(format!(
+            "could not write the package list {} ({e}), so no index was built.",
+            file.display()
+        ))
+    })
+}
+
+/// The `*.dist-info` directories of a site-packages directory, ordered by path. A link to a
+/// directory is not one.
+fn dist_info_folders(site_packages: &Path) -> Result<Vec<PathBuf>, SemanticError> {
+    let unreadable = |e: std::io::Error| {
+        SemanticError::Environment(format!(
+            "could not read {} ({e}). {BROKEN_ENVIRONMENT}",
+            site_packages.display()
+        ))
+    };
+    let mut folders = Vec::new();
+    for entry in std::fs::read_dir(site_packages).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        if entry.file_name().to_string_lossy().ends_with(".dist-info")
+            && entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+        {
+            folders.push(entry.path());
+        }
+    }
+    folders.sort();
+    Ok(folders)
+}
+
+/// The package list of a site-packages directory: one entry per `*.dist-info` folder, ordered by
+/// folder name. A folder without a readable `METADATA` that names and versions the distribution is
+/// skipped; a missing `RECORD` leaves `files` empty.
+fn environment_file_entries(site_packages: &Path) -> Result<Vec<EnvironmentEntry>, SemanticError> {
+    let folders = dist_info_folders(site_packages)?;
+    let mut entries = Vec::new();
+    for folder in folders {
+        let Ok(metadata) = std::fs::read(folder.join("METADATA")) else {
+            continue;
+        };
+        let Some((name, version)) = name_and_version(&String::from_utf8_lossy(&metadata)) else {
+            continue;
+        };
+        let files = std::fs::read(folder.join("RECORD"))
+            .map(|record| installed_source_paths(&String::from_utf8_lossy(&record)))
+            .unwrap_or_default();
+        entries.push(EnvironmentEntry { name, version, files });
+    }
+    Ok(entries)
+}
+
+/// The `Name` and `Version` headers of a `METADATA` file, which ends at its first blank line.
+fn name_and_version(metadata: &str) -> Option<(String, String)> {
+    let (mut name, mut version) = (None, None);
+    for line in metadata.lines().take_while(|line| !line.trim().is_empty()) {
+        let Some((header, value)) = line.split_once(':') else {
+            continue;
+        };
+        let slot = match header.trim() {
+            h if h.eq_ignore_ascii_case("Name") => &mut name,
+            h if h.eq_ignore_ascii_case("Version") => &mut version,
+            _ => continue,
+        };
+        slot.get_or_insert_with(|| value.trim().to_string());
+    }
+    Some((name?, version?))
+}
+
+/// The `.py` and `.pyi` paths of a `RECORD` file, without paths that leave the site-packages
+/// directory (`..`) or hold bytecode caches (`__pycache__`).
+fn installed_source_paths(record: &str) -> Vec<String> {
+    csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(record.as_bytes())
+        .records()
+        .filter_map(|row| row.ok()?.get(0).map(str::to_string))
+        .filter(|path| !path.is_empty())
+        .filter(|path| {
+            (path.ends_with(".py") || path.ends_with(".pyi"))
+                && !path.starts_with("..")
+                && !path.contains("__pycache__")
+        })
+        .collect()
 }
 
 /// Copy `source` to `sink` one line at a time as each line arrives, and return everything read.
@@ -683,17 +834,22 @@ pub fn finish_translation(
     normalize(extracted)
 }
 
-/// The child-process PATH with `bin` prepended, preserving the rest of the current PATH.
-fn prepend_to_path(bin: &Path) -> Result<std::ffi::OsString, SemanticError> {
-    let mut parts = vec![bin.to_path_buf()];
-    if let Some(existing) = std::env::var_os("PATH") {
-        parts.extend(std::env::split_paths(&existing));
+/// `base` (a PATH value) with `dir` prepended; `remedy` closes the refusal when `dir` holds the PATH
+/// separator.
+fn prepend_to_path(
+    dir: &Path,
+    base: Option<&std::ffi::OsStr>,
+    remedy: &str,
+) -> Result<std::ffi::OsString, SemanticError> {
+    let mut parts = vec![dir.to_path_buf()];
+    if let Some(existing) = base {
+        parts.extend(std::env::split_paths(existing));
     }
-    // The existing entries come from splitting PATH, so only `bin` can hold the separator.
+    // The existing entries come from splitting PATH, so only `dir` can hold the separator.
     std::env::join_paths(parts).map_err(|_| {
         SemanticError::Analysis(format!(
-            "could not put {} on the PATH for scip-python, because the path contains the PATH separator, so no index was built. Move the environment to a path without that character.",
-            bin.display()
+            "could not put {} on the PATH for scip-python, because the path contains the PATH separator, so no index was built. {remedy}",
+            dir.display()
         ))
     })
 }
@@ -864,21 +1020,35 @@ fn read_declaration(indexer: PythonIndexer, workspace_root: &Path) -> Result<Opt
     }
 }
 
-/// The environment scip-python takes from pyright configuration.
+/// The environment scip-python takes from its project configuration, read as scip-python reads it.
 ///
-/// The nearest `pyrightconfig.json` at or above the workspace root is the only file read; without
-/// one, the nearest `pyproject.toml` is, through its `[tool.pyright]` table. A declaration exists
-/// only when both `venvPath` and `venv` are strings; a relative `venvPath` is relative to the
-/// configuration file's directory.
+/// Walking up from the workspace root, the first directory holding `scip-pyrightconfig.json` or
+/// `pyrightconfig.json` supplies the configuration, `scip-pyrightconfig.json` first; that file is
+/// the only one read, and it hides every `pyproject.toml`. Only when no such file exists does the
+/// nearest `pyproject.toml` apply, through its `[tool.scip]` table when it has one and otherwise
+/// its `[tool.pyright]` table. A declaration exists only when both `venvPath` and `venv` are
+/// strings; a relative `venvPath` is relative to the configuration file's directory.
 pub fn pyright_declaration(workspace_root: &Path) -> Result<Option<Declaration>, SemanticError> {
     let start = canonicalize_or(workspace_root);
-    if let Some(file) = nearest_file(&start, "pyrightconfig.json") {
+    let json = start.ancestors().find_map(|dir| {
+        ["scip-pyrightconfig.json", "pyrightconfig.json"]
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|file| file.is_file())
+    });
+    if let Some(file) = json {
         let config = parse_jsonc_file(&file)?;
         return pyright_environment(&config, file);
     }
     if let Some(file) = nearest_file(&start, "pyproject.toml") {
         let project = parse_toml_file(&file)?;
-        return pyright_environment(&project["tool"]["pyright"], file);
+        let tool = &project["tool"];
+        let table = if tool["scip"].is_object() {
+            &tool["scip"]
+        } else {
+            &tool["pyright"]
+        };
+        return pyright_environment(table, file);
     }
     Ok(None)
 }
@@ -1136,26 +1306,11 @@ fn canonicalize_or(path: &Path) -> PathBuf {
 /// Sorting makes the fingerprint a function of the installed set, not enumeration order; installs,
 /// upgrades, and removals all change a dist-info name, so each changes the fingerprint.
 pub fn package_fingerprint(site_packages: &Path) -> Result<String, SemanticError> {
-    let entries = std::fs::read_dir(site_packages).map_err(|e| {
-        SemanticError::Environment(format!(
-            "could not read {} ({e}). {BROKEN_ENVIRONMENT}",
-            site_packages.display()
-        ))
-    })?;
-    let mut names = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| {
-            SemanticError::Environment(format!(
-                "could not read {} ({e}). {BROKEN_ENVIRONMENT}",
-                site_packages.display()
-            ))
-        })?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".dist-info") && entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            names.push(name);
-        }
-    }
-    names.sort();
+    let names: Vec<String> = dist_info_folders(site_packages)?
+        .iter()
+        .filter_map(|folder| folder.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
 
     let mut hasher = Sha256::new();
     for name in &names {
@@ -1965,7 +2120,7 @@ mod tests {
     #[test]
     fn an_environment_path_holding_the_separator_names_the_cause_and_remedy() {
         let bin = Path::new("/envs/my:env/bin");
-        let text = prepend_to_path(bin)
+        let text = prepend_to_path(bin, None, "Move the environment to a path without that character.")
             .expect_err("a separator in the path refuses")
             .to_string();
         assert!(text.contains("/envs/my:env/bin"), "{text}");
@@ -2042,6 +2197,62 @@ mod tests {
         std::fs::remove_file(top.join("pyproject.toml")).unwrap();
         write_file(&top.join("pyrightconfig.json"), PYRIGHT_KEYS);
         write_file(&root.join("pyrightconfig.json"), "{}");
+        assert_eq!(pyright_declaration(&root).unwrap(), None);
+    }
+
+    // scip-python looks for `scip-pyrightconfig.json` before `pyrightconfig.json` in each directory,
+    // nearest directory first.
+    #[test]
+    fn scip_pyrightconfig_outranks_pyrightconfig_per_directory() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("ws");
+        write_file(
+            &root.join("pyrightconfig.json"),
+            r#"{"venvPath": ".", "venv": "plain"}"#,
+        );
+        write_file(
+            &root.join("scip-pyrightconfig.json"),
+            r#"{"venvPath": ".", "venv": "scip"}"#,
+        );
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("scip"));
+        assert_eq!(declared.file, root.join("scip-pyrightconfig.json"));
+
+        write_file(&top.join("scip-pyrightconfig.json"), PYRIGHT_KEYS);
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.file, root.join("scip-pyrightconfig.json"));
+
+        std::fs::remove_file(root.join("scip-pyrightconfig.json")).unwrap();
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("plain"));
+    }
+
+    // A JSON configuration file anywhere above hides every pyproject.toml.
+    #[test]
+    fn a_distant_json_config_outranks_a_nearer_pyproject() {
+        let (_guard, top) = canonical_tempdir();
+        let root = top.join("ws");
+        write_file(&root.join("pyproject.toml"), &pyright_pyproject(".", "from-pyproject"));
+        write_file(&top.join("scip-pyrightconfig.json"), PYRIGHT_KEYS);
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, top.join("declared"));
+        assert_eq!(declared.file, top.join("scip-pyrightconfig.json"));
+    }
+
+    // scip-python reads `[tool.scip]` whole when the table exists, and `[tool.pyright]` only without it.
+    #[test]
+    fn tool_scip_outranks_tool_pyright_and_shadows_it() {
+        let (_guard, root) = canonical_tempdir();
+        let both = format!(
+            "{}[tool.scip]\nvenvPath = \".\"\nvenv = \"from-scip\"\n",
+            pyright_pyproject(".", "from-pyright")
+        );
+        write_file(&root.join("pyproject.toml"), &both);
+        let declared = pyright_declaration(&root).unwrap().unwrap();
+        assert_eq!(declared.environment, root.join("from-scip"));
+
+        let shadowing = format!("{}[tool.scip]\nother = 1\n", pyright_pyproject(".", "from-pyright"));
+        write_file(&root.join("pyproject.toml"), &shadowing);
         assert_eq!(pyright_declaration(&root).unwrap(), None);
     }
 
@@ -2722,5 +2933,117 @@ mod tests {
             message.contains("No such file or directory"),
             "the error carries the cause the operating system gave: {message}"
         );
+    }
+
+    /// Write a distribution folder `<dir>/<folder>` with optional `METADATA` and `RECORD` text.
+    fn write_distribution(dir: &Path, folder: &str, metadata: Option<&str>, record: Option<&str>) {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        if let Some(text) = metadata {
+            std::fs::write(folder.join("METADATA"), text).unwrap();
+        }
+        if let Some(text) = record {
+            std::fs::write(folder.join("RECORD"), text).unwrap();
+        }
+    }
+
+    #[test]
+    fn environment_file_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        write_distribution(
+            dir.path(),
+            "alpha-1.2.dist-info",
+            Some("Metadata-Version: 2.1\nName: alpha\nVersion: 1.2\n\nName: not-a-header\n"),
+            Some(
+                "alpha/__init__.py,sha256=x,10\n\
+                 alpha/__init__.pyi,sha256=x,10\n\
+                 alpha/__pycache__/__init__.cpython-312.pyc,,\n\
+                 alpha/__pycache__/helper.py,,\n\
+                 alpha/_native.so,,\n\
+                 ../../../bin/alpha,,\n\
+                 ../escaped.py,,\n\
+                 alpha-1.2.dist-info/METADATA,,\n",
+            ),
+        );
+        write_distribution(
+            dir.path(),
+            "beta-2.0.dist-info",
+            Some("Name: beta\nVersion: 2.0\n"),
+            None,
+        );
+        write_distribution(dir.path(), "gamma-3.0.dist-info", None, Some("gamma.py,,\n"));
+        std::fs::create_dir(dir.path().join("alpha")).unwrap();
+
+        let entries = super::environment_file_entries(dir.path()).unwrap();
+
+        assert_eq!(
+            entries,
+            vec![
+                EnvironmentEntry {
+                    name: "alpha".into(),
+                    version: "1.2".into(),
+                    files: vec!["alpha/__init__.py".into(), "alpha/__init__.pyi".into()],
+                },
+                EnvironmentEntry {
+                    name: "beta".into(),
+                    version: "2.0".into(),
+                    files: vec![],
+                },
+            ],
+            "gamma has no METADATA, so it is skipped"
+        );
+    }
+
+    mod record_paths {
+        use proptest::prelude::*;
+
+        use super::super::installed_source_paths;
+
+        fn segment() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("a,b".to_string()),
+                Just("say \"hi\"".to_string()),
+                Just("two words".to_string()),
+                Just("line\nbreak".to_string()),
+                Just("\u{e9}t\u{e9}\u{4e2d}".to_string()),
+                Just("..".to_string()),
+                Just("__pycache__".to_string()),
+                "[a-z_]{1,6}",
+            ]
+        }
+
+        fn path() -> impl Strategy<Value = String> {
+            let extension = prop_oneof![Just(".py"), Just(".pyi"), Just(".pyc"), Just(".so"), Just("")];
+            (prop::collection::vec(segment(), 1..4), extension)
+                .prop_map(|(segments, extension)| format!("{}{extension}", segments.join("/")))
+        }
+
+        fn csv_field(field: &str) -> String {
+            if field.contains([',', '"', '\n']) {
+                format!("\"{}\"", field.replace('"', "\"\""))
+            } else {
+                field.to_string()
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn record_paths_round_trip(paths in prop::collection::vec(path(), 0..12)) {
+                let record: String = paths
+                    .iter()
+                    .map(|p| format!("{},sha256=abc,42\n", csv_field(p)))
+                    .collect();
+                let expected: Vec<String> = paths
+                    .iter()
+                    .filter(|p| {
+                        (p.ends_with(".py") || p.ends_with(".pyi"))
+                            && !p.starts_with("..")
+                            && !p.contains("__pycache__")
+                    })
+                    .cloned()
+                    .collect();
+                prop_assert_eq!(installed_source_paths(&record), expected);
+            }
+        }
     }
 }

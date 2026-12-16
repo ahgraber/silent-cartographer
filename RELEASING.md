@@ -109,7 +109,7 @@ To publish a release candidate first, see [Release candidates](#release-candidat
    To check, run `git diff "$(git describe --tags --match 'v*' --exclude 'v*-rc.*' --abbrev=0 HEAD~1)" HEAD -- src/manifest.rs`.
    The command skips candidate tags, so after a candidate it still compares against the last release.
 
-`just release` commits only the manifest, its lockfile, and the changelog, so other work in progress stays out of the release commit.
+`just release` commits only the manifests, their lockfile, the changelog, and, for `c10r`, `mcp/src/c10r_mcp/surface.py`, so other work in progress stays out of the release commit.
 `just release` renames `[Unreleased]` to `[<version>] - <date>` and opens a new empty `[Unreleased]` above it.
 If the version bump or the release commit fails, it restores the version and the changelog to what they were before the release, uncommitted edits included.
 
@@ -195,6 +195,8 @@ It hashes the committed versions of those files, so it refuses to run while any 
 
 `just release` bumps each version with the tool that owns the manifest.
 For the crate, it edits `Cargo.toml` in place and runs `cargo metadata`, which writes the new version into `Cargo.lock`.
+It also sets `C10R_RELEASE` in `mcp/src/c10r_mcp/surface.py` to the same version, spelled as PyPI spells it (`0.2.0rc1` for the candidate `0.2.0-rc.1`).
+The MCP package's `install_c10r` tool installs the `c10r` release recorded there when the package was built, so that `c10r` release has to be on PyPI before, or together with, the MCP release that pins it.
 For the package, it runs `uv version`, which bumps `mcp/pyproject.toml` and re-locks `mcp/uv.lock` together.
 
 ## Package registries

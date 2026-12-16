@@ -758,12 +758,13 @@ fn local_occurrence_ranges_are_checked_like_occurrence_ranges() {
 fn python_live_tool_matches_committed_fixture_shape() {
     use silent_cartographer::semantic::python_adapter::{PythonAdapter, PythonIndexer, ResolvedEnvironment};
 
-    if PythonAdapter::discover_version(PythonIndexer::ScipPython, PythonIndexer::ScipPython.executable()).is_err() {
-        eprintln!("SKIP: scip-python not installed");
+    let scip_python =
+        PythonAdapter::discover_version(PythonIndexer::ScipPython, PythonIndexer::ScipPython.executable()).is_ok();
+    if !support::tool_present_or_skip(scip_python, "scip-python not installed") {
         return;
     }
-    if std::process::Command::new("python3").arg("--version").output().is_err() {
-        eprintln!("SKIP: python3 not available to create the fixture venv");
+    let python3 = std::process::Command::new("python3").arg("--version").output().is_ok();
+    if !support::tool_present_or_skip(python3, "python3 not available to create the fixture venv") {
         return;
     }
 

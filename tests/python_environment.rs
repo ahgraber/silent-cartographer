@@ -322,6 +322,31 @@ fn a_declaration_is_recorded_as_the_environment_for_each_indexer() {
     }
 }
 
+// scip-python reads `scip-pyrightconfig.json` ahead of `pyrightconfig.json`, so that is the file whose
+// environment a build records.
+#[test]
+fn a_scip_specific_declaration_is_the_recorded_environment_for_scip_python() {
+    let project = PythonProject::new();
+    project.inside_venv(".venv");
+    let declared = project.outside_venv("declared");
+    let other = project.outside_venv("other");
+    write_pyright_declaration(&project, &other);
+    std::fs::write(
+        project.root().join("scip-pyrightconfig.json"),
+        format!(
+            "{{ \"venvPath\": {:?}, \"venv\": {:?} }}",
+            declared.parent().unwrap(),
+            declared.file_name().unwrap()
+        ),
+    )
+    .unwrap();
+    let build = json(&project.build("index", &["--python-indexer", "scip-python"], None, true));
+    assert_eq!(
+        build["environment_inputs"],
+        build_input(&declared, "project_declaration")
+    );
+}
+
 // _(Scenario: A home-relative declaration resolves the same for either indexer)_ and _(Scenario: A
 // declaration that names an unset variable refuses)_
 #[test]

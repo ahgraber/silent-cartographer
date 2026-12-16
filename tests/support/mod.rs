@@ -1199,3 +1199,21 @@ pub fn duplicate_widgets(copies: usize) -> (ExtractedIndex, Vec<(String, String)
     };
     (index, sources)
 }
+
+/// Whether a tool a test needs is present. When it is absent, a test run with `C10R_REQUIRE_INDEXERS`
+/// set to a non-empty value panics, so CI cannot pass by skipping; otherwise this prints a `SKIP` line
+/// and returns `false`, and the caller returns. `missing` states what is absent, e.g.
+/// `"rust-analyzer not installed"`.
+pub fn tool_present_or_skip(present: bool, missing: &str) -> bool {
+    let require = std::env::var("C10R_REQUIRE_INDEXERS").is_ok_and(|v| !v.is_empty());
+    tool_present_or_skip_with(present, missing, require)
+}
+
+/// `tool_present_or_skip` with the setting passed in, so tests need not mutate the environment.
+pub fn tool_present_or_skip_with(present: bool, missing: &str, require: bool) -> bool {
+    if !present {
+        assert!(!require, "C10R_REQUIRE_INDEXERS is set, but {missing}");
+        eprintln!("SKIP: {missing}");
+    }
+    present
+}

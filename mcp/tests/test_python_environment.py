@@ -11,8 +11,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from c10r_mcp.server import create_server
-from conftest import accept_elicitation, call
+from conftest import accept_elicitation, call, serve
 
 if TYPE_CHECKING:
     import pytest
@@ -69,7 +68,7 @@ async def test_an_inherited_activated_environment_does_not_stale_a_terminal_buil
     assert built.returncode == 0, built_stderr.decode(errors="replace")
 
     monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "activated"))
-    server = create_server(c10r_binary, workspace)
+    server = serve(c10r_binary, workspace)
 
     queried = await call(server, "find", {"fragment": "hello"})
     assert not queried.is_error, queried.content

@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `build --force` asks before it replaces an index, and `--yes` skips the question. The new index replaces the old one only when the build succeeds.
 - `build` lists the source files that changed while it ran, and under `--json` it names the Python environment it used and why it chose it. `status` names the environment the index was built with.
 - A symbol's location now covers its decorators or attributes, and Rust fields and enum variants and Python module-level and class-level variables are symbols of their own.
+- `c10r skill` prints an agent skill that tells an AI agent when to use c10r and which command answers which question, and `c10r skill install` writes it to `.agents/skills/c10r/` at the repository root. `--claude` links it into `.claude/skills/` for Claude Code, and `--global` installs it in your home directory. The skill also explains how c10r chooses a Python environment; see [`c10r skill`](docs/commands/skill.md).
 
 ### Changed
 
@@ -46,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `find` matches a Python module by its module name, `find __init__` no longer lists every module, and free functions are stored with the kind `function`.
 - Duplicate groups that differ only in symbol kind are reported separately, and `status` shows each duplicate definition's kind.
 - `similar --mutual` refuses a cursor whose page cannot advance.
+- A Python build with scip-python no longer depends on pip. Before, scip-python listed packages with the first `pip` on `PATH`, so a build in an environment without pip, such as one that uv creates, could fail or resolve against another interpreter's packages. c10r now gives scip-python the package list of the environment it chose.
 - `hooks install` and `doctor` recognize the hook files that prek 0.6.1 writes. Before, `hooks install` kept prek 0.6.1's file as a hook of its own, so prek's hooks ran twice on every event, and `doctor` reported the refresh hooks as unverified.
 
 ## [0.1.1] - 2026-09-08
