@@ -33,7 +33,7 @@ Raise this together with the tool definitions whenever `c10r`'s surface version
 moves, having re-checked the affected tools against the new surface.
 """
 
-C10R_RELEASE = "0.1.1"
+C10R_RELEASE = "0.2.0rc1"
 """The `silent-cartographer` release whose surface this server pins.
 
 `install_c10r` installs exactly this release. It is the `c10r` crate version
