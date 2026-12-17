@@ -1,6 +1,7 @@
 ---
 # Approves a Renovate PR once Renovate turns on auto-merge, so a ruleset that requires one approval does not
-# hold it open. Runs only in organization repos; personal repos do not require approvals.
+# hold it open. A personal repo's ruleset requires no approval, so there the approval only records
+# that the PR came from Renovate.
 # Needs the setting "Allow GitHub Actions to create and approve pull requests", and the variable
 # `BOT_APP_SLUG` set to the slug of the GitHub App that runs Renovate. Without the variable it approves nothing.
 #
@@ -22,8 +23,7 @@ jobs:
     # caused this run (the pusher, or whoever turned on auto-merge) must be the Renovate app, so a commit a
     # collaborator pushes to a Renovate branch is never approved.
     if: >-
-      github.event.repository.owner.type == 'Organization'
-      && vars.BOT_APP_SLUG != ''
+      vars.BOT_APP_SLUG != ''
       && github.event.pull_request.user.login == format('{0}[bot]', vars.BOT_APP_SLUG)
       && github.event.sender.login == format('{0}[bot]', vars.BOT_APP_SLUG)
       && startsWith(github.event.pull_request.head.ref, 'renovate/')

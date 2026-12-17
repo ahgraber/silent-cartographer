@@ -139,7 +139,7 @@ unfixable = ["B"]
 ".ci/*" = ["D"]
 "__init__.py" = ["F401", "F403", "F405"]  # re-exports and namespace flattening
 "docs/*" = ["D"]
-"notebooks/*" = ["B018", "D", "S"]
+"notebooks/*" = ["B018", "D", "F704", "PLE1142", "S"]
 "**/tests/*" = ["D", "S101", "S301"]
 
 # --- ruff plugins --------------------
@@ -179,12 +179,12 @@ known-local-folder = ["src"] # for relative imports
 section-order = ["future", "standard-library", "third-party", "api", "nlp", "llm", "torch", "sci", "plot", "first-party", "local-folder"]
 
 [lint.isort.sections]
-"sci" = ["numpy", "pandas", "scipy", "sklearn", "statsmodels"]
+"sci" = ["numpy", "pandas", "polars", "scipy", "sklearn", "statsmodels"]
 "nlp" = ["nltk", "spacy", "langcodes"]
 "torch" = ["datasets", "lightning", "torch", "torch*", "tokenizers", "transformers", "sentence_transformers"]
 "llm" = ["openai", "tiktoken"]
 "plot" = ["cmcrameri", "matplotlib", "mizani", "plotly", "plotnine", "seaborn"]
-"api" = ["fastapi", "httpx", "requests", "responses", "tenacity"]
+"api" = ["fastapi", "httpx", "httpx2", "requests", "responses", "tenacity"]
 
 [lint.mccabe]
 max-complexity = 18
