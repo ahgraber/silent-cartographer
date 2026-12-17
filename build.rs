@@ -54,8 +54,11 @@ fn main() {
 fn fetch(source: &str, revision: &str, name: &str, path: &Path) {
     let url = format!("{source}/resolve/{revision}/{name}");
     let temp = path.with_extension("fetch-tmp");
+    // Hugging Face answers 429 when an IP address downloads too often, which shared CI runners
+    // do. curl retries a 429, waiting 1 s and doubling, or as long as Retry-After asks, so 8
+    // retries span about 4 minutes, and the cap stops a long Retry-After from stalling the build.
     let status = std::process::Command::new("curl")
-        .args(["-sSfL", "--retry", "2", "-o"])
+        .args(["-sSfL", "--retry", "8", "--retry-max-time", "300", "-o"])
         .arg(&temp)
         .arg(&url)
         .status();

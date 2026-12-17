@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A source build failed when Hugging Face rate-limited the search model download. The build now retries the download for up to 5 minutes.
 - `build --json` printed the indexer's progress lines before the JSON answer, which broke every JSON consumer, including the MCP server's `build` tool. The progress lines now go to standard error.
 - The MCP server ran `c10r` with its own `VIRTUAL_ENV`, so Python projects were indexed against the server's environment instead of their own.
 - Search passages could exceed the chunk size, and closure bodies were cut mid-statement. Run `build --force` once to re-chunk an existing index.
