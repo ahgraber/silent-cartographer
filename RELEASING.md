@@ -131,7 +131,8 @@ A release candidate makes this less likely, because a failed candidate leaves th
 
 A release candidate is a pre-release version that you can install and check before the release itself.
 It publishes to TestPyPI and then to PyPI, and its GitHub release is marked as a pre-release.
-uv and pip skip pre-release versions unless a user asks for one, so users who upgrade do not get a candidate.
+When a package has a stable version, uv and pip skip pre-release versions unless a user asks for one, so users who upgrade do not get a candidate.
+Before a package's first stable release, a candidate is its only version, and a plain install gets it.
 A candidate does not publish the docs site.
 
 Each artifact spells a candidate version in its own manifest's format, and the tag carries that spelling:

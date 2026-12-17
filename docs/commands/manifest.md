@@ -19,4 +19,4 @@ Every command, its arguments and flags, the valid values of each, and the defaul
 The current index state travels in the same output.
 
 The output carries a surface version, so a cached copy can be checked and invalidated.
-The MCP server refuses to start when the binary's surface version is not the one it was built against.
+When the binary's surface version is not the one the MCP server was built against, the server's tools that run `c10r` answer with `surface_mismatch`, and `install_c10r` installs the matching release.
