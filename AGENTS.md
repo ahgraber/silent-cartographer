@@ -219,11 +219,16 @@ Cross-cutting rules apply to both; language-specific tooling is grouped under it
 - Formatting and lints are config-driven via the dotfiles `.rustfmt.toml` (edition-2024 style, 119-column width) and `.clippy.toml`.
   Run `cargo fmt` and `cargo clippy` through project tooling; do not hand-format.
 - Process identification: long-running Rust processes SHOULD set a descriptive process title (e.g. the `proctitle` crate) for parity with the Python rule above.
-- Running `c10r`: the copy on `PATH` (installed with `cargo install --path . --locked` into `~/.cargo/bin`) is a released build and never reflects the working tree.
-  Exercise working-tree changes with `cargo run --release -- <args>`, which rebuilds if stale; do not put `target/` on `PATH`.
-  Run `which -a c10r` before concluding anything from a bare `c10r` invocation — unrelated binaries of that name may shadow the installed one.
-- Give the working-tree build its own store, e.g. `cargo run --release -- --db .c10r/dev.db …`.
-  The `--db` default `.c10r/index.db` is shared with the installed build, and a store written under a different schema version is refused on open.
+- Running `c10r`: the copy on `PATH` is the latest published release, installed from PyPI with `uv tool install silent-cartographer` into `~/.local/bin`.
+  It never reflects the working tree, and everything that runs a bare `c10r` uses it: your shell, the repository's git hooks, and an MCP server that finds `c10r` on `PATH`.
+  Keep it the only installed copy; a second copy, such as an old `cargo install` in `~/.cargo/bin`, runs wherever a program's `PATH` puts it first, and `install_c10r` refuses to replace a copy that uv did not install.
+  Run `which -a c10r` before concluding anything from a bare `c10r` invocation, and run `rehash` in zsh after installing or removing a copy, because zsh keeps running the copy it found first.
+- Testing working-tree changes needs local overrides, because nothing picks up the working tree by default:
+  - CLI: run `cargo run --release -- <args>`, which rebuilds if stale; do not put `target/` on `PATH`.
+  - Store: give the working-tree build its own store, e.g. `cargo run --release -- --db .c10r/dev.db …`.
+    The `--db` default `.c10r/index.db` belongs to the installed release, which the git hooks refresh, and a store written under a different schema version is refused on open.
+  - MCP server: run the checkout's server with `uv run --project mcp c10r-mcp` and set `C10R_BINARY` to the absolute path of `target/release/c10r`; `C10R_BINARY` wins over `PATH`.
+    The server checks the binary's surface version against its own, so pair the working-tree server with the working-tree binary.
 - Pass `--environment` to the first Python build of a dogfood or example workspace that has no `.venv` or `venv` directory and declares no environment.
   Otherwise an activated `$VIRTUAL_ENV` (such as `evals/.venv`) becomes the workspace's environment, and later builds keep it.
 - Config and trust boundaries map the Python stack onto Rust crates:
