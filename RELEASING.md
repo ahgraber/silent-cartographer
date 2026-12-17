@@ -73,7 +73,8 @@ To publish a release candidate first, see [Release candidates](#release-candidat
    ```
 
    The dry run prints the version change and the commit it will tag, and changes nothing.
-   It refuses when `[Unreleased]` has no entries, and for `c10r`, when the user guide's example output is older than the committed sources or pages.
+   It refuses when `[Unreleased]` has no entries, when `main` on GitHub has commits your `main` lacks, and for `c10r`, when the user guide's example output is older than the committed sources or pages.
+   If GitHub's `main` moved, for example because Renovate merged an update, rebase onto it with `git pull --rebase` and repeat this step.
 
 5. If the dry run refused because of the example output, refresh the output, commit it, and repeat step 4:
 
@@ -94,13 +95,16 @@ To publish a release candidate first, see [Release candidates](#release-candidat
 
    The push moves `main` and the tag together, or neither.
    If it failed on a network error, push again: `git push --atomic origin main <tag>`.
-   If it was rejected because `main` moved on the remote, drop the local tag and release commit, update `main`, and go back to step 2:
+   `just release` checks GitHub's `main` before it changes anything, so a rejected push means `main` moved during the release.
+   Drop the local tag and release commit, rebase `main` onto GitHub's, and go back to step 2:
 
    ```sh
    git tag -d <tag>
    git reset --keep HEAD~1
-   git pull --ff-only
+   git pull --rebase
    ```
+
+   The rebase also keeps any commits on your `main` that were not pushed yet.
 
 7. Watch the `cd-c10r.yaml` run in the repository's Actions tab.
    When it finishes, PyPI lists the new version of `silent-cartographer`, the GitHub release has the three archives attached, and the docs site describes the new version.

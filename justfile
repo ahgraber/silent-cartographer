@@ -170,6 +170,14 @@ release package bump *flags:
     if [[ "$(git rev-parse --abbrev-ref HEAD)" != main ]]; then
         echo "releases are cut from main" >&2; exit 1
     fi
+    # GitHub refuses the push when its main has commits this one lacks, such as merged
+    # Renovate updates, and by then the version commit and tag already exist here.
+    if ! git fetch --quiet origin main; then
+        echo "could not fetch main from origin" >&2; exit 1
+    fi
+    if ! git merge-base --is-ancestor origin/main HEAD; then
+        echo "origin/main has commits that main lacks; rebase main onto origin/main first" >&2; exit 1
+    fi
     if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
         echo "tag ${tag} already exists" >&2; exit 1
     fi
