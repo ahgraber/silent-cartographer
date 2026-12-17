@@ -6,12 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
 ### Breaking changes
 
 - Rebuild every index once after upgrading. The store format changed several times in this release; queries refuse an index written by 0.1.1, and `c10r build` replaces it.
 - Identities are now built from each language's qualified name, as `workspace::package[+marker]::segments`, so every Python identity and every Rust identity outside the library changes; look up any identity you saved again. Rust items in binaries and other Cargo targets carry the target as a marker, such as `+bin.tool`, so same-named items in two targets are told apart without `#n` numbers.
 - Locations are reported as line and column. Human output names a location as `path:line:column`, JSON locations add `start_line`, `start_column`, `end_line`, and `end_column` beside the byte offsets, and `--at path:N` reads `N` as a line number. Pass the global `--position byte` to keep byte offsets.
 - Warning and error messages now state the cause, the effect, and the remedy. Exit codes and the values in `--json` answers are unchanged, but a script that matched on message text must match the new text.
+- `doctor --json` answers an object with `indexers` and `hooks` keys instead of a bare array; read `.indexers` for the old list. `status` without `--json` prints labeled text; pass `--json` for the machine answer.
 - The MCP server (the `silent-cartographer-mcp` package, whose command is `c10r-mcp`) pins the command-surface version, which changed in this release, so upgrade it together with `c10r`.
 
 ### Added
@@ -42,7 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A source build failed when Hugging Face rate-limited the search model download. The build now retries the download for up to 5 minutes.
 - `build --json` printed the indexer's progress lines before the JSON answer, which broke every JSON consumer, including the MCP server's `build` tool. The progress lines now go to standard error.
-- The MCP server ran `c10r` with its own `VIRTUAL_ENV`, so Python projects were indexed against the server's environment instead of their own.
 - Search passages could exceed the chunk size, and closure bodies were cut mid-statement. Run `build --force` once to re-chunk an existing index.
 - `impact` missed some changed lines: a line inserted inside a macro call or a blank line inserted inside a body now seeds the enclosing declaration, and a syntax error on the next line no longer leaves the insertion unmapped.
 - `find` matches a Python module by its module name, `find __init__` no longer lists every module, and free functions are stored with the kind `function`.

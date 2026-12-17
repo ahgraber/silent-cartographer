@@ -1,6 +1,6 @@
 [package]
 name = "silent-cartographer"
-version = "0.2.0-rc.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.90"
 description = "A persistent codebase knowledge graph answering precise, type-aware navigation for Rust and Python."
