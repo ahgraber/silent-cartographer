@@ -29,7 +29,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Embedded SQLite-core store; bundled so builds do not depend on a system libsqlite3.
 # `fallible_uint` reads integer columns straight into `usize`, failing on out-of-range values.
-rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 # Semantic index model: the SCIP protobuf schema the Rust backend emits.
 scip = "0.10"
 # Protobuf runtime for (de)serializing the SCIP index; version pinned to match `scip`.
@@ -65,7 +65,7 @@ libc = "0.2"
 # Python indexers' project configuration: `pyproject.toml` / `ty.toml`, and `pyrightconfig.json`,
 # which pyright accepts with comments and trailing commas.
 toml = "1.2.3"
-jsonc-parser = { version = "0.34.2", features = ["serde"] }
+jsonc-parser = { version = "0.35.0", features = ["serde"] }
 # Scratch folder that holds the package list handed to scip-python while it runs.
 tempfile = "=3.27.0"
 # Reads the first field of each `RECORD` line of an installed distribution (quoted CSV).
