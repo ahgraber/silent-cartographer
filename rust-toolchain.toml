@@ -5,7 +5,7 @@
 # 1.90 is the build floor (the tree-sitter crate requires it; the code itself needs
 # 1.88 for let-chains). Pinned to a recent stable above the floor; raise to the
 # current stable as the project advances.
-channel = "1.100.1"
+channel = "1.101.0"
 # rust-analyzer is a runtime dependency of c10r itself (`c10r build` shells out to
 # `rust-analyzer scip`); pinning it here keeps the analyzer version — which is
 # index provenance — locked to the toolchain, and stops rustup's rust-analyzer
